@@ -26,6 +26,14 @@ describe("site", () => {
     expect(readFileSync(join(out, "installed.html"), "utf8")).not.toContain("<script");
     expect(files.some((f) => f.startsWith("a/") && f.endsWith(".json"))).toBe(true);
   });
+  it("exports through the CLI verb", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist2-"));
+    const lines: string[] = [];
+    const exit = await runCli(["export", "--out", out], { ...deps, out: (l) => lines.push(l) });
+    expect(exit).toBe(EXIT.clean);
+    expect(lines.join("")).toContain("exported");
+  });
   it("serves the same pages on loopback", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

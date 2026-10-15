@@ -105,8 +105,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} — reinstall to repair`);
       return bad.some((r) => r.state === "drift") ? EXIT.drift : EXIT.missing;
     }
+    case "export": {
+      const out = flag("--out") ?? "dist";
+      const { exportSite } = await import("./site.js");
+      const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out);
+      deps.out(`exported ${files.length} files to ${out}`);
+      return EXIT.clean;
+    }
+    case "serve": {
+      const { serveSite } = await import("./site.js");
+      const port = Number(flag("--port") ?? 7317);
+      const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port);
+      deps.out(`listening on ${url}`);
+      return EXIT.clean;
+    }
     default:
-      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] | verify | remove <name> | doctor");
+      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] | verify | remove <name> | doctor | export --out <dir> | serve [--port n]");
       return EXIT.needsHuman;
   }
 }
