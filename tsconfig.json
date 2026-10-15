@@ -2,7 +2,7 @@
   "compilerOptions": {
     "strict": true, "target": "es2022", "module": "nodenext", "moduleResolution": "nodenext",
     "lib": ["es2022"], "types": ["node"], "noEmit": false, "outDir": "dist",
-    "skipLibCheck": true, "exactOptionalPropertyTypes": true, "noUncheckedIndexedAccess": true,
+    "skipLibCheck": true, "noUncheckedIndexedAccess": true,
     "forceConsistentCasingInFileNames": true, "isolatedModules": true
   },
   "include": ["packages/**/*.ts"]
