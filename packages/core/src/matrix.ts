@@ -33,10 +33,11 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           const path = join(target.base, name);
           const isLink = lstatSync(path).isSymbolicLink();
           const digest = isLink ? null : dirDigest(path);
-          // A shared base (e.g. .agents/skills) means our bytes are visible to several harnesses:
-          // ownership is proven by the digest, not by which harness asked for the install.
-          const entry = opts.lock?.entries.find((e) => e.name === name && (isLink || e.digest === digest));
-          const state: RowState = isLink ? "symlink" : digest !== null && entry ? "copy" : entry ? "drift" : "copy";
+          // Ownership is by NAME (the lock records intent) and health by DIGEST:
+          // a shared base (.agents/skills) makes our bytes visible to several harnesses,
+          // and changed bytes must read as drift, not as a foreign artifact.
+          const entry = opts.lock?.entries.find((e) => e.name === name);
+          const state: RowState = isLink ? "symlink" : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
           rows.push({ name, harness: adapter.id, path, state, origin: entry ? "hub" : "foreign" });
         }
       }
