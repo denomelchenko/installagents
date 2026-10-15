@@ -54,7 +54,9 @@ export function serveSite(deps: SiteDeps, port = 7317): Promise<{ url: string; c
   });
   return new Promise((resolve) => {
     server.listen(port, "127.0.0.1", () => {
-      resolve({ url: `http://127.0.0.1:${port}/`, close: () => new Promise<void>((done) => server.close(() => done())) });
+      const address = server.address();
+      const bound = typeof address === "object" && address ? address.port : port;
+      resolve({ url: `http://127.0.0.1:${bound}/`, close: () => new Promise<void>((done) => server.close(() => done())) });
     });
   });
 }
