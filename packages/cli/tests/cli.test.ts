@@ -26,7 +26,9 @@ describe("cli", () => {
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
     const rows = JSON.parse(w.lines.join("\n")) as { name: string; harness: string; origin: string }[];
-    expect(rows.filter((r) => r.name === w.name).length).toBe(2);
+    const mine = rows.filter((r) => r.name === w.name);
+    expect(mine.length).toBe(3); // claude-code + codex + openhands all read the same .agents/skills bytes
+    expect(mine.every((r) => r.origin === "hub")).toBe(true);
     writeFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "# changed");
     w.lines = [];
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
