@@ -20,7 +20,7 @@ export class Store {
     if (!existsSync(this.blobPath(d))) writeFileSync(this.blobPath(d), bytes);
     return d;
   }
-  get(d: Digest): Uint8Array | null { return existsSync(this.blobPath(d)) ? readFileSync(this.blobPath(d)) : null; }
+  get(d: Digest): Uint8Array | null { return existsSync(this.blobPath(d)) ? new Uint8Array(readFileSync(this.blobPath(d))) : null; }
   has(d: Digest): boolean { return existsSync(this.blobPath(d)); }
 
   /** Symlinks are recorded by path and contribute an EMPTY blob: the link is never followed. */
