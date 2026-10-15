@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { manifestRevision, parseManifest } from "../src/manifest.ts";
+import { manifestRevision, parseManifest } from "../src/manifest";
 
 const base = {
   kind: "skill", name: "demo", source: { kind: "local", ref: "/tmp/demo" },

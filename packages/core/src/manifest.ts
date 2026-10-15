@@ -30,7 +30,7 @@ export function parseManifest(text: string): Manifest {
   if (typeof m.digest !== "string" || !/^[0-9a-f]{64}$/.test(m.digest)) throw new ManifestError("manifest requires a sha256 digest");
   if (!m.source || typeof m.source.ref !== "string") throw new ManifestError("manifest requires a source.ref");
   return {
-    kind: m.kind as Kind, name: m.name, version: m.version, source: m.source,
+    kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
     digest: m.digest, targets: m.targets ?? [], license: m.license,
     provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
   };
