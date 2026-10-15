@@ -1,26 +1,25 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
 import type { Adapter, InstallTarget } from "./adapter.js";
 
 export type RowState = "symlink" | "copy" | "missing" | "drift";
 export interface MatrixRow { name: string; harness: string; path: string; state: RowState; origin: "hub" | "foreign" }
 export interface LockLike { entries: { name: string; digest: string; targets: string[] }[] }
 
-/** Digest of a materialised directory: symlinks contribute an empty blob and are never followed. */
-export function dirDigest(path: string, realPath?: string): string {
-  const target = realPath ?? path;
-  const files: string[] = [];
+/** Byte-identical to Store.treeDigest: sorted paths, "path\0mode\0sha\n" joined from empty string. */
+export function dirDigest(path: string): string {
+  const lines: string[] = [];
   const walk = (dir: string): void => {
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const p = join(dir, entry.name);
-      if (entry.isSymbolicLink()) files.push(`${relative(target, p)}\u0000symlink\u0000`);
+      if (entry.isSymbolicLink()) lines.push(`${relative(path, p)}\u0000symlink\u0000\n`);
       else if (entry.isDirectory()) walk(p);
-      else files.push(`${relative(target, p)}\u0000file\u0000${createHash("sha256").update(readFileSync(p)).digest("hex")}`);
+      else lines.push(`${relative(path, p)}\u0000file\u0000${createHash("sha256").update(readFileSync(p)).digest("hex")}\n`);
     }
   };
-  walk(target);
-  return createHash("sha256").update(files.join("\n")).digest("hex");
+  walk(path);
+  return createHash("sha256").update(lines.join("")).digest("hex");
 }
 
 export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; projectRoot?: string; lock: LockLike | null }): MatrixRow[] {
@@ -34,13 +33,7 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           const path = join(target.base, name);
           const entry = opts.lock?.entries.find((e) => e.name === name && e.targets.includes(adapter.id));
           const isLink = lstatSync(path).isSymbolicLink();
-          const state: RowState = isLink
-            ? "symlink"
-            : !entry
-              ? "copy"
-              : dirDigest(path) === entry.digest
-                ? "copy"
-                : "drift";
+          const state: RowState = isLink ? "symlink" : !entry ? "copy" : dirDigest(path) === entry.digest ? "copy" : "drift";
           rows.push({ name, harness: adapter.id, path, state, origin: entry ? "hub" : "foreign" });
         }
       }
