@@ -1,7 +1,7 @@
 # installagents — agent rules
 
 `/Users/denys/Projects/agents-mcp` is both the workspace root and the git repository root: one tree,
-165 tracked files, branch `master`. Sessions open on this directory.
+branch `master`. Sessions open on this directory.
 
 ## Layout and path roles
 
@@ -55,7 +55,7 @@ these three are stated as this repository's own rules rather than attributed to 
 not carry them:
 
 - **One conventional commit per logical step** (the second half of the commit bullet): the plan fixes
-  the author and committer identity (line 23) and says nothing about granularity. This rule is what
+  the author and committer identity (line 22) and says nothing about granularity. This rule is what
   the repository's own history shows — 26 commits before this set, every one carrying a conventional
   prefix — and the first commit that breaks it belongs in `docs/agents/AGENT-DEFECTS.md`.
 - **Long-lived infrastructure starts only when a plan step or the person asks for it**: introduced by
@@ -101,10 +101,14 @@ Two numbers carry the weight:
 
 Everything else this file states is recorded, not recomputed — the gate cannot re-derive it without
 running commands it is not allowed to run: 42 tests, 7 and 10 `ok` lines, 20 tarball files, 8 tools,
-165 tracked files, 14 sample hooks, five source trees, seven source reports, the node version and
-HEAD. Those are dated measurements; a later run that disagrees with one of them is a finding for
+14 sample hooks, 26 commits before this set, five source trees, seven source reports, the node version
+and HEAD. Those are dated measurements; a later run that disagrees with one of them is a finding for
 `docs/agents/AGENT-DEFECTS.md`, not a gate failure. The gate never runs a command, so it can show that
 the table and the measurements agree — never that a command passes.
+
+The size of the tree is deliberately not stated anywhere in this file: every commit that adds a file
+falsifies such a count, and this file has already been caught by its own rule that way. Measure it when
+it is actually needed, with `git ls-files | wc -l`.
 
 ## Enforcement
 
@@ -115,7 +119,7 @@ Rules that matter are held outside prose, or they are held nowhere. The workspac
 |---|---|---|
 | The five commands above | `.github/workflows/ci.yml`, job `gate`, on every push and pull request, on node 20 and 22 | CI has never run from this copy — there is no remote. The measurement above is local, on node v24.19.0, one run per command |
 | This table against the measured list | the workspace gate, in both directions: every Command cell names a measured command and every measured command is named by a row; every Runs cell equals the body `scripts/verification-commands.json` records and `package.json` runs; the three numbers that file recomputes stand in the measured cells of the row that claims them | it proves that the table, the list and `package.json` agree; it never runs a command, so it cannot show that a command passes, and the numbers it does not recompute are recorded only |
-| Numbers recorded as measurements | the same gate recomputes 29 TypeScript sources, 12 test files and 17 built modules from the tree and requires each number in the row that claims it | every other number in this file is recorded, not recomputed: 42 tests, 7 and 10 `ok` lines, 20 tarball files, 8 tools, 165 tracked files, 14 sample hooks, five source trees, seven source reports, node v24.19.0 and HEAD `86d829d` |
+| Numbers recorded as measurements | the same gate recomputes 29 TypeScript sources, 12 test files and 17 built modules from the tree and requires each number in the row that claims it | every other number in this file is recorded, not recomputed: 42 tests, 7 and 10 `ok` lines, 20 tarball files, 8 tools, 14 sample hooks, 26 commits before this set, five source trees, seven source reports, node v24.19.0 and HEAD `86d829d`. The tracked-file count is not among them, because this file does not state it at all — measure it with `git ls-files \| wc -l` |
 | Every repository path this file names | the same gate resolves each backticked token that carries a slash and a known file extension | three kinds of token are outside it: absolute paths, bare file names, and directories, which carry no extension — `packages/core/`, `docs/agents/defects/` and `scripts/` are never resolved |
 | Placeholder markers in this file and in the ledger | the same gate, over this file and the top-level files under `docs/agents/` | a marker inside a nested file under `docs/agents/defects/` is not read by it |
 | The ledger files exist and carry content | the same gate | presence and non-emptiness, not truth |
