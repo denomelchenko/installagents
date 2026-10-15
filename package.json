@@ -30,7 +30,8 @@
     "test": "vitest run --passWithNoTests",
     "build": "tsc -p tsconfig.build.json",
     "check:package": "node scripts/verify-package.mjs",
-    "test:e2e": "node scripts/e2e-mcp.mjs"
+    "test:e2e": "node scripts/e2e-mcp.mjs",
+    "check:workspace": "node scripts/check-workspace.mjs"
   },
   "devDependencies": {
     "@types/node": "^22",

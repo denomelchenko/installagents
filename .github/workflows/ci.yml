@@ -15,6 +15,12 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # Keeps the command table in AGENTS.md tied to scripts/verification-commands.json:
+      # both directions, the package.json body behind every row, every path AGENTS.md
+      # names, the placeholder ban, and the recorded numbers (12 test files, 17 built
+      # modules). Offline and read-only. It runs after build so the built-module
+      # counter is checked against a fresh dist/, not a stale one.
+      - run: pnpm check:workspace
       # The three steps above all pass on a package whose bin entries point at files
       # that do not exist, so the built artifact is checked separately.
       - run: pnpm check:package
