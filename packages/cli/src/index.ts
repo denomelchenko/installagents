@@ -82,6 +82,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "remove": {
       const name = rest[0];
+      if (!name) { deps.out("remove requires an artifact name"); return EXIT.needsHuman; }
       const entry = lock.entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
