@@ -34,9 +34,13 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           const path = join(target.base, name);
           const entry = opts.lock?.entries.find((e) => e.name === name && e.targets.includes(adapter.id));
           const isLink = lstatSync(path).isSymbolicLink();
-          let state: RowState = "foreign" as never;
-          if (!entry) state = "copy";
-          else state = isLink ? "symlink" : dirDigest(path) === entry.digest ? "copy" : "drift";
+          const state: RowState = isLink
+            ? "symlink"
+            : !entry
+              ? "copy"
+              : dirDigest(path) === entry.digest
+                ? "copy"
+                : "drift";
           rows.push({ name, harness: adapter.id, path, state, origin: entry ? "hub" : "foreign" });
         }
       }
