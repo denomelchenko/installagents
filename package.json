@@ -1,16 +1,36 @@
 {
   "name": "installagents",
+  "version": "0.1.0",
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
+  "description": "One MCP server that lets an agent install the skills and MCP servers it needs into its own harness directories.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "agent",
+    "skills",
+    "claude-code",
+    "codex",
+    "cursor",
+    "opencode"
+  ],
+  "homepage": "https://installagents.dev",
   "engines": {
     "node": ">=20"
   },
   "packageManager": "pnpm@9.12.0",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --passWithNoTests",
-    "build": "tsc -p tsconfig.json"
+    "build": "tsc -p tsconfig.build.json",
+    "check:package": "node scripts/verify-package.mjs",
+    "test:e2e": "node scripts/e2e-mcp.mjs"
   },
   "devDependencies": {
     "@types/node": "^22",
@@ -21,7 +41,7 @@
     "@modelcontextprotocol/sdk": "^1.32.1"
   },
   "bin": {
-    "installagents": "./dist/packages/cli/src/index.js",
-    "installagents-mcp": "./dist/packages/mcp/src/stdio.js"
+    "installagents": "dist/cli/src/bin.js",
+    "installagents-mcp": "dist/mcp/src/bin.js"
   }
 }

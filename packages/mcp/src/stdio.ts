@@ -37,8 +37,3 @@ export function createMcpServer(deps: McpDeps): Server {
 export async function runStdio(deps: McpDeps): Promise<void> {
   await createMcpServer(deps).connect(new StdioServerTransport());
 }
-
-const invokedDirectly = process.argv[1]?.endsWith("stdio.js") ?? false;
-if (invokedDirectly) {
-  await runStdio({ home: process.env["HOME"] ?? "", projectRoot: process.cwd() });
-}

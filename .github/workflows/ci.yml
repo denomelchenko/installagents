@@ -15,3 +15,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # The three steps above all pass on a package whose bin entries point at files
+      # that do not exist, so the built artifact is checked separately.
+      - run: pnpm check:package
+      # Drives the built MCP server as an agent would, against a throwaway HOME.
+      - run: pnpm test:e2e

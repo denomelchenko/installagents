@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Store, type TreeFile } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
@@ -8,8 +8,6 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps { home: string; projectRoot: string; out: (line: string) => void }
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
-
-const enc = (s: string): Uint8Array => new TextEncoder().encode(s);
 
 function readTree(dir: string): TreeFile[] {
   const files: TreeFile[] = [];
@@ -124,5 +122,3 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.needsHuman;
   }
 }
-
-void enc; void mkdirSync;
