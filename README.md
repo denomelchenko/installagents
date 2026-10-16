@@ -27,3 +27,12 @@ npx installagents serve     # local console on 127.0.0.1
 ## Licence
 
 Apache-2.0.
+
+## Working in this repository
+
+If you are here to change the code rather than use it, read `AGENTS.md` first. It is the operating
+file for this tree: it holds the binding rules, the layout table that says what each path is
+for, the constraints, the table of verification commands with what each one is measured to do,
+and what this repository counts as done. It is also the door to the ledger under `docs/agents/`:
+the ordered backlog, the append-only record of what was measured, the defect register, and the
+decisions that are waiting on the owner.
