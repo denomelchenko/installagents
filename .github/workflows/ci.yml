@@ -11,7 +11,13 @@ jobs:
         with: { version: 9 }
       - uses: actions/setup-node@v4
         with: { node-version: "${{ matrix.node }}", cache: pnpm }
-      - run: pnpm install --no-frozen-lockfile
+      # Frozen, not --no-frozen-lockfile: pnpm freezes the lockfile by default when
+      # CI is set, and the opt-out silently rewrote pnpm-lock.yaml instead of failing
+      # when it disagreed with package.json, so the job ran against a dependency graph
+      # nobody had reviewed. The failure mode is loud and correct now:
+      # ERR_PNPM_OUTDATED_LOCKFILE, exit 1 (measured 2026-10-16 against a copy of this
+      # lockfile with one extra dependency in package.json).
+      - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
