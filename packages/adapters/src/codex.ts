@@ -1,4 +1,6 @@
-// Codex reads .agents/skills as well: shared target for 6 of 7 harnesses (see design/r-adapters.md).
+// Targets per https://learn.chatgpt.com/docs/customization/overview (user: ~/.agents/skills, project:
+// .agents/skills) — Codex reads that root as well, so it is the shared target for 6 of 7 harnesses
+// (see design/r-adapters.md).
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Adapter, Artifact, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
