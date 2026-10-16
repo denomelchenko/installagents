@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../src/index.js";
@@ -34,5 +34,57 @@ describe("cli", () => {
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
     w.lines = [];
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+  });
+
+  // The plan's Task 7 Step 1, verbatim: install <dir> --target codex → file on disk →
+  // verify exit 0 → change one byte → verify exit 3 → remove takes back only its own.
+  // Runs against a throwaway HOME (mkdtempSync); the real $HOME is only ever read, at
+  // the end, to show the bytes did not land there.
+  it("Plan Task 7 Step 1: install → verify 0 → one byte → verify 3 → remove only its own", async () => {
+    const w = world();
+    const ours = join(w.home, ".agents", "skills", w.name);
+
+    // A foreign artifact in the same harness root: remove must not take it, and it is
+    // not the hub's to remove. Seeded before the install so `verify` sees it too.
+    const foreign = join(w.home, ".agents", "skills", "foreign-skill");
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# foreign\n");
+
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(ours, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(ours, "scripts", "run.sh"), "utf8")).toBe("echo hi");
+
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+
+    writeFileSync(join(ours, "SKILL.md"), `${readFileSync(join(ours, "SKILL.md"), "utf8")}x`);
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain("drift");
+
+    w.lines = [];
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(ours)).toBe(false);
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign\n");
+
+    // What remove refused to touch is still not ours.
+    w.lines = [];
+    expect(await runCli(["remove", "foreign-skill"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("not ours");
+    expect(existsSync(join(foreign, "SKILL.md"))).toBe(true);
+
+    // The lock is clean too: the hub no longer knows the artifact, only sees the foreign row.
+    w.lines = [];
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    const rows = JSON.parse(w.lines.join("\n")) as { name: string; origin: string }[];
+    expect(rows.some((r) => r.name === w.name)).toBe(false);
+    expect(rows.find((r) => r.name === "foreign-skill")?.origin).toBe("foreign");
+
+    // Read-only control: the cycle wrote into the throwaway home, never the operator's.
+    const realHome = process.env["HOME"];
+    if (realHome) {
+      expect(existsSync(join(realHome, ".agents", "skills", w.name))).toBe(false);
+      expect(existsSync(join(realHome, ".claude", "skills", w.name))).toBe(false);
+    }
   });
 });
