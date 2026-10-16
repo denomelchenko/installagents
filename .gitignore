@@ -2,3 +2,4 @@ node_modules/
 dist/
 .agent-teams/
 *.log
+.DS_Store
