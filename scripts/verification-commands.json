@@ -9,13 +9,13 @@
       "name": "pnpm typecheck",
       "script": "tsc -p tsconfig.json --noEmit",
       "exitCode": 0,
-      "measured": "0 errors; 30 files under packages/**/*.ts typechecked"
+      "measured": "0 errors; 31 files under packages/**/*.ts typechecked"
     },
     {
       "name": "pnpm test",
       "script": "vitest run --passWithNoTests",
       "exitCode": 0,
-      "measured": "12 test files, 53 tests, all passed; because of --passWithNoTests a vanished test set still exits 0, which is why counters.packagesTestFiles is checked here"
+      "measured": "13 test files, 79 tests, all passed; because of --passWithNoTests a vanished test set still exits 0, which is why counters.packagesTestFiles is checked here"
     },
     {
       "name": "pnpm build",
@@ -44,12 +44,12 @@
   ],
   "counters": {
     "packagesTsFiles": {
-      "value": 30,
+      "value": 31,
       "command": "pnpm typecheck",
       "how": "every *.ts file under packages/, excluding node_modules and dist"
     },
     "packagesTestFiles": {
-      "value": 12,
+      "value": 13,
       "command": "pnpm test",
       "how": "every *.test.ts file under packages/ \u2014 the set vitest collects"
     },
