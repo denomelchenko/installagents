@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
 import { Store, type TreeFile } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
@@ -24,8 +24,18 @@ function readTree(dir: string): TreeFile[] {
   return files;
 }
 
+/**
+ * Everything the hub records for a scope lives under one directory: the lock that says what was
+ * installed, and the store that holds the bytes it was built from. They move together — a project
+ * install whose lock sat in the project while its store sat in `$HOME` would be half-scoped, and
+ * would still write into the caller's home, which is the one thing `--project` exists to prevent.
+ */
+function stateRoot(deps: CliDeps, scope: "user" | "project"): string {
+  return scope === "user" ? join(deps.home, ".installagents") : join(deps.projectRoot, ".installagents");
+}
+
 function statePath(deps: CliDeps, scope: "user" | "project"): string {
-  return scope === "user" ? join(deps.home, ".installagents", "lock.json") : join(deps.projectRoot, ".installagents", "lock.json");
+  return join(stateRoot(deps, scope), "lock.json");
 }
 
 /**
@@ -54,8 +64,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const i = rest.indexOf(name);
     return i >= 0 ? rest[i + 1] : undefined;
   };
-  const scope = (flag("--project") !== undefined ? "project" : "user") as "user" | "project";
+  // A flag that carries no value is not "the next token": `--project` prints in trailing position
+  // in the usage line below, has nothing after it, and read as absent until now. Presence is the
+  // question for this one, so it is asked directly.
+  const bool = (name: string): boolean => rest.includes(name);
+  const scope = (bool("--project") ? "project" : "user") as "user" | "project";
   const lockPath = statePath(deps, scope);
+  /**
+   * Called immediately before each write, so a read-only verb still leaves the caller's tree exactly
+   * as it found it (D-10's second half). On the install path `Store` creates this directory itself,
+   * because the store now lives under the same root; this guards the `remove` path, and any future
+   * caller of `writeLock` that does not build a store first.
+   */
+  const ensureLockDir = (): void => { mkdirSync(dirname(lockPath), { recursive: true }); };
   const lock: Lockfile = readLock(lockPath) ?? { version: 1, entries: [] };
 
   switch (cmd) {
@@ -86,7 +107,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Bytes are written from here on: the store is built on the first write, not by
       // construction, so a read-only verb — or an install this guard just refused — leaves the
       // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
-      const store = new Store(join(deps.home, ".installagents", "store"));
+      const store = new Store(join(stateRoot(deps, scope), "store"));
       const digest = store.putTree(files);
       for (const { adapter, targets: plannedTargets } of planned) {
         for (const target of plannedTargets) {
@@ -97,6 +118,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, licenseSource: "unknown", targets, renderVersion: 1 };
+      ensureLockDir();
       writeLock(lockPath, { version: 1, entries: [...lock.entries.filter((e) => e.name !== name), entry] });
       deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
       return EXIT.clean;
@@ -130,6 +152,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         }
       }
+      ensureLockDir();
       writeLock(lockPath, { version: 1, entries: lock.entries.filter((e) => e.name !== name) });
       deps.out(`removed ${name}`);
       return EXIT.clean;

@@ -154,4 +154,61 @@ describe("cli", () => {
     expect(bin).not.toContain("process.exit(");
     expect(bin).toContain("process.exitCode");
   });
+
+  // t10's W-1, both halves, in the three positions a caller can write the flag. It used to be read
+  // as `rest[i + 1]`, so the trailing form the usage line advertises had nothing after it and read
+  // as absent — the scope stayed "user" and the bytes went to the caller's home while the command
+  // reported success. Read in any other position it did set the project scope, and then died on
+  // `writeLock` because `<projectRoot>/.installagents/` was never created.
+  it("--project is read where it stands, and writes bytes and lock into the project", async () => {
+    const positions: ReadonlyArray<readonly string[]> = [
+      ["--project"],
+      ["--target", "codex", "--project"],
+      ["--project", "--target", "codex"],
+    ];
+    for (const tail of positions) {
+      const w = world();
+      expect(await runCli(["install", w.skill, ...tail], deps(w))).toBe(EXIT.clean);
+
+      // The bytes and the lock are inside the project...
+      expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+      expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
+      // ...and the caller's home was not touched at all, which is the point of the flag.
+      expect(existsSync(join(w.home, ".agents"))).toBe(false);
+      expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    }
+  });
+
+  // The other scope, unchanged: no flag means the home directory is the root, as before.
+  it("without --project, bytes and lock still land under the caller's home", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
+  });
+
+  // `verify` and `remove` follow the same scope, and `remove` reaches the second `writeLock` —
+  // the path the install test above never touches. Same throwaways, same two roots asserted.
+  it("--project scopes the read-only verbs and remove too", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--project"], deps(w))).toBe(EXIT.clean);
+
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
+
+    w.lines = [];
+    expect(await runCli(["list", "--json", "--project"], deps(w))).toBe(EXIT.clean);
+    const rows = JSON.parse(w.lines.join("\n")) as { name: string; path: string }[];
+    expect(rows.some((r) => r.name === w.name && r.path.startsWith(w.projectRoot))).toBe(true);
+
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--project"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+    // The lock stayed in the project across both writes; the home never grew the directory.
+    expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.home, ".agents"))).toBe(false);
+  });
 });
