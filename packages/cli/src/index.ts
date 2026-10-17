@@ -4,6 +4,7 @@ import { Store, type TreeFile } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
+import type { InstallTarget } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps { home: string; projectRoot: string; out: (line: string) => void }
@@ -27,9 +28,27 @@ function statePath(deps: CliDeps, scope: "user" | "project"): string {
   return scope === "user" ? join(deps.home, ".installagents", "lock.json") : join(deps.projectRoot, ".installagents", "lock.json");
 }
 
+/**
+ * A destination may be written only when it is free or the hub already owns that name.
+ *
+ * Ownership cannot come from `Journal`: it is built per invocation and lives in memory, so on a
+ * later run a foreign directory is indistinguishable from one we emptied — both leave no trace
+ * there. The lock is what survives to the next run, which is why `remove` keys off it too.
+ *
+ * So a name with no lock entry whose directory exists is somebody else's: exit 2 and write
+ * nothing. A name that IS in the lock stays replaceable even when its bytes drifted — that is
+ * "changed", the same code — because `doctor` only ever tells the operator to "reinstall to
+ * repair" (`:103`), and refusing here would leave no way to follow that advice. The plan spends
+ * one code, 2, on both cases.
+ */
+function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, name: string): { dest: string; id: string } | null {
+  if (lock.entries.some((e) => e.name === name)) return null;
+  for (const { dest, id } of dests) if (existsSync(dest)) return { dest, id };
+  return null;
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [cmd, ...rest] = argv;
-  const store = new Store(join(deps.home, ".installagents", "store"));
   const journal = new Journal();
   const flag = (name: string): string | undefined => {
     const i = rest.indexOf(name);
@@ -45,13 +64,32 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       const files = readTree(dir);
-      const digest = store.putTree(files);
       const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
+      const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {
         const adapter = adapterById(id);
         if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
-        for (const target of adapter.targets(scope, opts)) {
+        planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
+      }
+      // Decide before writing anything: one conflicting destination means none of them move.
+      const blocked = findBlockingDest(
+        planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
+        lock,
+        name,
+      );
+      if (blocked) {
+        deps.out(`conflict: ${blocked.dest} is not the hub's, and ${name} is in no lock entry`);
+        deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
+        return EXIT.conflict;
+      }
+      // Bytes are written from here on: the store is built on the first write, not by
+      // construction, so a read-only verb — or an install this guard just refused — leaves the
+      // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
+      const store = new Store(join(deps.home, ".installagents", "store"));
+      const digest = store.putTree(files);
+      for (const { adapter, targets: plannedTargets } of planned) {
+        for (const target of plannedTargets) {
           const txn = journal.recordIntent("install", join(target.base, name), digest);
           const m = await adapter.materialize({ name, files, digest }, target);
           journal.apply(txn, m.digest);

@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { EXIT, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -86,5 +87,71 @@ describe("cli", () => {
       expect(existsSync(join(realHome, ".agents", "skills", w.name))).toBe(false);
       expect(existsSync(join(realHome, ".claude", "skills", w.name))).toBe(false);
     }
+  });
+
+  // Plan Task 7 exit codes: 2 is "changed/conflicting". A directory that is present under our
+  // name, in a harness root, with no lock entry behind it is somebody else's — installing over it
+  // used to exit 0 and replace the bytes. The bytes are compared before and after, not just the
+  // code, because the point of the branch is that nothing was written.
+  it("refuses to install over an artifact the hub does not own, and exits 2", async () => {
+    const w = world();
+    const foreign = join(w.home, ".agents", "skills", w.name);
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# foreign, not ours\n");
+
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.join("\n")).toContain("conflict");
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign, not ours\n");
+    expect(existsSync(join(foreign, "scripts"))).toBe(false); // the whole source tree stayed out
+
+    // Nothing was recorded, so the artifact is still nobody's: a later install still refuses,
+    // and remove still declines to touch it.
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.conflict);
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign, not ours\n");
+
+    // With the same name in the lock, the destination is ours to replace — including after its
+    // bytes changed, because reinstall is the only repair `doctor` offers.
+    const locked = world();
+    expect(await runCli(["install", locked.skill, "--target", "codex"], deps(locked))).toBe(EXIT.clean);
+    const ours = join(locked.home, ".agents", "skills", locked.name, "SKILL.md");
+    writeFileSync(ours, "# changed underneath\n");
+    locked.lines = [];
+    expect(await runCli(["install", locked.skill, "--target", "codex"], deps(locked))).toBe(EXIT.clean);
+    expect(readFileSync(ours, "utf8")).toBe("# demo");
+  });
+
+  // D-10, second half: `Store`'s constructor creates `blobs/` and `trees/`, and runCli built it
+  // before it looked at the command — so every invocation, including a read-only one, wrote
+  // `~/.installagents/store/` into the caller's home. The store is built where bytes are first
+  // written now, so a read-only verb (and a bare call that only prints usage) leaves nothing.
+  it("read-only verbs leave no store behind; the first write creates it", async () => {
+    const w = world();
+    const state = join(w.home, ".installagents");
+
+    expect(await runCli(["list"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli([], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(state)).toBe(false);
+
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(state, "store", "blobs"))).toBe(true);
+    expect(existsSync(join(state, "store", "trees"))).toBe(true);
+    expect(existsSync(join(state, "lock.json"))).toBe(true);
+  });
+
+  // D-10, first half: `bin.ts` ended with `process.exit(code)`, which cut `serve` the moment
+  // `runCli` resolved — `serveSite` resolves when the socket is bound, and the open socket is what
+  // keeps the process alive afterwards. The decision is asserted from the source because
+  // `pnpm test` runs before `pnpm build`: a vitest test that needs `dist/` would not be honest.
+  // The process-level proof is the hand-run of `dist/cli/src/bin.js` recorded in the task output.
+  it("the CLI entry records the exit code instead of forcing the process to exit", () => {
+    const bin = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "src", "bin.ts"), "utf8");
+    expect(bin).not.toContain("process.exit(");
+    expect(bin).toContain("process.exitCode");
   });
 });
