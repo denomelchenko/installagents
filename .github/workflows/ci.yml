@@ -21,9 +21,17 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+      # Makes the byte-identity invariant executable rather than registered. The guard
+      # compares docs/styleguide.html and assets/design-tokens.json against
+      # packages/web/src/tokens.css and exits 1 naming the first drifted line; before this
+      # step existed the invariant was checked only by a person choosing to run it, and it
+      # was meanwhile green in a tree whose styleguide had drifted (measured 2026-10-16
+      # 22:24, check:tokens exit 1 while check:workspace stayed 0 of 0 failed, because the
+      # workspace gate never runs a command). Read-only, no network.
+      - run: pnpm check:tokens
       # Keeps the command table in AGENTS.md tied to scripts/verification-commands.json:
       # both directions, the package.json body behind every row, every path AGENTS.md
-      # names, the placeholder ban, and the recorded numbers (12 test files, 17 built
+      # names, the placeholder ban, and the recorded numbers (12 test files, 18 built
       # modules). Offline and read-only. It runs after build so the built-module
       # counter is checked against a fresh dist/, not a stale one.
       - run: pnpm check:workspace

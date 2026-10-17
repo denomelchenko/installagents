@@ -1,0 +1,1573 @@
+{
+  "$description": "installagents public catalog design tokens. Generated from packages/web/src/tokens.css, which is the normative technical source; that file and this one are generated from docs/DESIGN.md and change together.",
+  "source": "docs/DESIGN.md",
+  "generatedFrom": "packages/web/src/tokens.css",
+  "inlinedBy": "docs/styleguide.html",
+  "layerOrder": [
+    "primitive",
+    "semantic",
+    "component"
+  ],
+  "layerRule": "A primitive holds a raw value and is the only layer where a colour literal appears. A semantic token is a purpose alias of a primitive. A component token is an alias of a semantic token. Every value in the semantic and component layers is a var() reference and nothing else.",
+  "measureRule": "For a colour, measure is the WCAG 2.x contrast ratio against the surface it sits on, on both grounds where it may sit on both (page = --primitive-slate-900, raised = --primitive-slate-800). For a length, duration, weight or keyword, measure is the token's own shipped value, because a contrast ratio does not apply to it.",
+  "primitive": {
+    "--primitive-slate-900": {
+      "$value": "#0f172a",
+      "$type": "color",
+      "purpose": "the page ground, the darkest step, the document background of the one dark theme. measure: 1.00:1 against itself; 1.22:1 against --primitive-slate-800, which is the whole separation the two grounds are read by.",
+      "measure": "1.00:1 against itself; 1.22:1 against --primitive-slate-800, which is the whole separation the two grounds are read by."
+    },
+    "--primitive-slate-800": {
+      "$value": "#1e293b",
+      "$type": "color",
+      "purpose": "the raised ground, one step up from the page ground. measure: 1.22:1 against --primitive-slate-900.",
+      "measure": "1.22:1 against --primitive-slate-900."
+    },
+    "--primitive-slate-700": {
+      "$value": "#334155",
+      "$type": "color",
+      "purpose": "recorded and unused. Kept so the rejected third surface is measured rather than rediscovered. docs/DESIGN.md section 4.5 refuses it as a surface. measure: 1.72:1 on the page ground, below the 3:1 non-text floor, which is why it is unused.",
+      "measure": "1.72:1 on the page ground, below the 3:1 non-text floor, which is why it is unused."
+    },
+    "--primitive-slate-500": {
+      "$value": "#64748b",
+      "$type": "color",
+      "purpose": "recorded and unused. The Tailwind step between slate-700 and the authored slate-450. measure: 3.75:1 page, 3.07:1 raised, above the 3:1 floor but refused by docs/DESIGN.md section 4.3 because 2.3 percent of headroom leaves nothing for a future surface step.",
+      "measure": "3.75:1 page, 3.07:1 raised, above the 3:1 floor but refused by docs/DESIGN.md section 4.3 because 2.3 percent of headroom leaves nothing for a future surface step."
+    },
+    "--primitive-slate-450": {
+      "$value": "#6b7a90",
+      "$type": "color",
+      "purpose": "the authored separator step. Not a Tailwind value; it sits between slate-500 and slate-400 because the one below fails the 3:1 floor and the one above is a text colour. measure: 4.09:1 page, 3.35:1 raised, above the 3:1 non-text floor on both grounds.",
+      "measure": "4.09:1 page, 3.35:1 raised, above the 3:1 non-text floor on both grounds."
+    },
+    "--primitive-slate-400": {
+      "$value": "#94a3b8",
+      "$type": "color",
+      "purpose": "the muted text colour and the input boundary, deliberately one step brighter than the separator because a control outranks a rule between two rows. measure: 6.96:1 page, 5.71:1 raised.",
+      "measure": "6.96:1 page, 5.71:1 raised."
+    },
+    "--primitive-slate-300": {
+      "$value": "#cbd5e1",
+      "$type": "color",
+      "purpose": "the secondary text colour, for values a reader compares across a row. measure: 12.02:1 page, 9.85:1 raised.",
+      "measure": "12.02:1 page, 9.85:1 raised."
+    },
+    "--primitive-slate-50": {
+      "$value": "#f8fafc",
+      "$type": "color",
+      "purpose": "the brightest step, the primary text colour. measure: 17.06:1 page, 13.98:1 raised.",
+      "measure": "17.06:1 page, 13.98:1 raised."
+    },
+    "--primitive-green-500": {
+      "$value": "#22c55e",
+      "$type": "color",
+      "purpose": "the one accent. Links as text, the primary fill, the focus ring, the settled mark. measure: 7.83:1 page, 6.42:1 raised, against both the 4.5:1 text floor and the 3:1 ring floor.",
+      "measure": "7.83:1 page, 6.42:1 raised, against both the 4.5:1 text floor and the 3:1 ring floor."
+    },
+    "--primitive-green-600": {
+      "$value": "#16a34a",
+      "$type": "color",
+      "purpose": "the pressed and hover fill of the accent. Never text on a raised ground. measure: 5.42:1 page, 4.44:1 raised. The raised figure is below the 4.5:1 text floor, which is exactly why docs/DESIGN.md section 4.5 forbids this value as text.",
+      "measure": "5.42:1 page, 4.44:1 raised. The raised figure is below the 4.5:1 text floor, which is exactly why docs/DESIGN.md section 4.5 forbids this value as text."
+    },
+    "--primitive-green-700": {
+      "$value": "#15803d",
+      "$type": "color",
+      "purpose": "recorded and unused. The pressure test for a third green step. measure: 3.56:1 behind a 16px label, below the 4.5:1 text floor, so the pressed state reuses --primitive-green-600 instead.",
+      "measure": "3.56:1 behind a 16px label, below the 4.5:1 text floor, so the pressed state reuses --primitive-green-600 instead."
+    },
+    "--primitive-red-500": {
+      "$value": "#ef4444",
+      "$type": "color",
+      "purpose": "the drift colour. The drift mark, the missing mark, a failed format check. measure: 4.74:1 page as text, 3.89:1 raised as a mark. Legal as text on the page ground only, as a mark on either.",
+      "measure": "4.74:1 page as text, 3.89:1 raised as a mark. Legal as text on the page ground only, as a mark on either."
+    },
+    "--primitive-red-400": {
+      "$value": "#f87171",
+      "$type": "color",
+      "purpose": "drift text wherever the ground is raised, where red-500 measures 3.89:1. measure: 6.45:1 page, 5.29:1 raised, above the 4.5:1 text floor on both.",
+      "measure": "6.45:1 page, 5.29:1 raised, above the 4.5:1 text floor on both."
+    },
+    "--primitive-font-stack-prose": {
+      "$value": "\"IBM Plex Sans\", ui-sans-serif, system-ui, -apple-system, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif",
+      "$type": "keyword",
+      "purpose": "the prose stack, in resolution order. Degrades to the platform sans in the open. measure: n/a. docs/DESIGN.md section 5.1 measured that neither named face resolves on the machine this system was specified on.",
+      "measure": "n/a. docs/DESIGN.md section 5.1 measured that neither named face resolves on the machine this system was specified on."
+    },
+    "--primitive-font-stack-data": {
+      "$value": "\"JetBrains Mono\", ui-monospace, SFMono-Regular, \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", monospace",
+      "$type": "keyword",
+      "purpose": "the data stack, legal for a command, a digest, a path, a file name, a version string, a licence identifier and tabular numerals. Illegal for headings, prose, axis names, state words and link labels. measure: n/a, same degradation as the prose stack.",
+      "measure": "n/a, same degradation as the prose stack."
+    },
+    "--primitive-font-size-13": {
+      "$value": "13px",
+      "$type": "dimension",
+      "purpose": "step -1, computed 12.80px, shipped 13px at a deviation of +1.6 percent. measure: 13px.",
+      "measure": "13px."
+    },
+    "--primitive-font-size-16": {
+      "$value": "16px",
+      "$type": "dimension",
+      "purpose": "step 0, the base. measure: 16px.",
+      "measure": "16px."
+    },
+    "--primitive-font-size-20": {
+      "$value": "20px",
+      "$type": "dimension",
+      "purpose": "step 1, computed 20.00px. measure: 20px.",
+      "measure": "20px."
+    },
+    "--primitive-font-size-25": {
+      "$value": "25px",
+      "$type": "dimension",
+      "purpose": "step 2, computed 25.00px. measure: 25px.",
+      "measure": "25px."
+    },
+    "--primitive-font-size-31": {
+      "$value": "31px",
+      "$type": "dimension",
+      "purpose": "step 3, computed 31.25px, shipped 31px at -0.8 percent. measure: 31px.",
+      "measure": "31px."
+    },
+    "--primitive-font-size-39": {
+      "$value": "39px",
+      "$type": "dimension",
+      "purpose": "step 4, computed 39.06px, shipped 39px at -0.2 percent. measure: 39px.",
+      "measure": "39px."
+    },
+    "--primitive-font-size-49": {
+      "$value": "49px",
+      "$type": "dimension",
+      "purpose": "step 5, computed 48.83px, shipped 49px at +0.3 percent. There is no step 6. measure: 49px, under the 96px display ceiling.",
+      "measure": "49px, under the 96px display ceiling."
+    },
+    "--primitive-line-height-20": {
+      "$value": "20px",
+      "$type": "dimension",
+      "purpose": "the line height of step -1. measure: 20px, ratio 1.54.",
+      "measure": "20px, ratio 1.54."
+    },
+    "--primitive-line-height-26": {
+      "$value": "26px",
+      "$type": "dimension",
+      "purpose": "the line height of step 0. measure: 26px, ratio 1.63.",
+      "measure": "26px, ratio 1.63."
+    },
+    "--primitive-line-height-30": {
+      "$value": "30px",
+      "$type": "dimension",
+      "purpose": "the line height of step 1. measure: 30px, ratio 1.50.",
+      "measure": "30px, ratio 1.50."
+    },
+    "--primitive-line-height-32": {
+      "$value": "32px",
+      "$type": "dimension",
+      "purpose": "the line height of step 2. measure: 32px, ratio 1.28.",
+      "measure": "32px, ratio 1.28."
+    },
+    "--primitive-line-height-38": {
+      "$value": "38px",
+      "$type": "dimension",
+      "purpose": "the line height of step 3. measure: 38px, ratio 1.23.",
+      "measure": "38px, ratio 1.23."
+    },
+    "--primitive-line-height-46": {
+      "$value": "46px",
+      "$type": "dimension",
+      "purpose": "the line height of step 4. measure: 46px, ratio 1.18.",
+      "measure": "46px, ratio 1.18."
+    },
+    "--primitive-line-height-54": {
+      "$value": "54px",
+      "$type": "dimension",
+      "purpose": "the line height of step 5. measure: 54px, ratio 1.10.",
+      "measure": "54px, ratio 1.10."
+    },
+    "--primitive-weight-400": {
+      "$value": "400",
+      "$type": "number",
+      "purpose": "body and data text. measure: 400, the only regular weight on the site.",
+      "measure": "400, the only regular weight on the site."
+    },
+    "--primitive-weight-600": {
+      "$value": "600",
+      "$type": "number",
+      "purpose": "headings at step 3 and above, the state word of a trust axis, the wordmark. measure: 600. No 700 and no 300 ships.",
+      "measure": "600. No 700 and no 300 ships."
+    },
+    "--primitive-tracking-0": {
+      "$value": "0",
+      "$type": "number",
+      "purpose": "tracking for step 0 and below. measure: 0.",
+      "measure": "0."
+    },
+    "--primitive-tracking-n1": {
+      "$value": "-0.01em",
+      "$type": "dimension",
+      "purpose": "tracking for step 2. measure: -0.01em.",
+      "measure": "-0.01em."
+    },
+    "--primitive-tracking-n2": {
+      "$value": "-0.02em",
+      "$type": "dimension",
+      "purpose": "tracking for steps 3, 4 and 5. measure: -0.02em, inside the -0.04em floor.",
+      "measure": "-0.02em, inside the -0.04em floor."
+    },
+    "--primitive-space-4": {
+      "$value": "4px",
+      "$type": "dimension",
+      "purpose": "the gap between an axis mark and its label. measure: 4px.",
+      "measure": "4px."
+    },
+    "--primitive-space-8": {
+      "$value": "8px",
+      "$type": "dimension",
+      "purpose": "inside a control, and between a label and its value. measure: 8px.",
+      "measure": "8px."
+    },
+    "--primitive-space-12": {
+      "$value": "12px",
+      "$type": "dimension",
+      "purpose": "the gap between stacked axis rows, and the compact matrix cell padding. measure: 12px.",
+      "measure": "12px."
+    },
+    "--primitive-space-16": {
+      "$value": "16px",
+      "$type": "dimension",
+      "purpose": "paragraph spacing, catalog row padding, reading cell padding. measure: 16px.",
+      "measure": "16px."
+    },
+    "--primitive-space-24": {
+      "$value": "24px",
+      "$type": "dimension",
+      "purpose": "between blocks inside a section, and the page gutter below 768px. measure: 24px.",
+      "measure": "24px."
+    },
+    "--primitive-space-32": {
+      "$value": "32px",
+      "$type": "dimension",
+      "purpose": "heading to block, and the page gutter at 768px and above. measure: 32px.",
+      "measure": "32px."
+    },
+    "--primitive-space-48": {
+      "$value": "48px",
+      "$type": "dimension",
+      "purpose": "between sections below 768px. measure: 48px.",
+      "measure": "48px."
+    },
+    "--primitive-space-64": {
+      "$value": "64px",
+      "$type": "dimension",
+      "purpose": "between sections from 768px to 1023px, and the hero's top and inset padding. measure: 64px.",
+      "measure": "64px."
+    },
+    "--primitive-space-96": {
+      "$value": "96px",
+      "$type": "dimension",
+      "purpose": "between sections at 1024px and above. measure: 96px.",
+      "measure": "96px."
+    },
+    "--primitive-radius-12": {
+      "$value": "12px",
+      "$type": "dimension",
+      "purpose": "anything whose corner encloses a region a reader reads. measure: 12px.",
+      "measure": "12px."
+    },
+    "--primitive-radius-8": {
+      "$value": "8px",
+      "$type": "dimension",
+      "purpose": "anything a reader acts on. measure: 8px.",
+      "measure": "8px."
+    },
+    "--primitive-radius-1": {
+      "$value": "1px",
+      "$type": "dimension",
+      "purpose": "any indicator 16px or smaller, so it stays square instead of becoming a circle. measure: 1px. No fourth value exists, and no pill (999px or the `full` keyword) ships.",
+      "measure": "1px. No fourth value exists, and no pill (999px or the `full` keyword) ships."
+    },
+    "--primitive-duration-120": {
+      "$value": "120ms",
+      "$type": "duration",
+      "purpose": "the link underline change and the control fill change. measure: 120ms, ease-out.",
+      "measure": "120ms, ease-out."
+    },
+    "--primitive-duration-160": {
+      "$value": "160ms",
+      "$type": "duration",
+      "purpose": "the border and mark colour change on a state change. measure: 160ms, ease-out.",
+      "measure": "160ms, ease-out."
+    },
+    "--primitive-duration-0": {
+      "$value": "0.01ms",
+      "$type": "duration",
+      "purpose": "the collapsed duration under prefers-reduced-motion: reduce. measure: 0.01ms, which is instant to a reader and still a valid transition duration.",
+      "measure": "0.01ms, which is instant to a reader and still a valid transition duration."
+    },
+    "--primitive-hairline": {
+      "$value": "1px",
+      "$type": "dimension",
+      "purpose": "the hairline of every border and rule. measure: 1px.",
+      "measure": "1px."
+    },
+    "--primitive-hairline-strong": {
+      "$value": "2px",
+      "$type": "dimension",
+      "purpose": "the hover thickness of a link underline. measure: 2px.",
+      "measure": "2px."
+    },
+    "--primitive-container": {
+      "$value": "1120px",
+      "$type": "dimension",
+      "purpose": "the fixed content width of every page. measure: 1120px.",
+      "measure": "1120px."
+    },
+    "--primitive-measure": {
+      "$value": "68ch",
+      "$type": "dimension",
+      "purpose": "the hard cap on a line of prose. measure: 68ch, and the rule is a hard cap. measure: 68ch.",
+      "measure": "68ch, and the rule is a hard cap. measure: 68ch."
+    },
+    "--primitive-control-height": {
+      "$value": "44px",
+      "$type": "dimension",
+      "purpose": "the height of every control, well above the 24px floor of WCAG 2.2 2.5.8. measure: 44px.",
+      "measure": "44px."
+    },
+    "--primitive-mark-size": {
+      "$value": "10px",
+      "$type": "dimension",
+      "purpose": "the side of one status or axis mark. measure: 10px.",
+      "measure": "10px."
+    },
+    "--primitive-focus-width": {
+      "$value": "3px",
+      "$type": "dimension",
+      "purpose": "the width of the single focus ring. measure: 3px.",
+      "measure": "3px."
+    },
+    "--primitive-focus-offset": {
+      "$value": "2px",
+      "$type": "dimension",
+      "purpose": "the offset that puts 2px of ground between the ring and the control, and the reason the ring is never drawn on the accent fill where green on green measures 1:1. measure: 2px.",
+      "measure": "2px."
+    },
+    "--primitive-underline-offset": {
+      "$value": "3px",
+      "$type": "dimension",
+      "purpose": "the distance between a link's text and its underline. measure: 3px.",
+      "measure": "3px."
+    },
+    "--primitive-grid-columns-1": {
+      "$value": "1",
+      "$type": "number",
+      "purpose": "the column count of the one-column page grid. measure: 1.",
+      "measure": "1."
+    },
+    "--primitive-grid-columns-6": {
+      "$value": "6",
+      "$type": "number",
+      "purpose": "the column count of the page grid at 768px and above. measure: 6.",
+      "measure": "6."
+    },
+    "--primitive-grid-columns-12": {
+      "$value": "12",
+      "$type": "number",
+      "purpose": "the column count of the page grid at 1024px and above. measure: 12.",
+      "measure": "12."
+    },
+    "--primitive-grid-span-8": {
+      "$value": "8",
+      "$type": "number",
+      "purpose": "how many of the 12 columns the hero copy block occupies. measure: 8.",
+      "measure": "8."
+    },
+    "--primitive-select-all": {
+      "$value": "all",
+      "$type": "keyword",
+      "purpose": "the one-click selection that stands in for a copy button a scriptless page cannot honour. measure: n/a, a user-select keyword.",
+      "measure": "n/a, a user-select keyword."
+    },
+    "--primitive-wrap-anywhere": {
+      "$value": "anywhere",
+      "$type": "keyword",
+      "purpose": "the wrap rule that keeps a long path or digest from widening a page. measure: n/a, an overflow-wrap keyword.",
+      "measure": "n/a, an overflow-wrap keyword."
+    },
+    "--primitive-border-style-solid": {
+      "$value": "solid",
+      "$type": "keyword",
+      "purpose": "the line style of every authored boundary, and the only one used. measure: n/a, a border-style keyword.",
+      "measure": "n/a, a border-style keyword."
+    },
+    "--primitive-ease-out": {
+      "$value": "ease-out",
+      "$type": "keyword",
+      "purpose": "the easing of every transition on the site, and the only one used. measure: n/a, a timing-function keyword.",
+      "measure": "n/a, a timing-function keyword."
+    }
+  },
+  "semantic": {
+    "--surface-page": {
+      "$value": "var(--primitive-slate-900)",
+      "$type": "alias",
+      "purpose": "the document background, table rows and prose. measure: 1.22:1 against --surface-raised, which is the separation the two grounds are read by.",
+      "measure": "1.22:1 against --surface-raised, which is the separation the two grounds are read by."
+    },
+    "--surface-raised": {
+      "$value": "var(--primitive-slate-800)",
+      "$type": "alias",
+      "purpose": "cards, the handoff block, the trust axis rows and the catalog result rows. measure: 1.22:1 against --surface-page.",
+      "measure": "1.22:1 against --surface-page."
+    },
+    "--text-primary": {
+      "$value": "var(--primitive-slate-50)",
+      "$type": "alias",
+      "purpose": "body, headings, state words and command text, on either ground. measure: 17.06:1 on --surface-page, 13.98:1 on --surface-raised; floor 4.5:1, passes.",
+      "measure": "17.06:1 on --surface-page, 13.98:1 on --surface-raised; floor 4.5:1, passes."
+    },
+    "--text-secondary": {
+      "$value": "var(--primitive-slate-300)",
+      "$type": "alias",
+      "purpose": "the lead paragraph, digests, and the values a reader compares across rows. measure: 12.02:1 on --surface-page, 9.85:1 on --surface-raised; floor 4.5:1, passes.",
+      "measure": "12.02:1 on --surface-page, 9.85:1 on --surface-raised; floor 4.5:1, passes."
+    },
+    "--text-muted": {
+      "$value": "var(--primitive-slate-400)",
+      "$type": "alias",
+      "purpose": "captions, axis names, meta lines, table headers and the 13px evidence text. measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 4.5:1, passes."
+    },
+    "--text-on-accent": {
+      "$value": "var(--primitive-slate-900)",
+      "$type": "alias",
+      "purpose": "the label on the accent fill, and text inside a text selection. measure: 7.83:1 on --accent, 5.42:1 on --accent-hover; floor 4.5:1, passes.",
+      "measure": "7.83:1 on --accent, 5.42:1 on --accent-hover; floor 4.5:1, passes."
+    },
+    "--accent": {
+      "$value": "var(--primitive-green-500)",
+      "$type": "alias",
+      "purpose": "a link's text colour, the primary call to action's fill, the focus ring, and the mark of a settled state. Never a heading colour, never a section background, never a gradient. measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 4.5:1 as text, 3:1 as a ring, passes on both grounds.",
+      "measure": "7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 4.5:1 as text, 3:1 as a ring, passes on both grounds."
+    },
+    "--accent-hover": {
+      "$value": "var(--primitive-green-600)",
+      "$type": "alias",
+      "purpose": "the call to action fill on hover and on active. Never text, and never a link colour. measure: 5.42:1 on --surface-page, 4.44:1 on --surface-raised; floor 3:1 for a fill against the ground, passes. The 4.44:1 on the raised ground is below the 4.5:1 text floor, which is why this value is never text.",
+      "measure": "5.42:1 on --surface-page, 4.44:1 on --surface-raised; floor 3:1 for a fill against the ground, passes. The 4.44:1 on the raised ground is below the 4.5:1 text floor, which is why this value is never text."
+    },
+    "--border-separator": {
+      "$value": "var(--primitive-slate-450)",
+      "$type": "alias",
+      "purpose": "table row rules, and the outline of a panel or a block. The corrected separator. measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1 for a non-text boundary, passes on both grounds.",
+      "measure": "4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1 for a non-text boundary, passes on both grounds."
+    },
+    "--border-input": {
+      "$value": "var(--primitive-slate-400)",
+      "$type": "alias",
+      "purpose": "the boundary of every text input and select, deliberately one step brighter than the separator. The corrected input border. measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--border-status-healthy": {
+      "$value": "var(--primitive-green-500)",
+      "$type": "alias",
+      "purpose": "the boundary of a settled state: a symlink, a copy, or a reached trust axis. measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--border-status-drift": {
+      "$value": "var(--primitive-red-500)",
+      "$type": "alias",
+      "purpose": "the boundary of drift, of a missing row, of a failed format check, and of the error presentation. measure: 4.74:1 on --surface-page, 3.89:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "4.74:1 on --surface-page, 3.89:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--border-status-unreached": {
+      "$value": "var(--primitive-slate-400)",
+      "$type": "alias",
+      "purpose": "the boundary of an unreached trust axis, and of a foreign row. Neutral, never red. measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--status-healthy": {
+      "$value": "var(--primitive-green-500)",
+      "$type": "alias",
+      "purpose": "the fill of a settled mark only. Never text. measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1 as a mark, passes.",
+      "measure": "7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1 as a mark, passes."
+    },
+    "--status-drift": {
+      "$value": "var(--primitive-red-500)",
+      "$type": "alias",
+      "purpose": "the fill of a drift mark, and drift text on the page ground only. measure: 4.74:1 on --surface-page as text, 3.89:1 on --surface-raised as a mark; passes as text on the page ground and as a mark on either ground.",
+      "measure": "4.74:1 on --surface-page as text, 3.89:1 on --surface-raised as a mark; passes as text on the page ground and as a mark on either ground."
+    },
+    "--status-drift-text": {
+      "$value": "var(--primitive-red-400)",
+      "$type": "alias",
+      "purpose": "drift text wherever the ground is --surface-raised. measure: 6.45:1 on --surface-page, 5.29:1 on --surface-raised; floor 4.5:1, passes on both.",
+      "measure": "6.45:1 on --surface-page, 5.29:1 on --surface-raised; floor 4.5:1, passes on both."
+    },
+    "--status-unreached": {
+      "$value": "var(--primitive-slate-400)",
+      "$type": "alias",
+      "purpose": "the boundary and the mark of \"the source states nothing\", which is not an error. measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--focus-ring": {
+      "$value": "var(--primitive-green-500)",
+      "$type": "alias",
+      "purpose": "every focus ring, drawn outside the control with a 2px offset. measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes. Against the accent fill it measures 1:1, which is why the 2px offset is a requirement and not decoration.",
+      "measure": "7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes. Against the accent fill it measures 1:1, which is why the 2px offset is a requirement and not decoration."
+    },
+    "--font-prose": {
+      "$value": "var(--primitive-font-stack-prose)",
+      "$type": "fontFamily",
+      "purpose": "prose. The stack that resolves to whichever face is present, and never lies about it. measure: n/a, a font stack carries no ratio.",
+      "measure": "n/a, a font stack carries no ratio."
+    },
+    "--font-data": {
+      "$value": "var(--primitive-font-stack-data)",
+      "$type": "fontFamily",
+      "purpose": "data: a command line, a digest, a path, a file name, a version string, a licence identifier, and the numerals a reader compares column-wise. measure: n/a, a font stack carries no ratio.",
+      "measure": "n/a, a font stack carries no ratio."
+    },
+    "--font-size-caption": {
+      "$value": "var(--primitive-font-size-13)",
+      "$type": "alias",
+      "purpose": "step -1. Axis names, captions, table headers, evidence text, mono data, meta lines. measure: 13px, tracking 0.",
+      "measure": "13px, tracking 0."
+    },
+    "--line-height-caption": {
+      "$value": "var(--primitive-line-height-20)",
+      "$type": "alias",
+      "purpose": "the line height of step -1. measure: 20px, ratio 1.54.",
+      "measure": "20px, ratio 1.54."
+    },
+    "--font-size-body": {
+      "$value": "var(--primitive-font-size-16)",
+      "$type": "alias",
+      "purpose": "step 0. Body prose, state words, link text, command text. measure: 16px, tracking 0.",
+      "measure": "16px, tracking 0."
+    },
+    "--line-height-body": {
+      "$value": "var(--primitive-line-height-26)",
+      "$type": "alias",
+      "purpose": "the line height of step 0. measure: 26px, ratio 1.63.",
+      "measure": "26px, ratio 1.63."
+    },
+    "--font-size-lead": {
+      "$value": "var(--primitive-font-size-20)",
+      "$type": "alias",
+      "purpose": "step 1. The hero subtext, a catalog row's title, the lead paragraph. measure: 20px, tracking 0.",
+      "measure": "20px, tracking 0."
+    },
+    "--line-height-lead": {
+      "$value": "var(--primitive-line-height-30)",
+      "$type": "alias",
+      "purpose": "the line height of step 1. measure: 30px, ratio 1.50.",
+      "measure": "30px, ratio 1.50."
+    },
+    "--font-size-h2": {
+      "$value": "var(--primitive-font-size-25)",
+      "$type": "alias",
+      "purpose": "step 2. Section headings (h2). measure: 25px, tracking -0.01em.",
+      "measure": "25px, tracking -0.01em."
+    },
+    "--line-height-h2": {
+      "$value": "var(--primitive-line-height-32)",
+      "$type": "alias",
+      "purpose": "the line height of step 2. measure: 32px, ratio 1.28.",
+      "measure": "32px, ratio 1.28."
+    },
+    "--font-size-h1": {
+      "$value": "var(--primitive-font-size-31)",
+      "$type": "alias",
+      "purpose": "step 3. Page titles (h1) on the matrix, catalog and artifact pages, and the overview h1 below 768px. measure: 31px, tracking -0.02em.",
+      "measure": "31px, tracking -0.02em."
+    },
+    "--line-height-h1": {
+      "$value": "var(--primitive-line-height-38)",
+      "$type": "alias",
+      "purpose": "the line height of step 3. measure: 38px, ratio 1.23.",
+      "measure": "38px, ratio 1.23."
+    },
+    "--font-size-h1-md": {
+      "$value": "var(--primitive-font-size-39)",
+      "$type": "alias",
+      "purpose": "step 4. The overview h1 from 768px to 1023px. measure: 39px, tracking -0.02em.",
+      "measure": "39px, tracking -0.02em."
+    },
+    "--line-height-h1-md": {
+      "$value": "var(--primitive-line-height-46)",
+      "$type": "alias",
+      "purpose": "the line height of step 4. measure: 46px, ratio 1.18.",
+      "measure": "46px, ratio 1.18."
+    },
+    "--font-size-h1-lg": {
+      "$value": "var(--primitive-font-size-49)",
+      "$type": "alias",
+      "purpose": "step 5. The overview h1 at 1024px and above only. measure: 49px, tracking -0.02em.",
+      "measure": "49px, tracking -0.02em."
+    },
+    "--line-height-h1-lg": {
+      "$value": "var(--primitive-line-height-54)",
+      "$type": "alias",
+      "purpose": "the line height of step 5. measure: 54px, ratio 1.10.",
+      "measure": "54px, ratio 1.10."
+    },
+    "--font-weight-regular": {
+      "$value": "var(--primitive-weight-400)",
+      "$type": "alias",
+      "purpose": "the weight of body and data text. measure: 400.",
+      "measure": "400."
+    },
+    "--font-weight-semibold": {
+      "$value": "var(--primitive-weight-600)",
+      "$type": "alias",
+      "purpose": "the weight of a heading at step 3 and above, of a state word, and of the wordmark. measure: 600.",
+      "measure": "600."
+    },
+    "--tracking-h2": {
+      "$value": "var(--primitive-tracking-n1)",
+      "$type": "alias",
+      "purpose": "the tracking of a section heading. measure: -0.01em.",
+      "measure": "-0.01em."
+    },
+    "--tracking-h1": {
+      "$value": "var(--primitive-tracking-n2)",
+      "$type": "alias",
+      "purpose": "the tracking of a page title and the hero. measure: -0.02em.",
+      "measure": "-0.02em."
+    },
+    "--tracking-body": {
+      "$value": "var(--primitive-tracking-0)",
+      "$type": "alias",
+      "purpose": "the tracking of body, caption and data text. measure: 0.",
+      "measure": "0."
+    },
+    "--space-1": {
+      "$value": "var(--primitive-space-4)",
+      "$type": "alias",
+      "purpose": "the gap between an axis mark and its label. measure: 4px.",
+      "measure": "4px."
+    },
+    "--space-2": {
+      "$value": "var(--primitive-space-8)",
+      "$type": "alias",
+      "purpose": "inside a control, and between a label and its value. measure: 8px.",
+      "measure": "8px."
+    },
+    "--space-3": {
+      "$value": "var(--primitive-space-12)",
+      "$type": "alias",
+      "purpose": "the gap between stacked axis rows, and the compact matrix cell padding. measure: 12px.",
+      "measure": "12px."
+    },
+    "--space-4": {
+      "$value": "var(--primitive-space-16)",
+      "$type": "alias",
+      "purpose": "paragraph spacing, catalog row padding, reading cell padding. measure: 16px.",
+      "measure": "16px."
+    },
+    "--space-6": {
+      "$value": "var(--primitive-space-24)",
+      "$type": "alias",
+      "purpose": "between blocks inside a section, and the page gutter below 768px. measure: 24px.",
+      "measure": "24px."
+    },
+    "--space-8": {
+      "$value": "var(--primitive-space-32)",
+      "$type": "alias",
+      "purpose": "heading to block, and the page gutter at 768px and above. measure: 32px.",
+      "measure": "32px."
+    },
+    "--space-12": {
+      "$value": "var(--primitive-space-48)",
+      "$type": "alias",
+      "purpose": "between sections below 768px. measure: 48px.",
+      "measure": "48px."
+    },
+    "--space-16": {
+      "$value": "var(--primitive-space-64)",
+      "$type": "alias",
+      "purpose": "between sections from 768px to 1023px, and the hero's top padding, which is 64px at every width and never more. measure: 64px.",
+      "measure": "64px."
+    },
+    "--space-24": {
+      "$value": "var(--primitive-space-96)",
+      "$type": "alias",
+      "purpose": "between sections at 1024px and above. measure: 96px.",
+      "measure": "96px."
+    },
+    "--radius-container": {
+      "$value": "var(--primitive-radius-12)",
+      "$type": "alias",
+      "purpose": "anything whose corner encloses a region a reader reads: cards, panels, the handoff block, a trust axis row, a catalog row, the table's scroll region. measure: 12px.",
+      "measure": "12px."
+    },
+    "--radius-control": {
+      "$value": "var(--primitive-radius-8)",
+      "$type": "alias",
+      "purpose": "anything a reader acts on: buttons, text inputs, selects, the skip link. measure: 8px.",
+      "measure": "8px."
+    },
+    "--radius-mark": {
+      "$value": "var(--primitive-radius-1)",
+      "$type": "alias",
+      "purpose": "any indicator 16px or smaller: the 10px status squares, so they stay square. measure: 1px.",
+      "measure": "1px."
+    },
+    "--duration-fast": {
+      "$value": "var(--primitive-duration-120)",
+      "$type": "alias",
+      "purpose": "the link underline change and the control fill change. measure: 120ms, ease-out.",
+      "measure": "120ms, ease-out."
+    },
+    "--duration-state": {
+      "$value": "var(--primitive-duration-160)",
+      "$type": "alias",
+      "purpose": "the border and mark colour change on a state change. measure: 160ms, ease-out.",
+      "measure": "160ms, ease-out."
+    },
+    "--duration-none": {
+      "$value": "var(--primitive-duration-0)",
+      "$type": "alias",
+      "purpose": "the collapsed duration under prefers-reduced-motion: reduce. measure: 0.01ms.",
+      "measure": "0.01ms."
+    },
+    "--hairline-width": {
+      "$value": "var(--primitive-hairline)",
+      "$type": "alias",
+      "purpose": "the width of every authored line on the site: each border, each table rule, and a link's underline at rest. One decision, so it lives in one place. measure: 1px.",
+      "measure": "1px."
+    },
+    "--hairline-width-strong": {
+      "$value": "var(--primitive-hairline-strong)",
+      "$type": "alias",
+      "purpose": "the second line width, used only by a link's underline on hover. The hover state is carried by this change and by nothing else, because the hover colour is below the text floor. measure: 2px.",
+      "measure": "2px."
+    },
+    "--control-height": {
+      "$value": "var(--primitive-control-height)",
+      "$type": "alias",
+      "purpose": "the height of every control a reader acts on: the primary call to action, a text input and a select. measure: 44px.",
+      "measure": "44px."
+    },
+    "--status-mark-size": {
+      "$value": "var(--primitive-mark-size)",
+      "$type": "alias",
+      "purpose": "the side of one status mark and of one trust axis mark, which docs/DESIGN.md section 7 keeps square with the mark radius. measure: 10px.",
+      "measure": "10px."
+    },
+    "--focus-width": {
+      "$value": "var(--primitive-focus-width)",
+      "$type": "alias",
+      "purpose": "the width of the one focus ring, drawn outside the control. measure: 3px.",
+      "measure": "3px."
+    },
+    "--focus-offset": {
+      "$value": "var(--primitive-focus-offset)",
+      "$type": "alias",
+      "purpose": "the offset that keeps the focus ring off the accent fill, where green on green measures 1:1. measure: 2px.",
+      "measure": "2px."
+    },
+    "--border-style": {
+      "$value": "var(--primitive-border-style-solid)",
+      "$type": "alias",
+      "purpose": "the line style of every authored boundary, and the only one used. measure: n/a, a border-style keyword.",
+      "measure": "n/a, a border-style keyword."
+    },
+    "--underline-offset": {
+      "$value": "var(--primitive-underline-offset)",
+      "$type": "alias",
+      "purpose": "the distance between a link's text and its underline, so the underline never touches a descender. measure: 3px.",
+      "measure": "3px."
+    },
+    "--wrap-long": {
+      "$value": "var(--primitive-wrap-anywhere)",
+      "$type": "alias",
+      "purpose": "the wrap rule for a long unbroken value such as a digest or a path, so it never widens a page. measure: n/a, an overflow-wrap keyword.",
+      "measure": "n/a, an overflow-wrap keyword."
+    },
+    "--select-whole": {
+      "$value": "var(--primitive-select-all)",
+      "$type": "alias",
+      "purpose": "the one-click whole-value selection that stands in for a copy button a scriptless page cannot honour. measure: n/a, a user-select keyword.",
+      "measure": "n/a, a user-select keyword."
+    },
+    "--ease-out": {
+      "$value": "var(--primitive-ease-out)",
+      "$type": "alias",
+      "purpose": "the easing of every transition on the site, and the only one used. measure: n/a, a timing-function keyword.",
+      "measure": "n/a, a timing-function keyword."
+    },
+    "--layout-container": {
+      "$value": "var(--primitive-container)",
+      "$type": "alias",
+      "purpose": "the fixed content width of every page. measure: 1120px.",
+      "measure": "1120px."
+    },
+    "--layout-measure": {
+      "$value": "var(--primitive-measure)",
+      "$type": "alias",
+      "purpose": "the hard cap on a line of prose. A wide viewport buys white space, not longer lines. measure: 68ch.",
+      "measure": "68ch."
+    },
+    "--layout-gutter": {
+      "$value": "var(--space-6)",
+      "$type": "alias",
+      "purpose": "the page gutter below 768px. This is the one alias in layer 2 that points at another layer 2 token rather than at a primitive, and it is deliberate rather than an oversight: docs/DESIGN.md section 6 requires every gutter to be one of the nine space steps, so the page skeleton composes the scale instead of restating a value that already has a name. Section 4.6's rule that a token must not reach past the semantic layer governs component tokens, and after this revision no component token reaches a primitive anywhere in this file. measure: 24px, the space-6 step.",
+      "measure": "24px, the space-6 step."
+    },
+    "--layout-grid-columns": {
+      "$value": "var(--primitive-grid-columns-1)",
+      "$type": "alias",
+      "purpose": "the number of columns of the page grid below 768px. measure: 1.",
+      "measure": "1."
+    },
+    "--layout-grid-columns-md": {
+      "$value": "var(--primitive-grid-columns-6)",
+      "$type": "alias",
+      "purpose": "the number of columns of the page grid at 768px and above. measure: 6.",
+      "measure": "6."
+    },
+    "--layout-grid-columns-lg": {
+      "$value": "var(--primitive-grid-columns-12)",
+      "$type": "alias",
+      "purpose": "the number of columns of the page grid at 1024px and above. measure: 12.",
+      "measure": "12."
+    },
+    "--layout-hero-span": {
+      "$value": "var(--primitive-grid-span-8)",
+      "$type": "alias",
+      "purpose": "how many of the twelve columns the hero copy block occupies at 1024px and above, with the remainder left as white space. A centred hero is not permitted. measure: 8.",
+      "measure": "8."
+    }
+  },
+  "component": {
+    "--nav-height": {
+      "$value": "var(--space-16)",
+      "$type": "alias",
+      "purpose": "the height of the site nav at every width. measure: 64px. It is --space-16, so the nav height and the hero's top padding are the same step.",
+      "measure": "64px. It is --space-16, so the nav height and the hero's top padding are the same step."
+    },
+    "--nav-gap": {
+      "$value": "var(--space-6)",
+      "$type": "alias",
+      "purpose": "the gap between nav items on the one wrapped line below 768px. measure: 24px.",
+      "measure": "24px."
+    },
+    "--nav-link-color": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "the label colour of a nav link. Same value as a body link. measure: 7.83:1 page, 6.42:1 raised.",
+      "measure": "7.83:1 page, 6.42:1 raised."
+    },
+    "--skip-link-bg": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "the fill of the skip link while it is focused. The accent is legal here because the control is the primary action of the keyboard reader's first stop. measure: 1.22:1 against the page ground as a fill, which is why it also carries a 3:1 boundary and its label.",
+      "measure": "1.22:1 against the page ground as a fill, which is why it also carries a 3:1 boundary and its label."
+    },
+    "--skip-link-fg": {
+      "$value": "var(--text-on-accent)",
+      "$type": "alias",
+      "purpose": "the skip link's label. measure: 7.83:1 on --skip-link-bg; floor 4.5:1, passes.",
+      "measure": "7.83:1 on --skip-link-bg; floor 4.5:1, passes."
+    },
+    "--skip-link-radius": {
+      "$value": "var(--radius-control)",
+      "$type": "alias",
+      "purpose": "the skip link's corners. measure: 8px.",
+      "measure": "8px."
+    },
+    "--skip-link-padding": {
+      "$value": "var(--space-3) var(--space-4)",
+      "$type": "alias",
+      "purpose": "the skip link's padding. measure: 12px 16px.",
+      "measure": "12px 16px."
+    },
+    "--hero-padding-top": {
+      "$value": "var(--space-16)",
+      "$type": "alias",
+      "purpose": "the hero's top padding at every width. It is never more. measure: 64px.",
+      "measure": "64px."
+    },
+    "--hero-subtext-size": {
+      "$value": "var(--font-size-lead)",
+      "$type": "alias",
+      "purpose": "the size of the hero subtext. measure: 20px, a step 1 role.",
+      "measure": "20px, a step 1 role."
+    },
+    "--hero-subtext-color": {
+      "$value": "var(--text-secondary)",
+      "$type": "alias",
+      "purpose": "the colour of the hero subtext. measure: 12.02:1 page, 9.85:1 raised.",
+      "measure": "12.02:1 page, 9.85:1 raised."
+    },
+    "--hero-state-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of the hero state line, which is mono with tabular numerals. measure: 13px, a step -1 role.",
+      "measure": "13px, a step -1 role."
+    },
+    "--hero-state-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the colour of the hero state line. measure: 6.96:1 page, 5.71:1 raised.",
+      "measure": "6.96:1 page, 5.71:1 raised."
+    },
+    "--cta-bg": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "the fill of the primary call to action. measure: 1.22:1 against the page ground as a fill, so the control is identified by its 3:1 boundary and its label as well.",
+      "measure": "1.22:1 against the page ground as a fill, so the control is identified by its 3:1 boundary and its label as well."
+    },
+    "--cta-fg": {
+      "$value": "var(--text-on-accent)",
+      "$type": "alias",
+      "purpose": "the call to action's label. measure: 7.83:1 on --cta-bg; floor 4.5:1, passes.",
+      "measure": "7.83:1 on --cta-bg; floor 4.5:1, passes."
+    },
+    "--cta-bg-hover": {
+      "$value": "var(--accent-hover)",
+      "$type": "alias",
+      "purpose": "the call to action's fill on hover. measure: 5.42:1 against the page ground.",
+      "measure": "5.42:1 against the page ground."
+    },
+    "--cta-bg-active": {
+      "$value": "var(--accent-hover)",
+      "$type": "alias",
+      "purpose": "the call to action's fill on active. It reuses the hover fill because docs/DESIGN.md section 4.5 rejects every third green step: 3.56:1 behind a 16px label, below the 4.5:1 text floor. measure: 5.42:1 against the page ground.",
+      "measure": "5.42:1 against the page ground."
+    },
+    "--cta-fg-hover": {
+      "$value": "var(--text-on-accent)",
+      "$type": "alias",
+      "purpose": "the call to action's label on the hover and active fills. measure: 5.42:1 on --cta-bg-active; floor 4.5:1, passes.",
+      "measure": "5.42:1 on --cta-bg-active; floor 4.5:1, passes."
+    },
+    "--cta-height": {
+      "$value": "var(--control-height)",
+      "$type": "alias",
+      "purpose": "the height of the call to action, and of every control on the site. measure: 44px.",
+      "measure": "44px."
+    },
+    "--cta-padding-x": {
+      "$value": "var(--space-6)",
+      "$type": "alias",
+      "purpose": "the call to action's horizontal padding. measure: 24px.",
+      "measure": "24px."
+    },
+    "--cta-radius": {
+      "$value": "var(--radius-control)",
+      "$type": "alias",
+      "purpose": "the call to action's corners. measure: 8px.",
+      "measure": "8px."
+    },
+    "--cta-font-size": {
+      "$value": "var(--font-size-body)",
+      "$type": "alias",
+      "purpose": "the call to action's label size. measure: 16px, a step 0 role.",
+      "measure": "16px, a step 0 role."
+    },
+    "--cta-font-weight": {
+      "$value": "var(--font-weight-semibold)",
+      "$type": "alias",
+      "purpose": "the call to action's label weight. measure: 600.",
+      "measure": "600."
+    },
+    "--cta-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the boundary that identifies the control when its fill is close to the ground. measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes.",
+      "measure": "4.09:1 page, 3.35:1 raised; floor 3:1, passes."
+    },
+    "--cta-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that boundary. measure: 1px.",
+      "measure": "1px."
+    },
+    "--cta-bg-disabled": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of an inert control. measure: 1.22:1 against the page ground as a fill; the control is identified by its boundary, which is the point of an inert state.",
+      "measure": "1.22:1 against the page ground as a fill; the control is identified by its boundary, which is the point of an inert state."
+    },
+    "--cta-fg-disabled": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the label of an inert control. measure: 5.71:1 on --cta-bg-disabled; floor 4.5:1, passes.",
+      "measure": "5.71:1 on --cta-bg-disabled; floor 4.5:1, passes."
+    },
+    "--cta-border-disabled": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the boundary of an inert control, so the control stays identifiable. measure: 3.35:1 on --cta-bg-disabled; floor 3:1, passes.",
+      "measure": "3.35:1 on --cta-bg-disabled; floor 3:1, passes."
+    },
+    "--input-bg": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the inside of a text input and a select. Same value as the raised ground, so a control reads as raised whether or not it sits on a card. measure: 1.22:1 against the page ground.",
+      "measure": "1.22:1 against the page ground."
+    },
+    "--input-fg": {
+      "$value": "var(--text-primary)",
+      "$type": "alias",
+      "purpose": "what a reader types. measure: 13.98:1 on --input-bg; floor 4.5:1, passes.",
+      "measure": "13.98:1 on --input-bg; floor 4.5:1, passes."
+    },
+    "--input-border": {
+      "$value": "var(--border-input)",
+      "$type": "alias",
+      "purpose": "the boundary of every text input and select. The corrected input border. measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--input-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that boundary. measure: 1px.",
+      "measure": "1px."
+    },
+    "--input-height": {
+      "$value": "var(--control-height)",
+      "$type": "alias",
+      "purpose": "the height of a text input and a select. measure: 44px.",
+      "measure": "44px."
+    },
+    "--input-radius": {
+      "$value": "var(--radius-control)",
+      "$type": "alias",
+      "purpose": "the corners of a control a reader acts on. measure: 8px.",
+      "measure": "8px."
+    },
+    "--input-padding-x": {
+      "$value": "var(--space-3)",
+      "$type": "alias",
+      "purpose": "the horizontal padding inside a control. measure: 12px.",
+      "measure": "12px."
+    },
+    "--input-font-size": {
+      "$value": "var(--font-size-body)",
+      "$type": "alias",
+      "purpose": "the size of a control's text. measure: 16px.",
+      "measure": "16px."
+    },
+    "--input-bg-disabled": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of an inert input. measure: 1.22:1 against the page ground.",
+      "measure": "1.22:1 against the page ground."
+    },
+    "--input-fg-disabled": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the text of an inert input. measure: 5.71:1 on --input-bg-disabled; floor 4.5:1, passes.",
+      "measure": "5.71:1 on --input-bg-disabled; floor 4.5:1, passes."
+    },
+    "--input-border-disabled": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the boundary of an inert input. measure: 3.35:1 on --input-bg-disabled; floor 3:1, passes.",
+      "measure": "3.35:1 on --input-bg-disabled; floor 3:1, passes."
+    },
+    "--input-label-gap": {
+      "$value": "var(--space-2)",
+      "$type": "alias",
+      "purpose": "the space between a label and the control it names. measure: 8px.",
+      "measure": "8px."
+    },
+    "--card-bg": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of a card, a panel or a block. measure: 1.22:1 against the page ground.",
+      "measure": "1.22:1 against the page ground."
+    },
+    "--card-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the outline of a card, a panel or a block. measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--card-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that outline. measure: 1px.",
+      "measure": "1px."
+    },
+    "--card-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of anything whose corner encloses a region a reader reads. measure: 12px.",
+      "measure": "12px."
+    },
+    "--card-padding": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the inside padding of a card, a panel or a block. measure: 16px.",
+      "measure": "16px."
+    },
+    "--table-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the rule between two table rows. The corrected separator. measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both.",
+      "measure": "4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both."
+    },
+    "--table-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of a row rule. measure: 1px.",
+      "measure": "1px."
+    },
+    "--table-header-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the colour of a column heading. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--table-cell-font-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of a column heading and of a mono data cell. measure: 13px.",
+      "measure": "13px."
+    },
+    "--table-cell-padding-y": {
+      "$value": "var(--space-3)",
+      "$type": "alias",
+      "purpose": "the vertical padding of a cell in the compact matrix. measure: 12px.",
+      "measure": "12px."
+    },
+    "--table-cell-padding-x": {
+      "$value": "var(--space-3)",
+      "$type": "alias",
+      "purpose": "the horizontal padding of a cell in the compact matrix. measure: 12px.",
+      "measure": "12px."
+    },
+    "--table-scroll-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of the matrix's focusable scroll region. measure: 12px.",
+      "measure": "12px."
+    },
+    "--table-scroll-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the boundary of that scroll region, so a keyboard reader can see what scrolls. measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes.",
+      "measure": "4.09:1 page, 3.35:1 raised; floor 3:1, passes."
+    },
+    "--mark-size": {
+      "$value": "var(--status-mark-size)",
+      "$type": "alias",
+      "purpose": "the side of one status mark. measure: 10px.",
+      "measure": "10px."
+    },
+    "--mark-radius": {
+      "$value": "var(--radius-mark)",
+      "$type": "alias",
+      "purpose": "the corners of a mark 16px or smaller, so it stays square. measure: 1px.",
+      "measure": "1px."
+    },
+    "--mark-gap": {
+      "$value": "var(--space-2)",
+      "$type": "alias",
+      "purpose": "the gap between a mark and the word it repeats. measure: 8px.",
+      "measure": "8px."
+    },
+    "--mark-healthy": {
+      "$value": "var(--status-healthy)",
+      "$type": "alias",
+      "purpose": "the fill of a settled mark. measure: 7.83:1 page, 6.42:1 raised; floor 3:1, passes.",
+      "measure": "7.83:1 page, 6.42:1 raised; floor 3:1, passes."
+    },
+    "--mark-drift": {
+      "$value": "var(--status-drift)",
+      "$type": "alias",
+      "purpose": "the fill of a drift mark. measure: 4.74:1 page, 3.89:1 raised; floor 3:1, passes.",
+      "measure": "4.74:1 page, 3.89:1 raised; floor 3:1, passes."
+    },
+    "--mark-unreached": {
+      "$value": "var(--status-unreached)",
+      "$type": "alias",
+      "purpose": "the outline of an unreached mark: a 1px boundary in the neutral colour with a transparent fill. measure: 6.96:1 page, 5.71:1 raised; floor 3:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 3:1, passes."
+    },
+    "--mark-unreached-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that outline. measure: 1px.",
+      "measure": "1px."
+    },
+    "--axis-bg": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of one axis element. measure: 1.22:1 against the page ground; the element is identified by its own boundary and by its axis name.",
+      "measure": "1.22:1 against the page ground; the element is identified by its own boundary and by its axis name."
+    },
+    "--axis-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of one axis element. measure: 12px.",
+      "measure": "12px."
+    },
+    "--axis-padding-y": {
+      "$value": "var(--space-3)",
+      "$type": "alias",
+      "purpose": "the vertical padding inside one axis element. measure: 12px.",
+      "measure": "12px."
+    },
+    "--axis-padding-x": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the horizontal padding inside one axis element. measure: 16px.",
+      "measure": "16px."
+    },
+    "--axis-gap": {
+      "$value": "var(--space-3)",
+      "$type": "alias",
+      "purpose": "the gap between two stacked axis elements. measure: 12px.",
+      "measure": "12px."
+    },
+    "--axis-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of an axis element's state boundary. measure: 1px.",
+      "measure": "1px."
+    },
+    "--axis-border-reached": {
+      "$value": "var(--border-status-healthy)",
+      "$type": "alias",
+      "purpose": "the boundary of a reached axis. measure: 7.83:1 page, 6.42:1 raised; floor 3:1, passes.",
+      "measure": "7.83:1 page, 6.42:1 raised; floor 3:1, passes."
+    },
+    "--axis-border-failed": {
+      "$value": "var(--border-status-drift)",
+      "$type": "alias",
+      "purpose": "the boundary of a failed axis. measure: 4.74:1 page, 3.89:1 raised; floor 3:1, passes.",
+      "measure": "4.74:1 page, 3.89:1 raised; floor 3:1, passes."
+    },
+    "--axis-border-unreached": {
+      "$value": "var(--border-status-unreached)",
+      "$type": "alias",
+      "purpose": "the boundary of an unreached or unevidenced axis. Neutral, and never red: \"the source states nothing\" is not an error. measure: 6.96:1 page, 5.71:1 raised; floor 3:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 3:1, passes."
+    },
+    "--axis-name-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the axis name. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--axis-name-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of the axis name. measure: 13px, a step -1 role in sentence case. Not uppercase and not letter-spaced.",
+      "measure": "13px, a step -1 role in sentence case. Not uppercase and not letter-spaced."
+    },
+    "--axis-state-color": {
+      "$value": "var(--text-primary)",
+      "$type": "alias",
+      "purpose": "the state word, which is always present so that colour is redundant. measure: 17.06:1 page, 13.98:1 raised; floor 4.5:1, passes.",
+      "measure": "17.06:1 page, 13.98:1 raised; floor 4.5:1, passes."
+    },
+    "--axis-state-weight": {
+      "$value": "var(--font-weight-semibold)",
+      "$type": "alias",
+      "purpose": "the state word's weight, so the one word a reader scans reads as the axis's answer. measure: 600.",
+      "measure": "600."
+    },
+    "--axis-state-size": {
+      "$value": "var(--font-size-body)",
+      "$type": "alias",
+      "purpose": "the size of the state word. measure: 16px, a step 0 role.",
+      "measure": "16px, a step 0 role."
+    },
+    "--axis-state-color-failed": {
+      "$value": "var(--status-drift-text)",
+      "$type": "alias",
+      "purpose": "the state word of a failed axis on a raised ground, where the drift colour measures 3.89:1. measure: 5.29:1 on --axis-bg; floor 4.5:1, passes.",
+      "measure": "5.29:1 on --axis-bg; floor 4.5:1, passes."
+    },
+    "--axis-evidence-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the evidence line, printed exactly as the data carries it, wrapped and never truncated. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--axis-evidence-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of the evidence line. measure: 13px, a step -1 role.",
+      "measure": "13px, a step -1 role."
+    },
+    "--handoff-bg": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of the handoff block. measure: 1.22:1 against the page ground.",
+      "measure": "1.22:1 against the page ground."
+    },
+    "--handoff-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the outline of the handoff block, and of the command line inside it. measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes.",
+      "measure": "4.09:1 page, 3.35:1 raised; floor 3:1, passes."
+    },
+    "--handoff-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that outline. measure: 1px.",
+      "measure": "1px."
+    },
+    "--handoff-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of the handoff block. measure: 12px.",
+      "measure": "12px."
+    },
+    "--handoff-padding-y": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the vertical padding of the handoff block. measure: 16px.",
+      "measure": "16px."
+    },
+    "--handoff-padding-x": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the horizontal padding of the handoff block. docs/DESIGN.md section 8.4 wrote `padding 16px 20px`, which contradicted the nine-step rule of section 6; the owner resolved the contradiction on 2026-10-16 in favour of section 6, so the value is the space-4 step. measure: 16px.",
+      "measure": "16px."
+    },
+    "--handoff-font-size": {
+      "$value": "var(--font-size-body)",
+      "$type": "alias",
+      "purpose": "the size of the install command, which is the one line a reader transcribes. measure: 16px in the data stack.",
+      "measure": "16px in the data stack."
+    },
+    "--handoff-fg": {
+      "$value": "var(--text-primary)",
+      "$type": "alias",
+      "purpose": "the command line's text. measure: 13.98:1 on --handoff-bg; floor 4.5:1, passes.",
+      "measure": "13.98:1 on --handoff-bg; floor 4.5:1, passes."
+    },
+    "--handoff-select": {
+      "$value": "var(--select-whole)",
+      "$type": "alias",
+      "purpose": "the one-click selection that stands in for a copy button a scriptless page cannot honour. measure: n/a, a user-select value carries no ratio.",
+      "measure": "n/a, a user-select value carries no ratio."
+    },
+    "--notice-border-drift": {
+      "$value": "var(--border-status-drift)",
+      "$type": "alias",
+      "purpose": "the boundary of a drift notice. measure: 4.74:1 on --surface-page; floor 3:1, passes.",
+      "measure": "4.74:1 on --surface-page; floor 3:1, passes."
+    },
+    "--notice-border-missing": {
+      "$value": "var(--border-status-drift)",
+      "$type": "alias",
+      "purpose": "the boundary of a missing-row notice. measure: 4.74:1 on --surface-page; floor 3:1, passes.",
+      "measure": "4.74:1 on --surface-page; floor 3:1, passes."
+    },
+    "--notice-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of a notice's boundary. measure: 1px, and it is a full border on all four sides.",
+      "measure": "1px, and it is a full border on all four sides."
+    },
+    "--notice-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of a notice. measure: 12px.",
+      "measure": "12px."
+    },
+    "--notice-padding": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the inside padding of a notice. measure: 16px.",
+      "measure": "16px."
+    },
+    "--notice-state-color": {
+      "$value": "var(--status-drift)",
+      "$type": "alias",
+      "purpose": "the state word of a drift or missing notice. measure: 4.74:1 on --surface-page; floor 4.5:1, passes.",
+      "measure": "4.74:1 on --surface-page; floor 4.5:1, passes."
+    },
+    "--row-bg": {
+      "$value": "var(--surface-raised)",
+      "$type": "alias",
+      "purpose": "the fill of one catalog result row. measure: 1.22:1 against the page ground.",
+      "measure": "1.22:1 against the page ground."
+    },
+    "--row-border": {
+      "$value": "var(--border-separator)",
+      "$type": "alias",
+      "purpose": "the outline of one catalog result row. measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes.",
+      "measure": "4.09:1 page, 3.35:1 raised; floor 3:1, passes."
+    },
+    "--row-border-width": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the width of that outline. measure: 1px.",
+      "measure": "1px."
+    },
+    "--row-radius": {
+      "$value": "var(--radius-container)",
+      "$type": "alias",
+      "purpose": "the corners of one catalog result row. measure: 12px.",
+      "measure": "12px."
+    },
+    "--row-padding": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the inside padding of one catalog result row. measure: 16px.",
+      "measure": "16px."
+    },
+    "--row-height": {
+      "$value": "var(--space-12)",
+      "$type": "alias",
+      "purpose": "the reading height of one catalog result row. measure: 48px.",
+      "measure": "48px."
+    },
+    "--digest-font-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of a digest handle. measure: 13px in the data stack.",
+      "measure": "13px in the data stack."
+    },
+    "--digest-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the colour of a digest handle. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--digest-wrap": {
+      "$value": "var(--wrap-long)",
+      "$type": "alias",
+      "purpose": "the wrap rule for a digest and a path, so a long value never widens a page. measure: n/a, an overflow-wrap value carries no ratio.",
+      "measure": "n/a, an overflow-wrap value carries no ratio."
+    },
+    "--link-color": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "a link's text colour. measure: 7.83:1 page, 6.42:1 raised; floor 4.5:1, passes.",
+      "measure": "7.83:1 page, 6.42:1 raised; floor 4.5:1, passes."
+    },
+    "--link-underline-offset": {
+      "$value": "var(--underline-offset)",
+      "$type": "alias",
+      "purpose": "the distance between a link's text and its underline, so the underline never touches a descender. measure: 3px.",
+      "measure": "3px."
+    },
+    "--link-thickness": {
+      "$value": "var(--hairline-width)",
+      "$type": "alias",
+      "purpose": "the thickness of a link's underline at rest. measure: 1px.",
+      "measure": "1px."
+    },
+    "--link-thickness-hover": {
+      "$value": "var(--hairline-width-strong)",
+      "$type": "alias",
+      "purpose": "the thickness of a link's underline on hover. The hover state is carried by this change and by nothing else, because the hover colour measures 4.44:1 on a raised ground and is below the 4.5:1 a link needs. measure: 2px.",
+      "measure": "2px."
+    },
+    "--focus-ring-color": {
+      "$value": "var(--focus-ring)",
+      "$type": "alias",
+      "purpose": "the colour of the one focus ring. measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes.",
+      "measure": "7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes."
+    },
+    "--focus-ring-width": {
+      "$value": "var(--focus-width)",
+      "$type": "alias",
+      "purpose": "the width of the ring. measure: 3px.",
+      "measure": "3px."
+    },
+    "--focus-ring-offset": {
+      "$value": "var(--focus-offset)",
+      "$type": "alias",
+      "purpose": "the offset that keeps the ring off the accent fill, where green on green is 1:1. measure: 2px.",
+      "measure": "2px."
+    },
+    "--focus-ring-style": {
+      "$value": "var(--border-style)",
+      "$type": "alias",
+      "purpose": "the ring's line style. measure: n/a, a border-style value carries no ratio.",
+      "measure": "n/a, a border-style value carries no ratio."
+    },
+    "--selection-bg": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "the background of a text selection. measure: 1.22:1 against the page ground; the selection is identified by the ground it covers and by its text colour, not by the fill.",
+      "measure": "1.22:1 against the page ground; the selection is identified by the ground it covers and by its text colour, not by the fill."
+    },
+    "--selection-fg": {
+      "$value": "var(--text-on-accent)",
+      "$type": "alias",
+      "purpose": "the text inside a text selection. measure: 7.83:1 on --selection-bg; floor 4.5:1, passes, where white on the accent would be 2.18:1.",
+      "measure": "7.83:1 on --selection-bg; floor 4.5:1, passes, where white on the accent would be 2.18:1."
+    },
+    "--caret-color": {
+      "$value": "var(--accent)",
+      "$type": "alias",
+      "purpose": "the caret in any text field. measure: 7.83:1 on --surface-page; floor 3:1, passes.",
+      "measure": "7.83:1 on --surface-page; floor 3:1, passes."
+    },
+    "--empty-font-size": {
+      "$value": "var(--font-size-lead)",
+      "$type": "alias",
+      "purpose": "the size of an empty state's sentence. step 1. measure: 20px.",
+      "measure": "20px."
+    },
+    "--empty-color": {
+      "$value": "var(--text-primary)",
+      "$type": "alias",
+      "purpose": "the colour of an empty state's sentence. measure: 17.06:1 page, 13.98:1 raised; floor 4.5:1, passes.",
+      "measure": "17.06:1 page, 13.98:1 raised; floor 4.5:1, passes."
+    },
+    "--empty-support-font-size": {
+      "$value": "var(--font-size-caption)",
+      "$type": "alias",
+      "purpose": "the size of an empty state's supporting line. step -1. measure: 13px.",
+      "measure": "13px."
+    },
+    "--empty-support-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the colour of an empty state's supporting line. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--footer-color": {
+      "$value": "var(--text-muted)",
+      "$type": "alias",
+      "purpose": "the footer text. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes.",
+      "measure": "6.96:1 page, 5.71:1 raised; floor 4.5:1, passes."
+    },
+    "--footer-gap": {
+      "$value": "var(--space-4)",
+      "$type": "alias",
+      "purpose": "the gap between the footer's three parts. measure: 16px.",
+      "measure": "16px."
+    },
+    "--motion-underline": {
+      "$value": "var(--duration-fast)",
+      "$type": "alias",
+      "purpose": "the link underline transition. measure: 120ms, ease-out.",
+      "measure": "120ms, ease-out."
+    },
+    "--motion-fill": {
+      "$value": "var(--duration-fast)",
+      "$type": "alias",
+      "purpose": "the control fill transition, on hover and on active. measure: 120ms, ease-out.",
+      "measure": "120ms, ease-out."
+    },
+    "--motion-state": {
+      "$value": "var(--duration-state)",
+      "$type": "alias",
+      "purpose": "the border and mark colour transition on a state change. measure: 160ms, ease-out.",
+      "measure": "160ms, ease-out."
+    },
+    "--motion-ease": {
+      "$value": "var(--ease-out)",
+      "$type": "alias",
+      "purpose": "the easing of every transition on the site. measure: n/a, an easing function carries no ratio. No @keyframes ships, and the focus ring is drawn instantly and never faded in.",
+      "measure": "n/a, an easing function carries no ratio. No @keyframes ships, and the focus ring is drawn instantly and never faded in."
+    }
+  }
+}

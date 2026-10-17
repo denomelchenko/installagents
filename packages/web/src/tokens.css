@@ -1,0 +1,978 @@
+/* =============================================================================
+   installagents public catalog - design tokens
+   -----------------------------------------------------------------------------
+   Normative source: docs/DESIGN.md. Where this file and that document disagree,
+   the document is right and this file is the defect.
+
+   Structure: three layers, in this order, and nothing else.
+
+     LAYER 1  primitive   raw values. The only layer where a hex literal may appear.
+     LAYER 2  semantic    purpose aliases. Every value is var() of layer 1.
+     LAYER 3  component   per-component tokens. Every value is var() of layer 2.
+
+   Rules this file is checked against (docs/DESIGN.md 4.6 and 16.7):
+     a component token references a semantic token and never a primitive;
+     no raw hex outside layer 1;
+     no radius value outside the three of section 7;
+     no spacing value outside the nine of section 6.
+
+   Comment contract, one block per token:
+     purpose: what the token is for, in the reader's words.
+     measure: a colour token carries its WCAG 2.x contrast ratio against the
+              surface it sits on, on both grounds where it may sit on both; a
+              scale token carries its own shipped value, because a contrast ratio
+              does not apply to a length. Ratios are computed with the
+              relative-luminance formula of docs/DESIGN.md section 4.1 and are
+              reproducible from the two hex values alone.
+
+   Thresholds used by `measure`: 4.5:1 for text below 24px, 3:1 for a non-text
+   boundary or mark (WCAG 2.2 AA, 1.4.11) and for large text.
+
+   Grounds, and the reason there are exactly two: --surface-page and
+   --surface-raised. docs/DESIGN.md section 4.1 refuses a third surface, so every
+   text and border pairing is measured against both.
+
+   Duplication: docs/styleguide.html inlines layers 1 to 3 verbatim and byte for
+   byte, because GitHub Pages has no build step and the page must open from the
+   filesystem. That page is the only copy of these values outside this file. Both
+   files are generated from docs/DESIGN.md and both change in the same commit.
+   ============================================================================= */
+
+/* =============================================================================
+   LAYER 1 of 3 - PRIMITIVE
+   Raw values. No role, no meaning, no reference to anything. The only layer
+   where a hex literal is legal.
+   ============================================================================= */
+:root {
+  /* --- palette. Named as docs/DESIGN.md section 4.6 names them. --- */
+
+  /* purpose: the page ground, the darkest step, the document background of the one dark theme.
+     measure: 1.00:1 against itself; 1.22:1 against --primitive-slate-800, which is the whole
+     separation the two grounds are read by. */
+  --primitive-slate-900: #0f172a;
+
+  /* purpose: the raised ground, one step up from the page ground.
+     measure: 1.22:1 against --primitive-slate-900. */
+  --primitive-slate-800: #1e293b;
+
+  /* purpose: recorded and unused. Kept so the rejected third surface is measured rather than
+     rediscovered. docs/DESIGN.md section 4.5 refuses it as a surface.
+     measure: 1.72:1 on the page ground, below the 3:1 non-text floor, which is why it is unused. */
+  --primitive-slate-700: #334155;
+
+  /* purpose: recorded and unused. The Tailwind step between slate-700 and the authored slate-450.
+     measure: 3.75:1 page, 3.07:1 raised, above the 3:1 floor but refused by docs/DESIGN.md
+     section 4.3 because 2.3 percent of headroom leaves nothing for a future surface step. */
+  --primitive-slate-500: #64748b;
+
+  /* purpose: the authored separator step. Not a Tailwind value; it sits between slate-500 and
+     slate-400 because the one below fails the 3:1 floor and the one above is a text colour.
+     measure: 4.09:1 page, 3.35:1 raised, above the 3:1 non-text floor on both grounds. */
+  --primitive-slate-450: #6b7a90;
+
+  /* purpose: the muted text colour and the input boundary, deliberately one step brighter than
+     the separator because a control outranks a rule between two rows.
+     measure: 6.96:1 page, 5.71:1 raised. */
+  --primitive-slate-400: #94a3b8;
+
+  /* purpose: the secondary text colour, for values a reader compares across a row.
+     measure: 12.02:1 page, 9.85:1 raised. */
+  --primitive-slate-300: #cbd5e1;
+
+  /* purpose: the brightest step, the primary text colour.
+     measure: 17.06:1 page, 13.98:1 raised. */
+  --primitive-slate-50: #f8fafc;
+
+  /* purpose: the one accent. Links as text, the primary fill, the focus ring, the settled mark.
+     measure: 7.83:1 page, 6.42:1 raised, against both the 4.5:1 text floor and the 3:1 ring floor. */
+  --primitive-green-500: #22c55e;
+
+  /* purpose: the pressed and hover fill of the accent. Never text on a raised ground.
+     measure: 5.42:1 page, 4.44:1 raised. The raised figure is below the 4.5:1 text floor, which is
+     exactly why docs/DESIGN.md section 4.5 forbids this value as text. */
+  --primitive-green-600: #16a34a;
+
+  /* purpose: recorded and unused. The pressure test for a third green step.
+     measure: 3.56:1 behind a 16px label, below the 4.5:1 text floor, so the pressed state reuses
+     --primitive-green-600 instead. */
+  --primitive-green-700: #15803d;
+
+  /* purpose: the drift colour. The drift mark, the missing mark, a failed format check.
+     measure: 4.74:1 page as text, 3.89:1 raised as a mark. Legal as text on the page ground only,
+     as a mark on either. */
+  --primitive-red-500: #ef4444;
+
+  /* purpose: drift text wherever the ground is raised, where red-500 measures 3.89:1.
+     measure: 6.45:1 page, 5.29:1 raised, above the 4.5:1 text floor on both. */
+  --primitive-red-400: #f87171;
+
+  /* --- faces. Stacks, not files: docs/DESIGN.md section 5.1 forbids a face declared with a
+         remote source, because a remote source is a network request. --- */
+
+  /* purpose: the prose stack, in resolution order. Degrades to the platform sans in the open.
+     measure: n/a. docs/DESIGN.md section 5.1 measured that neither named face resolves on the
+     machine this system was specified on. */
+  --primitive-font-stack-prose: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+
+  /* purpose: the data stack, legal for a command, a digest, a path, a file name, a version string,
+     a licence identifier and tabular numerals. Illegal for headings, prose, axis names, state
+     words and link labels.
+     measure: n/a, same degradation as the prose stack. */
+  --primitive-font-stack-data: "JetBrains Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
+  /* --- the type scale. One modular scale, ratio 1.250, base 16px, shipped as whole pixels.
+         docs/DESIGN.md section 5.2. No other size may appear anywhere on the site. --- */
+
+  /* purpose: step -1, computed 12.80px, shipped 13px at a deviation of +1.6 percent.
+     measure: 13px. */
+  --primitive-font-size-13: 13px;
+
+  /* purpose: step 0, the base. measure: 16px. */
+  --primitive-font-size-16: 16px;
+
+  /* purpose: step 1, computed 20.00px. measure: 20px. */
+  --primitive-font-size-20: 20px;
+
+  /* purpose: step 2, computed 25.00px. measure: 25px. */
+  --primitive-font-size-25: 25px;
+
+  /* purpose: step 3, computed 31.25px, shipped 31px at -0.8 percent. measure: 31px. */
+  --primitive-font-size-31: 31px;
+
+  /* purpose: step 4, computed 39.06px, shipped 39px at -0.2 percent. measure: 39px. */
+  --primitive-font-size-39: 39px;
+
+  /* purpose: step 5, computed 48.83px, shipped 49px at +0.3 percent. There is no step 6.
+     measure: 49px, under the 96px display ceiling. */
+  --primitive-font-size-49: 49px;
+
+  /* --- the line heights, one per step. docs/DESIGN.md section 5.2. --- */
+
+  /* purpose: the line height of step -1. measure: 20px, ratio 1.54. */
+  --primitive-line-height-20: 20px;
+
+  /* purpose: the line height of step 0. measure: 26px, ratio 1.63. */
+  --primitive-line-height-26: 26px;
+
+  /* purpose: the line height of step 1. measure: 30px, ratio 1.50. */
+  --primitive-line-height-30: 30px;
+
+  /* purpose: the line height of step 2. measure: 32px, ratio 1.28. */
+  --primitive-line-height-32: 32px;
+
+  /* purpose: the line height of step 3. measure: 38px, ratio 1.23. */
+  --primitive-line-height-38: 38px;
+
+  /* purpose: the line height of step 4. measure: 46px, ratio 1.18. */
+  --primitive-line-height-46: 46px;
+
+  /* purpose: the line height of step 5. measure: 54px, ratio 1.10. */
+  --primitive-line-height-54: 54px;
+
+  /* --- weights and tracking. Two weights only, and tracking stops at -0.02em. --- */
+
+  /* purpose: body and data text. measure: 400, the only regular weight on the site. */
+  --primitive-weight-400: 400;
+
+  /* purpose: headings at step 3 and above, the state word of a trust axis, the wordmark.
+     measure: 600. No 700 and no 300 ships. */
+  --primitive-weight-600: 600;
+
+  /* purpose: tracking for step 0 and below. measure: 0. */
+  --primitive-tracking-0: 0;
+
+  /* purpose: tracking for step 2. measure: -0.01em. */
+  --primitive-tracking-n1: -0.01em;
+
+  /* purpose: tracking for steps 3, 4 and 5. measure: -0.02em, inside the -0.04em floor. */
+  --primitive-tracking-n2: -0.02em;
+
+  /* --- the space scale. Base 4px, nine steps, and an ad-hoc pixel value is a defect.
+         docs/DESIGN.md section 6. --- */
+
+  /* purpose: the gap between an axis mark and its label. measure: 4px. */
+  --primitive-space-4: 4px;
+  /* purpose: inside a control, and between a label and its value. measure: 8px. */
+  --primitive-space-8: 8px;
+  /* purpose: the gap between stacked axis rows, and the compact matrix cell padding. measure: 12px. */
+  --primitive-space-12: 12px;
+  /* purpose: paragraph spacing, catalog row padding, reading cell padding. measure: 16px. */
+  --primitive-space-16: 16px;
+  /* purpose: between blocks inside a section, and the page gutter below 768px. measure: 24px. */
+  --primitive-space-24: 24px;
+  /* purpose: heading to block, and the page gutter at 768px and above. measure: 32px. */
+  --primitive-space-32: 32px;
+  /* purpose: between sections below 768px. measure: 48px. */
+  --primitive-space-48: 48px;
+  /* purpose: between sections from 768px to 1023px, and the hero's top and inset padding.
+     measure: 64px. */
+  --primitive-space-64: 64px;
+  /* purpose: between sections at 1024px and above. measure: 96px. */
+  --primitive-space-96: 96px;
+
+  /* --- one radius scale, three values, and the rule that selects between them: radius follows the
+         element's role, not its size. docs/DESIGN.md section 7. --- */
+
+  /* purpose: anything whose corner encloses a region a reader reads.
+     measure: 12px. */
+  --primitive-radius-12: 12px;
+  /* purpose: anything a reader acts on. measure: 8px. */
+  --primitive-radius-8: 8px;
+  /* purpose: any indicator 16px or smaller, so it stays square instead of becoming a circle.
+     measure: 1px. No fourth value exists, and no pill (999px or the `full` keyword) ships. */
+  --primitive-radius-1: 1px;
+
+  /* --- durations. Two authored durations and the reduced-motion collapse. docs/DESIGN.md 11.3. --- */
+
+  /* purpose: the link underline change and the control fill change.
+     measure: 120ms, ease-out. */
+  --primitive-duration-120: 120ms;
+  /* purpose: the border and mark colour change on a state change.
+     measure: 160ms, ease-out. */
+  --primitive-duration-160: 160ms;
+  /* purpose: the collapsed duration under prefers-reduced-motion: reduce.
+     measure: 0.01ms, which is instant to a reader and still a valid transition duration. */
+  --primitive-duration-0: 0.01ms;
+
+  /* --- layout and control sizes, and the hairline. Raw lengths with no role yet. --- */
+
+  /* purpose: the hairline of every border and rule. measure: 1px. */
+  --primitive-hairline: 1px;
+  /* purpose: the hover thickness of a link underline. measure: 2px. */
+  --primitive-hairline-strong: 2px;
+  /* purpose: the fixed content width of every page. measure: 1120px. */
+  --primitive-container: 1120px;
+  /* purpose: the hard cap on a line of prose. measure: 68ch, and the rule is a hard cap.
+     measure: 68ch. */
+  --primitive-measure: 68ch;
+  /* purpose: the height of every control, well above the 24px floor of WCAG 2.2 2.5.8.
+     measure: 44px. */
+  --primitive-control-height: 44px;
+  /* purpose: the side of one status or axis mark. measure: 10px. */
+  --primitive-mark-size: 10px;
+  /* purpose: the width of the single focus ring. measure: 3px. */
+  --primitive-focus-width: 3px;
+  /* purpose: the offset that puts 2px of ground between the ring and the control, and the reason
+     the ring is never drawn on the accent fill where green on green measures 1:1.
+     measure: 2px. */
+  --primitive-focus-offset: 2px;
+  /* purpose: the distance between a link's text and its underline. measure: 3px. */
+  --primitive-underline-offset: 3px;
+
+  /* --- grid counts and keyword values. These have no ratio and no length; they are primitives
+         because a layer 2 alias and a layer 3 component token must resolve to var() and nothing
+         else, so that "every non-primitive value is an alias" stays mechanically true. --- */
+
+  /* purpose: the column count of the one-column page grid.
+     measure: 1. */
+  --primitive-grid-columns-1: 1;
+  /* purpose: the column count of the page grid at 768px and above.
+     measure: 6. */
+  --primitive-grid-columns-6: 6;
+  /* purpose: the column count of the page grid at 1024px and above.
+     measure: 12. */
+  --primitive-grid-columns-12: 12;
+  /* purpose: how many of the 12 columns the hero copy block occupies.
+     measure: 8. */
+  --primitive-grid-span-8: 8;
+  /* purpose: the one-click selection that stands in for a copy button a scriptless page cannot
+     honour. measure: n/a, a user-select keyword. */
+  --primitive-select-all: all;
+  /* purpose: the wrap rule that keeps a long path or digest from widening a page.
+     measure: n/a, an overflow-wrap keyword. */
+  --primitive-wrap-anywhere: anywhere;
+  /* purpose: the line style of every authored boundary, and the only one used.
+     measure: n/a, a border-style keyword. */
+  --primitive-border-style-solid: solid;
+  /* purpose: the easing of every transition on the site, and the only one used.
+     measure: n/a, a timing-function keyword. */
+  --primitive-ease-out: ease-out;
+}
+
+/* =============================================================================
+   LAYER 2 of 3 - SEMANTIC
+   Purpose aliases. Every value is var() of a layer 1 primitive.
+   ============================================================================= */
+:root {
+  /* --- grounds. Two, and a third is refused. docs/DESIGN.md section 4.1. --- */
+
+  /* purpose: the document background, table rows and prose.
+     measure: 1.22:1 against --surface-raised, which is the separation the two grounds are read by. */
+  --surface-page: var(--primitive-slate-900);
+
+  /* purpose: cards, the handoff block, the trust axis rows and the catalog result rows.
+     measure: 1.22:1 against --surface-page. */
+  --surface-raised: var(--primitive-slate-800);
+
+  /* --- text. --- */
+
+  /* purpose: body, headings, state words and command text, on either ground.
+     measure: 17.06:1 on --surface-page, 13.98:1 on --surface-raised; floor 4.5:1, passes. */
+  --text-primary: var(--primitive-slate-50);
+
+  /* purpose: the lead paragraph, digests, and the values a reader compares across rows.
+     measure: 12.02:1 on --surface-page, 9.85:1 on --surface-raised; floor 4.5:1, passes. */
+  --text-secondary: var(--primitive-slate-300);
+
+  /* purpose: captions, axis names, meta lines, table headers and the 13px evidence text.
+     measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 4.5:1, passes. */
+  --text-muted: var(--primitive-slate-400);
+
+  /* purpose: the label on the accent fill, and text inside a text selection.
+     measure: 7.83:1 on --accent, 5.42:1 on --accent-hover; floor 4.5:1, passes. */
+  --text-on-accent: var(--primitive-slate-900);
+
+  /* --- accent. One accent, and it is green. docs/DESIGN.md section 4.4. --- */
+
+  /* purpose: a link's text colour, the primary call to action's fill, the focus ring, and the mark
+     of a settled state. Never a heading colour, never a section background, never a gradient.
+     measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 4.5:1 as text, 3:1 as a
+     ring, passes on both grounds. */
+  --accent: var(--primitive-green-500);
+
+  /* purpose: the call to action fill on hover and on active. Never text, and never a link colour.
+     measure: 5.42:1 on --surface-page, 4.44:1 on --surface-raised; floor 3:1 for a fill against
+     the ground, passes. The 4.44:1 on the raised ground is below the 4.5:1 text floor, which is
+     why this value is never text. */
+  --accent-hover: var(--primitive-green-600);
+
+  /* --- borders. The two corrected values of docs/DESIGN.md section 4.3. --- */
+
+  /* purpose: table row rules, and the outline of a panel or a block. The corrected separator.
+     measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1 for a non-text
+     boundary, passes on both grounds. */
+  --border-separator: var(--primitive-slate-450);
+
+  /* purpose: the boundary of every text input and select, deliberately one step brighter than the
+     separator. The corrected input border.
+     measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both. */
+  --border-input: var(--primitive-slate-400);
+
+  /* purpose: the boundary of a settled state: a symlink, a copy, or a reached trust axis.
+     measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes on both. */
+  --border-status-healthy: var(--primitive-green-500);
+
+  /* purpose: the boundary of drift, of a missing row, of a failed format check, and of the error
+     presentation.
+     measure: 4.74:1 on --surface-page, 3.89:1 on --surface-raised; floor 3:1, passes on both. */
+  --border-status-drift: var(--primitive-red-500);
+
+  /* purpose: the boundary of an unreached trust axis, and of a foreign row. Neutral, never red.
+     measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both. */
+  --border-status-unreached: var(--primitive-slate-400);
+
+  /* --- status fills and text. Colour never carries a state alone; every mark ships a word. --- */
+
+  /* purpose: the fill of a settled mark only. Never text.
+     measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1 as a mark, passes. */
+  --status-healthy: var(--primitive-green-500);
+
+  /* purpose: the fill of a drift mark, and drift text on the page ground only.
+     measure: 4.74:1 on --surface-page as text, 3.89:1 on --surface-raised as a mark; passes as
+     text on the page ground and as a mark on either ground. */
+  --status-drift: var(--primitive-red-500);
+
+  /* purpose: drift text wherever the ground is --surface-raised.
+     measure: 6.45:1 on --surface-page, 5.29:1 on --surface-raised; floor 4.5:1, passes on both. */
+  --status-drift-text: var(--primitive-red-400);
+
+  /* purpose: the boundary and the mark of "the source states nothing", which is not an error.
+     measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both. */
+  --status-unreached: var(--primitive-slate-400);
+
+  /* --- the focus ring, one ring everywhere. docs/DESIGN.md section 11.2. --- */
+
+  /* purpose: every focus ring, drawn outside the control with a 2px offset.
+     measure: 7.83:1 on --surface-page, 6.42:1 on --surface-raised; floor 3:1, passes. Against the
+     accent fill it measures 1:1, which is why the 2px offset is a requirement and not decoration. */
+  --focus-ring: var(--primitive-green-500);
+
+  /* --- faces. --- */
+
+  /* purpose: prose. The stack that resolves to whichever face is present, and never lies about it.
+     measure: n/a, a font stack carries no ratio. */
+  --font-prose: var(--primitive-font-stack-prose);
+
+  /* purpose: data: a command line, a digest, a path, a file name, a version string, a licence
+     identifier, and the numerals a reader compares column-wise.
+     measure: n/a, a font stack carries no ratio. */
+  --font-data: var(--primitive-font-stack-data);
+
+  /* --- the type scale as roles. docs/DESIGN.md section 5.2. --- */
+
+  /* purpose: step -1. Axis names, captions, table headers, evidence text, mono data, meta lines.
+     measure: 13px, tracking 0. */
+  --font-size-caption: var(--primitive-font-size-13);
+  /* purpose: the line height of step -1. measure: 20px, ratio 1.54. */
+  --line-height-caption: var(--primitive-line-height-20);
+
+  /* purpose: step 0. Body prose, state words, link text, command text.
+     measure: 16px, tracking 0. */
+  --font-size-body: var(--primitive-font-size-16);
+  /* purpose: the line height of step 0. measure: 26px, ratio 1.63. */
+  --line-height-body: var(--primitive-line-height-26);
+
+  /* purpose: step 1. The hero subtext, a catalog row's title, the lead paragraph.
+     measure: 20px, tracking 0. */
+  --font-size-lead: var(--primitive-font-size-20);
+  /* purpose: the line height of step 1. measure: 30px, ratio 1.50. */
+  --line-height-lead: var(--primitive-line-height-30);
+
+  /* purpose: step 2. Section headings (h2). measure: 25px, tracking -0.01em. */
+  --font-size-h2: var(--primitive-font-size-25);
+  /* purpose: the line height of step 2. measure: 32px, ratio 1.28. */
+  --line-height-h2: var(--primitive-line-height-32);
+
+  /* purpose: step 3. Page titles (h1) on the matrix, catalog and artifact pages, and the overview
+     h1 below 768px. measure: 31px, tracking -0.02em. */
+  --font-size-h1: var(--primitive-font-size-31);
+  /* purpose: the line height of step 3. measure: 38px, ratio 1.23. */
+  --line-height-h1: var(--primitive-line-height-38);
+
+  /* purpose: step 4. The overview h1 from 768px to 1023px.
+     measure: 39px, tracking -0.02em. */
+  --font-size-h1-md: var(--primitive-font-size-39);
+  /* purpose: the line height of step 4. measure: 46px, ratio 1.18. */
+  --line-height-h1-md: var(--primitive-line-height-46);
+
+  /* purpose: step 5. The overview h1 at 1024px and above only.
+     measure: 49px, tracking -0.02em. */
+  --font-size-h1-lg: var(--primitive-font-size-49);
+  /* purpose: the line height of step 5. measure: 54px, ratio 1.10. */
+  --line-height-h1-lg: var(--primitive-line-height-54);
+
+  /* purpose: the weight of body and data text. measure: 400. */
+  --font-weight-regular: var(--primitive-weight-400);
+  /* purpose: the weight of a heading at step 3 and above, of a state word, and of the wordmark.
+     measure: 600. */
+  --font-weight-semibold: var(--primitive-weight-600);
+
+  /* purpose: the tracking of a section heading. measure: -0.01em. */
+  --tracking-h2: var(--primitive-tracking-n1);
+  /* purpose: the tracking of a page title and the hero. measure: -0.02em. */
+  --tracking-h1: var(--primitive-tracking-n2);
+  /* purpose: the tracking of body, caption and data text. measure: 0. */
+  --tracking-body: var(--primitive-tracking-0);
+
+  /* --- the space scale as roles. The nine steps keep their docs/DESIGN.md names. --- */
+
+  /* purpose: the gap between an axis mark and its label. measure: 4px. */
+  --space-1: var(--primitive-space-4);
+  /* purpose: inside a control, and between a label and its value. measure: 8px. */
+  --space-2: var(--primitive-space-8);
+  /* purpose: the gap between stacked axis rows, and the compact matrix cell padding. measure: 12px. */
+  --space-3: var(--primitive-space-12);
+  /* purpose: paragraph spacing, catalog row padding, reading cell padding. measure: 16px. */
+  --space-4: var(--primitive-space-16);
+  /* purpose: between blocks inside a section, and the page gutter below 768px. measure: 24px. */
+  --space-6: var(--primitive-space-24);
+  /* purpose: heading to block, and the page gutter at 768px and above. measure: 32px. */
+  --space-8: var(--primitive-space-32);
+  /* purpose: between sections below 768px. measure: 48px. */
+  --space-12: var(--primitive-space-48);
+  /* purpose: between sections from 768px to 1023px, and the hero's top padding, which is 64px at
+     every width and never more. measure: 64px. */
+  --space-16: var(--primitive-space-64);
+  /* purpose: between sections at 1024px and above. measure: 96px. */
+  --space-24: var(--primitive-space-96);
+
+  /* --- the one radius scale, three values. --- */
+
+  /* purpose: anything whose corner encloses a region a reader reads: cards, panels, the handoff
+     block, a trust axis row, a catalog row, the table's scroll region. measure: 12px. */
+  --radius-container: var(--primitive-radius-12);
+  /* purpose: anything a reader acts on: buttons, text inputs, selects, the skip link.
+     measure: 8px. */
+  --radius-control: var(--primitive-radius-8);
+  /* purpose: any indicator 16px or smaller: the 10px status squares, so they stay square.
+     measure: 1px. */
+  --radius-mark: var(--primitive-radius-1);
+
+  /* --- durations as roles. --- */
+
+  /* purpose: the link underline change and the control fill change. measure: 120ms, ease-out. */
+  --duration-fast: var(--primitive-duration-120);
+  /* purpose: the border and mark colour change on a state change. measure: 160ms, ease-out. */
+  --duration-state: var(--primitive-duration-160);
+  /* purpose: the collapsed duration under prefers-reduced-motion: reduce. measure: 0.01ms. */
+  --duration-none: var(--primitive-duration-0);
+
+  /* --- geometry and keywords: the roles the component layer draws on. Each of these is the single
+         home of one decision that the component layer would otherwise repeat, or reach past the
+         semantic layer to make. docs/DESIGN.md section 4.6: a component token resolves through a
+         semantic token, never straight into a primitive. --- */
+
+  /* purpose: the width of every authored line on the site: each border, each table rule, and a
+     link's underline at rest. One decision, so it lives in one place.
+     measure: 1px. */
+  --hairline-width: var(--primitive-hairline);
+  /* purpose: the second line width, used only by a link's underline on hover. The hover state is
+     carried by this change and by nothing else, because the hover colour is below the text floor.
+     measure: 2px. */
+  --hairline-width-strong: var(--primitive-hairline-strong);
+  /* purpose: the height of every control a reader acts on: the primary call to action, a text input
+     and a select. measure: 44px. */
+  --control-height: var(--primitive-control-height);
+  /* purpose: the side of one status mark and of one trust axis mark, which docs/DESIGN.md section 7
+     keeps square with the mark radius. measure: 10px. */
+  --status-mark-size: var(--primitive-mark-size);
+  /* purpose: the width of the one focus ring, drawn outside the control.
+     measure: 3px. */
+  --focus-width: var(--primitive-focus-width);
+  /* purpose: the offset that keeps the focus ring off the accent fill, where green on green measures
+     1:1. measure: 2px. */
+  --focus-offset: var(--primitive-focus-offset);
+  /* purpose: the line style of every authored boundary, and the only one used.
+     measure: n/a, a border-style keyword. */
+  --border-style: var(--primitive-border-style-solid);
+  /* purpose: the distance between a link's text and its underline, so the underline never touches a
+     descender. measure: 3px. */
+  --underline-offset: var(--primitive-underline-offset);
+  /* purpose: the wrap rule for a long unbroken value such as a digest or a path, so it never widens
+     a page. measure: n/a, an overflow-wrap keyword. */
+  --wrap-long: var(--primitive-wrap-anywhere);
+  /* purpose: the one-click whole-value selection that stands in for a copy button a scriptless page
+     cannot honour. measure: n/a, a user-select keyword. */
+  --select-whole: var(--primitive-select-all);
+  /* purpose: the easing of every transition on the site, and the only one used.
+     measure: n/a, a timing-function keyword. */
+  --ease-out: var(--primitive-ease-out);
+
+  /* --- the page skeleton: layout constants that have a role but belong to no one component. --- */
+
+  /* purpose: the fixed content width of every page. measure: 1120px. */
+  --layout-container: var(--primitive-container);
+  /* purpose: the hard cap on a line of prose. A wide viewport buys white space, not longer lines.
+     measure: 68ch. */
+  --layout-measure: var(--primitive-measure);
+  /* purpose: the page gutter below 768px. This is the one alias in layer 2 that points at another
+     layer 2 token rather than at a primitive, and it is deliberate rather than an oversight:
+     docs/DESIGN.md section 6 requires every gutter to be one of the nine space steps, so the page
+     skeleton composes the scale instead of restating a value that already has a name. Section 4.6's
+     rule that a token must not reach past the semantic layer governs component tokens, and after
+     this revision no component token reaches a primitive anywhere in this file.
+     measure: 24px, the space-6 step. */
+  --layout-gutter: var(--space-6);
+  /* purpose: the number of columns of the page grid below 768px. measure: 1. */
+  --layout-grid-columns: var(--primitive-grid-columns-1);
+  /* purpose: the number of columns of the page grid at 768px and above. measure: 6. */
+  --layout-grid-columns-md: var(--primitive-grid-columns-6);
+  /* purpose: the number of columns of the page grid at 1024px and above. measure: 12. */
+  --layout-grid-columns-lg: var(--primitive-grid-columns-12);
+  /* purpose: how many of the twelve columns the hero copy block occupies at 1024px and above, with
+     the remainder left as white space. A centred hero is not permitted. measure: 8. */
+  --layout-hero-span: var(--primitive-grid-span-8);
+}
+
+/* =============================================================================
+   LAYER 3 of 3 - COMPONENT
+   Per-component tokens. Every value is var() of a layer 2 token.
+   ============================================================================= */
+:root {
+  /* --- nav. One line, 64px tall at every width, never taller. docs/DESIGN.md section 8. --- */
+
+  /* purpose: the height of the site nav at every width. measure: 64px. It is --space-16, so the
+     nav height and the hero's top padding are the same step. */
+  --nav-height: var(--space-16);
+  /* purpose: the gap between nav items on the one wrapped line below 768px. measure: 24px. */
+  --nav-gap: var(--space-6);
+  /* purpose: the label colour of a nav link. Same value as a body link. measure: 7.83:1 page,
+     6.42:1 raised. */
+  --nav-link-color: var(--accent);
+
+  /* --- skip link. The first focusable element on every page. --- */
+
+  /* purpose: the fill of the skip link while it is focused. The accent is legal here because the
+     control is the primary action of the keyboard reader's first stop. measure: 1.22:1 against the
+     page ground as a fill, which is why it also carries a 3:1 boundary and its label. */
+  --skip-link-bg: var(--accent);
+  /* purpose: the skip link's label. measure: 7.83:1 on --skip-link-bg; floor 4.5:1, passes. */
+  --skip-link-fg: var(--text-on-accent);
+  /* purpose: the skip link's corners. measure: 8px. */
+  --skip-link-radius: var(--radius-control);
+  /* purpose: the skip link's padding. measure: 12px 16px. */
+  --skip-link-padding: var(--space-3) var(--space-4);
+
+  /* --- hero. Four text elements and no more; the rest is white space. --- */
+
+  /* purpose: the hero's top padding at every width. It is never more. measure: 64px. */
+  --hero-padding-top: var(--space-16);
+  /* purpose: the size of the hero subtext. measure: 20px, a step 1 role. */
+  --hero-subtext-size: var(--font-size-lead);
+  /* purpose: the colour of the hero subtext. measure: 12.02:1 page, 9.85:1 raised. */
+  --hero-subtext-color: var(--text-secondary);
+  /* purpose: the size of the hero state line, which is mono with tabular numerals.
+     measure: 13px, a step -1 role. */
+  --hero-state-size: var(--font-size-caption);
+  /* purpose: the colour of the hero state line. measure: 6.96:1 page, 5.71:1 raised. */
+  --hero-state-color: var(--text-muted);
+
+  /* --- the primary call to action. One per page, and it is the only accent fill. --- */
+
+  /* purpose: the fill of the primary call to action. measure: 1.22:1 against the page ground as a
+     fill, so the control is identified by its 3:1 boundary and its label as well. */
+  --cta-bg: var(--accent);
+  /* purpose: the call to action's label. measure: 7.83:1 on --cta-bg; floor 4.5:1, passes. */
+  --cta-fg: var(--text-on-accent);
+  /* purpose: the call to action's fill on hover. measure: 5.42:1 against the page ground. */
+  --cta-bg-hover: var(--accent-hover);
+  /* purpose: the call to action's fill on active. It reuses the hover fill because
+     docs/DESIGN.md section 4.5 rejects every third green step: 3.56:1 behind a 16px label, below
+     the 4.5:1 text floor. measure: 5.42:1 against the page ground. */
+  --cta-bg-active: var(--accent-hover);
+  /* purpose: the call to action's label on the hover and active fills.
+     measure: 5.42:1 on --cta-bg-active; floor 4.5:1, passes. */
+  --cta-fg-hover: var(--text-on-accent);
+  /* purpose: the height of the call to action, and of every control on the site.
+     measure: 44px. */
+  --cta-height: var(--control-height);
+  /* purpose: the call to action's horizontal padding. measure: 24px. */
+  --cta-padding-x: var(--space-6);
+  /* purpose: the call to action's corners. measure: 8px. */
+  --cta-radius: var(--radius-control);
+  /* purpose: the call to action's label size. measure: 16px, a step 0 role. */
+  --cta-font-size: var(--font-size-body);
+  /* purpose: the call to action's label weight. measure: 600. */
+  --cta-font-weight: var(--font-weight-semibold);
+  /* purpose: the boundary that identifies the control when its fill is close to the ground.
+     measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes. */
+  --cta-border: var(--border-separator);
+  /* purpose: the width of that boundary. measure: 1px. */
+  --cta-border-width: var(--hairline-width);
+
+  /* --- the inert control. ADDITION, not a value of docs/DESIGN.md. ---
+     That document specifies no disabled state. The brief for this artifact requires one, so the
+     treatment below is authored here, measured here, and raised with the owner rather than
+     folded silently into the contract. It is deliberately a neutral treatment and not an opacity
+     fade: opacity would drag the accent fill below the 3:1 non-text floor and would also dim the
+     ring of a neighbouring control. WCAG 2.2 exempts inactive controls from 1.4.11 and from the
+     text floor; these values clear the floors anyway. */
+
+  /* purpose: the fill of an inert control. measure: 1.22:1 against the page ground as a fill; the
+     control is identified by its boundary, which is the point of an inert state. */
+  --cta-bg-disabled: var(--surface-raised);
+  /* purpose: the label of an inert control.
+     measure: 5.71:1 on --cta-bg-disabled; floor 4.5:1, passes. */
+  --cta-fg-disabled: var(--text-muted);
+  /* purpose: the boundary of an inert control, so the control stays identifiable.
+     measure: 3.35:1 on --cta-bg-disabled; floor 3:1, passes. */
+  --cta-border-disabled: var(--border-separator);
+
+  /* --- input and select. Every control is 44px tall and every label sits above it. --- */
+
+  /* purpose: the inside of a text input and a select. Same value as the raised ground, so a control
+     reads as raised whether or not it sits on a card. measure: 1.22:1 against the page ground. */
+  --input-bg: var(--surface-raised);
+  /* purpose: what a reader types. measure: 13.98:1 on --input-bg; floor 4.5:1, passes. */
+  --input-fg: var(--text-primary);
+  /* purpose: the boundary of every text input and select. The corrected input border.
+     measure: 6.96:1 on --surface-page, 5.71:1 on --surface-raised; floor 3:1, passes on both. */
+  --input-border: var(--border-input);
+  /* purpose: the width of that boundary. measure: 1px. */
+  --input-border-width: var(--hairline-width);
+  /* purpose: the height of a text input and a select. measure: 44px. */
+  --input-height: var(--control-height);
+  /* purpose: the corners of a control a reader acts on. measure: 8px. */
+  --input-radius: var(--radius-control);
+  /* purpose: the horizontal padding inside a control. measure: 12px. */
+  --input-padding-x: var(--space-3);
+  /* purpose: the size of a control's text. measure: 16px. */
+  --input-font-size: var(--font-size-body);
+  /* purpose: the fill of an inert input. measure: 1.22:1 against the page ground. */
+  --input-bg-disabled: var(--surface-raised);
+  /* purpose: the text of an inert input. measure: 5.71:1 on --input-bg-disabled; floor 4.5:1,
+     passes. */
+  --input-fg-disabled: var(--text-muted);
+  /* purpose: the boundary of an inert input. measure: 3.35:1 on --input-bg-disabled; floor 3:1,
+     passes. */
+  --input-border-disabled: var(--border-separator);
+  /* purpose: the space between a label and the control it names. measure: 8px. */
+  --input-label-gap: var(--space-2);
+
+  /* --- card, panel and block. Elevation is a border; no box-shadow ships anywhere. --- */
+
+  /* purpose: the fill of a card, a panel or a block. measure: 1.22:1 against the page ground. */
+  --card-bg: var(--surface-raised);
+  /* purpose: the outline of a card, a panel or a block.
+     measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both. */
+  --card-border: var(--border-separator);
+  /* purpose: the width of that outline. measure: 1px. */
+  --card-border-width: var(--hairline-width);
+  /* purpose: the corners of anything whose corner encloses a region a reader reads.
+     measure: 12px. */
+  --card-radius: var(--radius-container);
+  /* purpose: the inside padding of a card, a panel or a block. measure: 16px. */
+  --card-padding: var(--space-4);
+
+  /* --- the installed matrix table. --- */
+
+  /* purpose: the rule between two table rows. The corrected separator.
+     measure: 4.09:1 on --surface-page, 3.35:1 on --surface-raised; floor 3:1, passes on both. */
+  --table-border: var(--border-separator);
+  /* purpose: the width of a row rule. measure: 1px. */
+  --table-border-width: var(--hairline-width);
+  /* purpose: the colour of a column heading. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1,
+     passes. */
+  --table-header-color: var(--text-muted);
+  /* purpose: the size of a column heading and of a mono data cell. measure: 13px. */
+  --table-cell-font-size: var(--font-size-caption);
+  /* purpose: the vertical padding of a cell in the compact matrix. measure: 12px. */
+  --table-cell-padding-y: var(--space-3);
+  /* purpose: the horizontal padding of a cell in the compact matrix. measure: 12px. */
+  --table-cell-padding-x: var(--space-3);
+  /* purpose: the corners of the matrix's focusable scroll region. measure: 12px. */
+  --table-scroll-radius: var(--radius-container);
+  /* purpose: the boundary of that scroll region, so a keyboard reader can see what scrolls.
+     measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes. */
+  --table-scroll-border: var(--border-separator);
+
+  /* --- the status mark. A 10px square plus a word; colour never carries a state alone. --- */
+
+  /* purpose: the side of one status mark. measure: 10px. */
+  --mark-size: var(--status-mark-size);
+  /* purpose: the corners of a mark 16px or smaller, so it stays square. measure: 1px. */
+  --mark-radius: var(--radius-mark);
+  /* purpose: the gap between a mark and the word it repeats. measure: 8px. */
+  --mark-gap: var(--space-2);
+  /* purpose: the fill of a settled mark. measure: 7.83:1 page, 6.42:1 raised; floor 3:1, passes. */
+  --mark-healthy: var(--status-healthy);
+  /* purpose: the fill of a drift mark. measure: 4.74:1 page, 3.89:1 raised; floor 3:1, passes. */
+  --mark-drift: var(--status-drift);
+  /* purpose: the outline of an unreached mark: a 1px boundary in the neutral colour with a
+     transparent fill. measure: 6.96:1 page, 5.71:1 raised; floor 3:1, passes. */
+  --mark-unreached: var(--status-unreached);
+  /* purpose: the width of that outline. measure: 1px. */
+  --mark-unreached-width: var(--hairline-width);
+
+  /* --- the trust axis component. Four of them, always four, always separate. --- */
+
+  /* purpose: the fill of one axis element. measure: 1.22:1 against the page ground; the element is
+     identified by its own boundary and by its axis name. */
+  --axis-bg: var(--surface-raised);
+  /* purpose: the corners of one axis element. measure: 12px. */
+  --axis-radius: var(--radius-container);
+  /* purpose: the vertical padding inside one axis element. measure: 12px. */
+  --axis-padding-y: var(--space-3);
+  /* purpose: the horizontal padding inside one axis element. measure: 16px. */
+  --axis-padding-x: var(--space-4);
+  /* purpose: the gap between two stacked axis elements. measure: 12px. */
+  --axis-gap: var(--space-3);
+  /* purpose: the width of an axis element's state boundary. measure: 1px. */
+  --axis-border-width: var(--hairline-width);
+  /* purpose: the boundary of a reached axis. measure: 7.83:1 page, 6.42:1 raised; floor 3:1,
+     passes. */
+  --axis-border-reached: var(--border-status-healthy);
+  /* purpose: the boundary of a failed axis. measure: 4.74:1 page, 3.89:1 raised; floor 3:1,
+     passes. */
+  --axis-border-failed: var(--border-status-drift);
+  /* purpose: the boundary of an unreached or unevidenced axis. Neutral, and never red: "the source
+     states nothing" is not an error. measure: 6.96:1 page, 5.71:1 raised; floor 3:1, passes. */
+  --axis-border-unreached: var(--border-status-unreached);
+  /* purpose: the axis name. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes. */
+  --axis-name-color: var(--text-muted);
+  /* purpose: the size of the axis name. measure: 13px, a step -1 role in sentence case. Not
+     uppercase and not letter-spaced. */
+  --axis-name-size: var(--font-size-caption);
+  /* purpose: the state word, which is always present so that colour is redundant.
+     measure: 17.06:1 page, 13.98:1 raised; floor 4.5:1, passes. */
+  --axis-state-color: var(--text-primary);
+  /* purpose: the state word's weight, so the one word a reader scans reads as the axis's answer.
+     measure: 600. */
+  --axis-state-weight: var(--font-weight-semibold);
+  /* purpose: the size of the state word. measure: 16px, a step 0 role. */
+  --axis-state-size: var(--font-size-body);
+  /* purpose: the state word of a failed axis on a raised ground, where the drift colour measures
+     3.89:1. measure: 5.29:1 on --axis-bg; floor 4.5:1, passes. */
+  --axis-state-color-failed: var(--status-drift-text);
+  /* purpose: the evidence line, printed exactly as the data carries it, wrapped and never
+     truncated. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes. */
+  --axis-evidence-color: var(--text-muted);
+  /* purpose: the size of the evidence line. measure: 13px, a step -1 role. */
+  --axis-evidence-size: var(--font-size-caption);
+
+  /* --- the handoff block: the one authored moment of the surface. --- */
+
+  /* purpose: the fill of the handoff block. measure: 1.22:1 against the page ground. */
+  --handoff-bg: var(--surface-raised);
+  /* purpose: the outline of the handoff block, and of the command line inside it.
+     measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes. */
+  --handoff-border: var(--border-separator);
+  /* purpose: the width of that outline. measure: 1px. */
+  --handoff-border-width: var(--hairline-width);
+  /* purpose: the corners of the handoff block. measure: 12px. */
+  --handoff-radius: var(--radius-container);
+  /* purpose: the vertical padding of the handoff block. measure: 16px. */
+  --handoff-padding-y: var(--space-4);
+  /* purpose: the horizontal padding of the handoff block. docs/DESIGN.md section 8.4 wrote
+     `padding 16px 20px`, which contradicted the nine-step rule of section 6; the owner resolved the
+     contradiction on 2026-10-16 in favour of section 6, so the value is the space-4 step.
+     measure: 16px. */
+  --handoff-padding-x: var(--space-4);
+  /* purpose: the size of the install command, which is the one line a reader transcribes.
+     measure: 16px in the data stack. */
+  --handoff-font-size: var(--font-size-body);
+  /* purpose: the command line's text. measure: 13.98:1 on --handoff-bg; floor 4.5:1, passes. */
+  --handoff-fg: var(--text-primary);
+  /* purpose: the one-click selection that stands in for a copy button a scriptless page cannot
+     honour. measure: n/a, a user-select value carries no ratio. */
+  --handoff-select: var(--select-whole);
+
+  /* --- the drift and missing notices. A full 1px border, never a thick left bar. --- */
+
+  /* purpose: the boundary of a drift notice. measure: 4.74:1 on --surface-page; floor 3:1,
+     passes. */
+  --notice-border-drift: var(--border-status-drift);
+  /* purpose: the boundary of a missing-row notice.
+     measure: 4.74:1 on --surface-page; floor 3:1, passes. */
+  --notice-border-missing: var(--border-status-drift);
+  /* purpose: the width of a notice's boundary. measure: 1px, and it is a full border on all four
+     sides. */
+  --notice-border-width: var(--hairline-width);
+  /* purpose: the corners of a notice. measure: 12px. */
+  --notice-radius: var(--radius-container);
+  /* purpose: the inside padding of a notice. measure: 16px. */
+  --notice-padding: var(--space-4);
+  /* purpose: the state word of a drift or missing notice.
+     measure: 4.74:1 on --surface-page; floor 4.5:1, passes. */
+  --notice-state-color: var(--status-drift);
+
+  /* --- the catalog result row. --- */
+
+  /* purpose: the fill of one catalog result row. measure: 1.22:1 against the page ground. */
+  --row-bg: var(--surface-raised);
+  /* purpose: the outline of one catalog result row.
+     measure: 4.09:1 page, 3.35:1 raised; floor 3:1, passes. */
+  --row-border: var(--border-separator);
+  /* purpose: the width of that outline. measure: 1px. */
+  --row-border-width: var(--hairline-width);
+  /* purpose: the corners of one catalog result row. measure: 12px. */
+  --row-radius: var(--radius-container);
+  /* purpose: the inside padding of one catalog result row. measure: 16px. */
+  --row-padding: var(--space-4);
+  /* purpose: the reading height of one catalog result row. measure: 48px. */
+  --row-height: var(--space-12);
+
+  /* --- the listing digest handle. A handle for telling two entries apart, never a value to
+         verify against: the artifact card prints all 64 characters. --- */
+
+  /* purpose: the size of a digest handle. measure: 13px in the data stack. */
+  --digest-font-size: var(--font-size-caption);
+  /* purpose: the colour of a digest handle. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1,
+     passes. */
+  --digest-color: var(--text-muted);
+  /* purpose: the wrap rule for a digest and a path, so a long value never widens a page.
+     measure: n/a, an overflow-wrap value carries no ratio. */
+  --digest-wrap: var(--wrap-long);
+
+  /* --- links. Underlined in the accent; colour is never the only marker of a link. --- */
+
+  /* purpose: a link's text colour. measure: 7.83:1 page, 6.42:1 raised; floor 4.5:1, passes. */
+  --link-color: var(--accent);
+  /* purpose: the distance between a link's text and its underline, so the underline never touches
+     a descender. measure: 3px. */
+  --link-underline-offset: var(--underline-offset);
+  /* purpose: the thickness of a link's underline at rest. measure: 1px. */
+  --link-thickness: var(--hairline-width);
+  /* purpose: the thickness of a link's underline on hover. The hover state is carried by this
+     change and by nothing else, because the hover colour measures 4.44:1 on a raised ground and is
+     below the 4.5:1 a link needs. measure: 2px. */
+  --link-thickness-hover: var(--hairline-width-strong);
+
+  /* --- the focus ring, one ring everywhere, drawn outside the control. --- */
+
+  /* purpose: the colour of the one focus ring. measure: 7.83:1 on --surface-page, 6.42:1 on
+     --surface-raised; floor 3:1, passes. */
+  --focus-ring-color: var(--focus-ring);
+  /* purpose: the width of the ring. measure: 3px. */
+  --focus-ring-width: var(--focus-width);
+  /* purpose: the offset that keeps the ring off the accent fill, where green on green is 1:1.
+     measure: 2px. */
+  --focus-ring-offset: var(--focus-offset);
+  /* purpose: the ring's line style. measure: n/a, a border-style value carries no ratio. */
+  --focus-ring-style: var(--border-style);
+
+  /* --- the browser surfaces this design owns. docs/DESIGN.md section 12. --- */
+
+  /* purpose: the background of a text selection. measure: 1.22:1 against the page ground; the
+     selection is identified by the ground it covers and by its text colour, not by the fill. */
+  --selection-bg: var(--accent);
+  /* purpose: the text inside a text selection. measure: 7.83:1 on --selection-bg; floor 4.5:1,
+     passes, where white on the accent would be 2.18:1. */
+  --selection-fg: var(--text-on-accent);
+  /* purpose: the caret in any text field. measure: 7.83:1 on --surface-page; floor 3:1, passes. */
+  --caret-color: var(--accent);
+
+  /* --- the empty state. Never accented and never red: emptiness is not failure. --- */
+
+  /* purpose: the size of an empty state's sentence. step 1. measure: 20px. */
+  --empty-font-size: var(--font-size-lead);
+  /* purpose: the colour of an empty state's sentence. measure: 17.06:1 page, 13.98:1 raised;
+     floor 4.5:1, passes. */
+  --empty-color: var(--text-primary);
+  /* purpose: the size of an empty state's supporting line. step -1. measure: 13px. */
+  --empty-support-font-size: var(--font-size-caption);
+  /* purpose: the colour of an empty state's supporting line. measure: 6.96:1 page, 5.71:1 raised;
+     floor 4.5:1, passes. */
+  --empty-support-color: var(--text-muted);
+
+  /* --- the footer. One line, and no version number, build stamp or copyright year. --- */
+
+  /* purpose: the footer text. measure: 6.96:1 page, 5.71:1 raised; floor 4.5:1, passes. */
+  --footer-color: var(--text-muted);
+  /* purpose: the gap between the footer's three parts. measure: 16px. */
+  --footer-gap: var(--space-4);
+
+  /* --- motion. Two authored durations and one authored moment that is not an animation. --- */
+
+  /* purpose: the link underline transition. measure: 120ms, ease-out. */
+  --motion-underline: var(--duration-fast);
+  /* purpose: the control fill transition, on hover and on active. measure: 120ms, ease-out. */
+  --motion-fill: var(--duration-fast);
+  /* purpose: the border and mark colour transition on a state change. measure: 160ms, ease-out. */
+  --motion-state: var(--duration-state);
+  /* purpose: the easing of every transition on the site. measure: n/a, an easing function carries
+     no ratio. No @keyframes ships, and the focus ring is drawn instantly and never faded in. */
+  --motion-ease: var(--ease-out);
+}
+
+/* =============================================================================
+   Base rules this file owns.
+   Three browser surfaces are properties of the token set rather than of any one
+   component, so they are declared once here and never re-declared by a page.
+   ============================================================================= */
+:root {
+  /* docs/DESIGN.md section 12: one theme, dark, on every page. There is no light variant and no
+     prefers-color-scheme switch in this revision, and no script is needed to keep it. */
+  color-scheme: dark;
+}
+
+::selection {
+  background: var(--selection-bg);
+  color: var(--selection-fg);
+}
+
+/* Reduced motion. docs/DESIGN.md section 11.3 rule 4: every transition duration becomes 0.01ms.
+   The two semantic durations are collapsed, and the three component duration tokens alias them, so
+   they collapse with them: a custom property resolves at use time. Nothing else needs restating.
+   The universal rule below is the belt to that brace. It carries `!important` because it has zero
+   specificity, and an authored class rule would otherwise beat it and let a transition through.
+   Structure, colour and meaning are identical; nothing moves and nothing fades. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    /* purpose: the link underline transition and the control fill transition, collapsed.
+       measure: 0.01ms, which is instant to a reader and still a valid transition duration. */
+    --duration-fast: var(--primitive-duration-0);
+    /* purpose: the border and mark colour transition, collapsed. measure: 0.01ms. */
+    --duration-state: var(--primitive-duration-0);
+    /* purpose: the collapsed duration under this query, restated so the block reads whole and so
+       that a token named `none` is never mistaken for an absent declaration. measure: 0.01ms. */
+    --duration-none: var(--primitive-duration-0);
+  }
+
+  *,
+  *::before,
+  *::after {
+    transition-duration: var(--primitive-duration-0) !important;
+    animation: none !important;
+  }
+}
