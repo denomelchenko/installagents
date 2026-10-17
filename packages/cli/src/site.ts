@@ -1,39 +1,75 @@
 import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildMatrix } from "../../core/src/matrix.js";
+import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
-import { artifactPage, installedPage, jsonLd, llmsTxt, overviewPage } from "../../web/src/render.js";
+import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
+import {
+  artifactPage,
+  catalogPage,
+  doctorPage,
+  installedPage,
+  jsonLd,
+  llmsTxt,
+  notFoundPage,
+  overviewPage,
+  stateErrorPage,
+  type CatalogFilters,
+} from "../../web/src/render.js";
 import { adapters } from "../../adapters/src/registry.js";
 
 export interface SiteDeps { home: string; projectRoot: string }
 
-function data(deps: SiteDeps): { rows: ReturnType<typeof buildMatrix>; entries: LockEntry[] } {
+/** The two sources every page reads: the lock and the matrix. Reading can fail, and that is a page. */
+function data(deps: SiteDeps): { rows: MatrixRow[]; entries: LockEntry[] } {
   const lock = readLock(join(deps.home, ".installagents", "lock.json"));
   return { rows: buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock }), entries: lock?.entries ?? [] };
 }
 
-function trustStub(entry: LockEntry): Record<string, { ok: boolean; evidence: string }> {
+/**
+ * The four axes of one artifact, as the local console can measure them. The evidence is data, not
+ * copy: it is printed verbatim on the artifact card and shortened into a state word on a catalog
+ * row (docs/public-site/copy-deck.md section 7). The reference goes through the privacy rule of
+ * docs/DESIGN.md section 8.2 first, so an exported page never prints a publisher's home directory.
+ */
+function trustStub(entry: LockEntry, opts: { mode: Mode; home?: string }): Trust {
+  const reference = printableReference(entry.source, entry.ref);
+  const where = reference ? displayPath(reference, opts.mode, opts.home) : entry.source;
   return {
     format: { ok: true, evidence: "manifest parsed; sha256 digest present" },
-    provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${entry.ref}; licence ${entry.license ?? "unknown"}` },
+    provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${where}; licence ${entry.license ?? "not declared"}` },
     scanned: { ok: false, evidence: "scanning is opt-in" },
     signed: { ok: false, evidence: "source provides no attestation" },
   };
 }
 
+const served = { mode: "served" } as const;
+
+/**
+ * Export the static public site: the four public pages, one card and one JSON-LD document per
+ * artifact, and llms.txt. The doctor page is not exported and that is a rule with a reason: repair
+ * acts on the machine the page is read from, and a published doctor page would name the publisher's
+ * drift and offer actions a reader cannot take (docs/DESIGN.md section 8.5).
+ *
+ * Every page is built before anything is written, so a render that fails aborts the export and
+ * leaves no half-written site behind (docs/DESIGN.md section 10.3.7).
+ */
 export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } {
   const { rows, entries } = data(deps);
-  mkdirSync(outDir, { recursive: true });
   const files: Record<string, string> = {
-    "index.html": overviewPage(rows),
-    "installed.html": installedPage(rows),
+    "index.html": overviewPage(rows, "exported"),
+    "installed.html": installedPage(rows, { mode: "exported", home: deps.home }),
+    "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, { mode: "exported", home: deps.home }) }),
     "llms.txt": llmsTxt(entries),
   };
   for (const entry of entries) {
-    files[`a/${entry.name}.html`] = artifactPage(entry, trustStub(entry));
+    files[`a/${entry.name}.html`] = artifactPage(entry, trustStub(entry, { mode: "exported", home: deps.home }), {
+      mode: "exported",
+      home: deps.home,
+    });
     files[`a/${entry.name}.json`] = jsonLd(entry);
   }
+  mkdirSync(outDir, { recursive: true });
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(join(outDir, name.split("/").slice(0, -1).join("/") || "."), { recursive: true });
     writeFileSync(join(outDir, name), body);
@@ -41,16 +77,122 @@ export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } 
   return { files: Object.keys(files) };
 }
 
+interface Response { status: number; type: string; body: string }
+
+const HTML = "text/html; charset=utf-8";
+const JSON = "application/ld+json; charset=utf-8";
+const TEXT = "text/plain; charset=utf-8";
+
+/** The page size of the catalog: pagination appears only above fifty rows (copy-deck CA-26). */
+const PAGE_SIZE = 50;
+
+function decodeName(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/**
+ * The catalog request: the query string in, the rows and the echo out. It is a plain GET, so the
+ * form works with no script, and the facet vocabularies are the axes' own closed sets
+ * (docs/DESIGN.md section 8.3).
+ */
+function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Trust, url: URL): { list: LockEntry[]; filters: CatalogFilters } {
+  const q = url.searchParams;
+  const name = (q.get("name") ?? "").trim();
+  const kind = q.get("kind") ?? "";
+  const harness = q.get("harness") ?? "";
+  const axisWanted = AXES.map((spec) => ({ spec, want: q.get(spec.key) ?? "" })).filter((a) => a.want !== "");
+
+  const matched = entries.filter((entry) => {
+    if (name && !entry.name.toLowerCase().includes(name.toLowerCase())) return false;
+    if (kind && entry.kind !== kind) return false;
+    if (harness && !entry.targets.includes(harness)) return false;
+    const trust = trustFor(entry);
+    return axisWanted.every(({ spec, want }) => axisWord(spec, axisState(spec, trust[spec.key])) === want);
+  });
+
+  const offset = Math.max(0, Number.parseInt(q.get("offset") ?? "0", 10) || 0);
+  const list = matched.slice(offset, offset + PAGE_SIZE);
+
+  const kindLabel = KINDS.find((k) => k.id === kind)?.word ?? "";
+  const applied = [
+    ...(name ? [{ label: "Search by name", value: name }] : []),
+    ...(kindLabel ? [{ label: "Kind", value: kindLabel }] : []),
+    ...(harness ? [{ label: "Harness", value: harness }] : []),
+    ...axisWanted.map(({ spec, want }) => ({ label: spec.name, value: want })),
+  ];
+
+  const values: Record<string, string> = { name: q.get("name") ?? "", kind, harness };
+  for (const spec of AXES) values[spec.key] = q.get(spec.key) ?? "";
+
+  const next = new URLSearchParams(q);
+  next.set("offset", String(offset + PAGE_SIZE));
+  const filters: CatalogFilters = {
+    applied,
+    values,
+    harnesses: adapters.map((a) => a.id),
+    ...(matched.length > offset + PAGE_SIZE ? { nextHref: `/catalog.html?${next.toString()}` } : {}),
+  };
+  return { list, filters };
+}
+
+/** One request, one page. The caller turns a thrown error into the failure document. */
+function respond(deps: SiteDeps, url: URL): Response {
+  const { rows, entries } = data(deps);
+  const path = url.pathname;
+  const trustFor = (entry: LockEntry): Trust => trustStub(entry, served);
+
+  if (path === "/llms.txt") return { status: 200, type: TEXT, body: llmsTxt(entries) };
+
+  const jsonRoute = /^\/a\/(.+)\.json$/.exec(path);
+  if (jsonRoute) {
+    const entry = entries.find((e) => e.name === decodeName(jsonRoute[1] ?? ""));
+    if (!entry) return { status: 404, type: HTML, body: notFoundPage("served") };
+    return { status: 200, type: JSON, body: jsonLd(entry) };
+  }
+
+  const cardRoute = /^\/a\/(.+)\.html$/.exec(path);
+  if (cardRoute) {
+    const name = decodeName(cardRoute[1] ?? "");
+    const entry = entries.find((e) => e.name === name);
+    if (!entry) return { status: 404, type: HTML, body: notFoundPage("served") };
+    const own = rows.filter((r) => r.name === entry.name);
+    return { status: 200, type: HTML, body: artifactPage(entry, trustStub(entry, served), { mode: "served", rows: own }) };
+  }
+
+  switch (path) {
+    case "/":
+    case "/index.html":
+      return { status: 200, type: HTML, body: overviewPage(rows, "served") };
+    case "/installed.html":
+      return { status: 200, type: HTML, body: installedPage(rows, { mode: "served", home: deps.home }) };
+    case "/doctor.html":
+      return { status: 200, type: HTML, body: doctorPage(rows, { mode: "served" }) };
+    case "/catalog.html": {
+      const { list, filters } = catalogRequest(entries, trustFor, url);
+      return { status: 200, type: HTML, body: catalogPage(list, { mode: "served", trustFor, filters }) };
+    }
+    default:
+      return { status: 404, type: HTML, body: notFoundPage("served") };
+  }
+}
+
 /** Local console: the same renderer, live data, loopback only, no telemetry. */
 export function serveSite(deps: SiteDeps, port = 7317): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
-    const { rows, entries } = data(deps);
-    const path = (req.url ?? "/").split("?")[0];
-    if (path === "/llms.txt") { res.writeHead(200, { "content-type": "text/plain" }); res.end(llmsTxt(entries)); return; }
-    const artifact = path?.startsWith("/a/") ? entries.find((e) => e.name === path.slice(3).replace(/\.html$/, "")) : undefined;
-    const body = artifact ? artifactPage(artifact, trustStub(artifact)) : path === "/installed.html" ? installedPage(rows) : overviewPage(rows);
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(body);
+    let response: Response;
+    try {
+      response = respond(deps, new URL(req.url ?? "/", "http://127.0.0.1"));
+    } catch (error) {
+      // A failure to read the state is never rendered as an empty page (docs/DESIGN.md 10.3.1).
+      const message = error instanceof Error ? error.message : String(error);
+      response = { status: 500, type: HTML, body: stateErrorPage(message, "served") };
+    }
+    res.writeHead(response.status, { "content-type": response.type });
+    res.end(response.body);
   });
   return new Promise((resolve) => {
     server.listen(port, "127.0.0.1", () => {
