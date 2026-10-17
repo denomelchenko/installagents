@@ -16,6 +16,7 @@ import {
   definitions,
   emptyState,
   esc,
+  href,
   installCommand,
   isPathReference,
   kindGroup,
@@ -111,11 +112,11 @@ export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
     .join("\n");
 
   const next = [
-    { href: "/catalog.html", label: "Catalog", line: "Everything the hub knows, with the four trust axes on every row." },
-    { href: "/installed.html", label: "Installed matrix", line: "What is installed on this machine, where it landed, and what drifted." },
-    { href: "/llms.txt", label: "llms.txt", line: "The same pages as plain text, for a crawler or an agent." },
+    { path: "catalog.html", label: "Catalog", line: "Everything the hub knows, with the four trust axes on every row." },
+    { path: "installed.html", label: "Installed matrix", line: "What is installed on this machine, where it landed, and what drifted." },
+    { path: "llms.txt", label: "llms.txt", line: "The same pages as plain text, for a crawler or an agent." },
   ]
-    .map((item) => `<li><a href="${esc(item.href)}">${esc(item.label)}</a> <span class="next__line">${esc(item.line)}</span></li>`)
+    .map((item) => `<li><a href="${esc(href("root", item.path))}">${esc(item.label)}</a> <span class="next__line">${esc(item.line)}</span></li>`)
     .join("\n");
 
   const body = `<div class="hero grid wrap">
@@ -123,7 +124,7 @@ export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
 <h1>Agent skills and MCP servers, with evidence attached</h1>
 <p class="hero__sub">Every artifact shows four trust axes, each with the raw evidence behind it.</p>
 <p class="hero__state mono">${esc(stateLine)}</p>
-<p class="hero__action"><a class="cta" href="/catalog.html">Catalog</a></p>
+<p class="hero__action"><a class="cta" href="${esc(href("root", "catalog.html"))}">Catalog</a></p>
 </div>
 </div>
 ${section("The four axes", `<dl class="axes axes--definitions">\n${explainer}\n</dl>`)}
@@ -193,10 +194,10 @@ function filterForm(filters: CatalogFilters, axisOptions: ReadonlyArray<{ name: 
     ),
     `<div class="field field--actions">
 <button class="cta" type="submit">Show results</button>
-<a href="/catalog.html">Clear filters</a>
+<a href="${esc(href("root", "catalog.html"))}">Clear filters</a>
 </div>`,
   ].join("\n");
-  return `<form class="filters" method="get" action="/catalog.html" aria-label="Filter the catalog">
+  return `<form class="filters" method="get" action="${esc(href("root", "catalog.html"))}" aria-label="Filter the catalog">
 ${fields}
 </form>`;
 }
@@ -283,7 +284,7 @@ export function artifactPage(
   const blocks: string[] = [];
 
   blocks.push(`<div class="wrap head">
-<p class="crumb"><a href="/catalog.html">Catalog</a></p>
+<p class="crumb"><a href="${esc(href("child", "catalog.html"))}">Catalog</a></p>
 <h1>${esc(entry.name)}</h1>
 <p class="meta"><span>Kind ${esc(kindWord(entry.kind))}</span><span>Licence ${dataValue(entry.license ?? "not declared")}</span></p>
 </div>`);
@@ -334,7 +335,7 @@ export function artifactPage(
       `<section class="section wrap">
 <h2 id="local-state">Local state</h2>
 ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: body })}
-<p class="note"><a href="/installed.html">Installed matrix</a></p>
+<p class="note"><a href="${esc(href("child", "installed.html"))}">Installed matrix</a></p>
 </section>`,
     );
   }
@@ -367,7 +368,7 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
     : emptyState({
         sentence: "Nothing to repair",
         support: "Nothing has drifted and nothing is missing.",
-        link: { href: "/installed.html", label: "Installed matrix" },
+        link: { href: href("root", "installed.html"), label: "Installed matrix" },
       });
   const head = bad.length ? pageHeader("Doctor") : pageHeader("Doctor", caption);
   return layout({ title: "Doctor - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${content}\n</div>` });
@@ -383,12 +384,24 @@ export function jsonLd(entry: LockEntry): string {
   return JSON.stringify({ "@context": "https://schema.org", "@type": "SoftwareApplication", name: entry.name, applicationCategory: "DeveloperApplication", identifier: entry.digest });
 }
 
-/** The 404 document: an unknown address is answered, not redirected (DESIGN section 10.3.4). */
+/**
+ * The 404 document: an unknown address is answered, not redirected (DESIGN section 10.3.4).
+ *
+ * It is served at addresses with no common depth — `site.ts` answers `/a/<name>.html` and
+ * `/a/<name>.json` for an unknown name, any unmatched `/a/…`, and the switch's default for anything
+ * else — so its shell links are absolute rather than relative (see `layout`'s `absoluteLinks`). A
+ * relative shell was measured pointing at `/a/catalog.html` from `/a/x.html`. Absolute is what
+ * resolves from every one of those addresses, and it is safe here because this document is never
+ * written to the export: `exportSite` writes index.html, installed.html, catalog.html, llms.txt and
+ * `a/<name>.{html,json}` only. `depth` stays "root" as the document's nominal position for readers
+ * of this code; the shell ignores it while `absoluteLinks` is set.
+ */
 export function notFoundPage(mode: Mode = "served"): string {
   return layout({
     title: "No such page - installagents",
     mode,
     depth: "root",
+    absoluteLinks: true,
     body: `${pageHeader("No such page")}\n<div class="wrap">\n<p>This address does not match a page here.</p>\n<p><a href="/catalog.html">Catalog</a></p>\n</div>`,
   });
 }
@@ -397,12 +410,16 @@ export function notFoundPage(mode: Mode = "served"): string {
  * The page-level failure document: what happened, verbatim and escaped, then the next command.
  * No stack trace is printed into the page: it leaks local paths and tells a reader nothing they can
  * act on (DESIGN section 10.3.2).
+ *
+ * Absolute shell links for the same reason as the 404: `site.ts` answers this document with status
+ * 500 for whatever path was asked, so it too has no fixed depth, and it is never exported.
  */
 export function stateErrorPage(message: string, mode: Mode = "served"): string {
   return layout({
     title: "The hub could not read its state - installagents",
     mode,
     depth: "root",
+    absoluteLinks: true,
     body: `${pageHeader("The hub could not read its state")}
 <div class="wrap">
 <p>${esc(message)}</p>
@@ -420,7 +437,7 @@ export function noEntryPage(mode: Mode = "served"): string {
     depth: "child",
     body: `${pageHeader("Artifact")}
 <div class="wrap">
-${emptyState({ sentence: "No artifact was given", support: "This page needs an artifact name in its address.", link: { href: "/catalog.html", label: "Catalog" } })}
+${emptyState({ sentence: "No artifact was given", support: "This page needs an artifact name in its address.", link: { href: href("child", "catalog.html"), label: "Catalog" } })}
 </div>`,
   });
 }
@@ -453,7 +470,7 @@ export function renderPage(name: string, data: PageData = {}): string {
         body: `${pageHeader(`No page named ${name}`)}
 <div class="wrap">
 <p>Known pages: ${PAGE_NAMES.join(", ")}.</p>
-<p><a href="/catalog.html">Catalog</a></p>
+<p><a href="${esc(href("root", "catalog.html"))}">Catalog</a></p>
 </div>`,
       });
   }

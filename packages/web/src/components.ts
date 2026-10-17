@@ -300,6 +300,17 @@ export interface LayoutOptions {
   body: string;
   /** An artifact's companion JSON-LD document, linked relatively (DESIGN section 8.4 item 8). */
   alternate?: string;
+  /**
+   * Root-absolute shell links instead of relative ones, for a document that is served and never
+   * exported. The 404 and the 500 answer whatever address was asked, so they have no fixed depth to
+   * be relative to: `../catalog.html` is right from `/a/x.html` and `./catalog.html` is right from
+   * `/x.html`, and one document cannot carry both. Absolute is right from every address, and it is
+   * legal here only because these two documents never reach the export — `exportSite` writes
+   * index.html, installed.html, catalog.html, llms.txt and `a/<name>.{html,json}`, and no error
+   * document — and because the served console is mounted at the root of its own loopback origin.
+   * An exported page must stay relative, which is why this is an opt-in and not a third `Depth`.
+   */
+  absoluteLinks?: boolean;
 }
 
 /**
@@ -308,12 +319,14 @@ export interface LayoutOptions {
  * (docs/DESIGN.md section 8).
  */
 export function layout(o: LayoutOptions): string {
+  /** The one place the shell's link form is decided; see `absoluteLinks` for when it is absolute. */
+  const link = (path: string): string => (o.absoluteLinks ? `/${path}` : href(o.depth, path));
   const nav = [
-    `<a class="wordmark" href="${esc(href(o.depth, ""))}">installagents</a>`,
-    `<a href="${esc(href(o.depth, "catalog.html"))}">Catalog</a>`,
-    `<a href="${esc(href(o.depth, "installed.html"))}">Installed matrix</a>`,
-    `<a href="${esc(href(o.depth, "llms.txt"))}">llms.txt</a>`,
-    ...(o.mode === "served" ? [`<a href="${esc(href(o.depth, "doctor.html"))}">Doctor</a>`] : []),
+    `<a class="wordmark" href="${esc(link(""))}">installagents</a>`,
+    `<a href="${esc(link("catalog.html"))}">Catalog</a>`,
+    `<a href="${esc(link("installed.html"))}">Installed matrix</a>`,
+    `<a href="${esc(link("llms.txt"))}">llms.txt</a>`,
+    ...(o.mode === "served" ? [`<a href="${esc(link("doctor.html"))}">Doctor</a>`] : []),
   ].join("\n      ");
   const alternate = o.alternate ? `<link rel="alternate" type="application/ld+json" href="${esc(o.alternate)}">\n` : "";
   return `<!doctype html>
@@ -336,7 +349,7 @@ ${o.body}
 <div class="foot__inner">
 ${dataValue("Apache-2.0")}
 <span>No analytics, no cookies, no network calls.</span>
-<a href="${esc(href(o.depth, "llms.txt"))}">llms.txt</a>
+<a href="${esc(link("llms.txt"))}">llms.txt</a>
 </div>
 </footer>
 </body>

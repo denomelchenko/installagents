@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { artifactPage, catalogPage, doctorPage, installedPage, jsonLd, llmsTxt, overviewPage, renderPage } from "../src/render.js";
+import {
+  artifactPage,
+  catalogPage,
+  doctorPage,
+  installedPage,
+  jsonLd,
+  llmsTxt,
+  notFoundPage,
+  overviewPage,
+  renderPage,
+  stateErrorPage,
+} from "../src/render.js";
 
 const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "drift" as const, origin: "hub" as const };
 const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo", digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1 };
@@ -57,4 +68,75 @@ describe("catalogue, doctor and the dispatcher", () => {
       expect(renderPage(name, { rows: [row], entries: [entry], entry, trust: {} })).not.toContain("<script");
     }
   });
+});
+
+// F-3 and F-6: a document's links must resolve from the address that document is actually delivered
+// at. This is the class the delivered revision shipped — a call site passing the wrong `depth`, which
+// put the artifact card's links one directory too high, and root-absolute links in every exported
+// page, which break the moment the site is hosted under a project path.
+describe("every document's links resolve from its own address", () => {
+  // What each delivery actually contains, as the address a browser would ask for. The exported site
+  // is mounted under a project path here, which is the case a root-absolute link cannot survive.
+  const MOUNT = "/repo";
+  const EXPORTED = new Set(
+    ["/", "/catalog.html", "/installed.html", "/llms.txt", "/a/demo.html", "/a/demo.json"].map((p) => `${MOUNT}${p === "/" ? "/" : p}`),
+  );
+  const SERVED = new Set(["/", "/catalog.html", "/installed.html", "/llms.txt", "/doctor.html", "/a/demo.html", "/a/demo.json"]);
+
+  const linksOf = (html: string, from: string): { raw: string; resolved: string }[] => {
+    const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
+    return refs
+      .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
+      .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
+  };
+
+  // Exported addresses: what `exportSite` writes, and where each file sits.
+  const exported: ReadonlyArray<readonly [string, string, string]> = [
+    ["index.html", `https://host${MOUNT}/index.html`, overviewPage([row], "exported")],
+    ["installed.html", `https://host${MOUNT}/installed.html`, installedPage([row], { mode: "exported" })],
+    ["catalog.html", `https://host${MOUNT}/catalog.html`, catalogPage([entry], { mode: "exported" })],
+    ["a/demo.html", `https://host${MOUNT}/a/demo.html`, artifactPage(entry, { format: { ok: true, evidence: "e" } }, { mode: "exported" })],
+  ];
+
+  for (const [name, address, html] of exported) {
+    it(`${name} resolves every link under a project path, and carries none that is root-absolute`, () => {
+      const links = linksOf(html, address);
+      expect(links.length).toBeGreaterThan(0);
+      for (const link of links) {
+        // Root-absolute would be "/catalog.html": it escapes the project path the site sits under.
+        expect(link.raw.startsWith("/")).toBe(false);
+        expect(EXPORTED.has(link.resolved)).toBe(true);
+      }
+    });
+  }
+
+  // Served addresses, including the documents reached through the dispatcher.
+  const served: ReadonlyArray<readonly [string, string, string]> = [
+    ["overview", "https://host/index.html", overviewPage([row], "served")],
+    ["installed", "https://host/installed.html", installedPage([row], { mode: "served" })],
+    ["catalog", "https://host/catalog.html", catalogPage([entry], { mode: "served" })],
+    ["doctor", "https://host/doctor.html", doctorPage([row], { mode: "served" })],
+    ["artifact", "https://host/a/demo.html", artifactPage(entry, {}, { mode: "served", rows: [row] })],
+    ["no entry", "https://host/a/demo.html", renderPage("artifact", {})],
+    ["unknown name", "https://host/index.html", renderPage("zebra", {})],
+  ];
+
+  for (const [name, address, html] of served) {
+    it(`served ${name} resolves every link from ${new URL(address).pathname}`, () => {
+      const links = linksOf(html, address);
+      expect(links.length).toBeGreaterThan(0);
+      for (const link of links) expect(SERVED.has(link.resolved)).toBe(true);
+    });
+  }
+
+  // The two error documents answer addresses with no common depth, so they are resolved from three.
+  for (const [name, html] of [["the 404", notFoundPage("served")], ["the state-error document", stateErrorPage("boom", "served")]] as const) {
+    it(`${name} resolves from a root address and from under /a/`, () => {
+      for (const address of ["https://host/x.html", "https://host/a/x.html", "https://host/a/b/x.html"]) {
+        const links = linksOf(html, address);
+        expect(links.length).toBeGreaterThan(0);
+        expect(links.every((l) => SERVED.has(l.resolved))).toBe(true);
+      }
+    });
+  }
 });

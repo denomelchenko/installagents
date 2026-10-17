@@ -68,7 +68,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const run = { problems: [], passed: [] };
 
   if (flag === "--stdout") {
-    process.stdout.write(renderTokensJson());
+    // Await the flush, then exit. Exiting beside the write rather than after it does not wait for
+    // stdout to drain, so a piped reader got one 64 KiB buffer — 65536 bytes of a 71288-byte
+    // artifact — and the script still exited 0. The write's callback resolves this promise once the
+    // stream is flushed; the exit stays synchronous so nothing below it runs.
+    await new Promise((flushed) => process.stdout.write(renderTokensJson(), flushed));
     process.exit(0);
   }
   if (flag && flag !== "--check" && flag !== "--json") {

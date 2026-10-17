@@ -1077,7 +1077,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   if (flag === "--check") {
     reportDrift(run, relative(root, STYLEGUIDE_PATH), html);
   } else if (flag === "--stdout") {
-    process.stdout.write(html);
+    // See the same branch in generate-tokens.mjs: exiting beside the write instead of after it
+    // truncated a piped stream at one buffer — 65536 of 217490 bytes — while still reporting success.
+    await new Promise((flushed) => process.stdout.write(html, flushed));
     process.exit(0);
   } else if (flag) {
     console.error(`unknown flag ${flag}; use --check, --stdout, or no flag to write`);

@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import {
+  catalogRow,
+  dataValue,
+  emptyState,
+  esc,
+  href,
+  installCommand,
+  layout,
+  notice,
+  pageHeader,
+  section,
+  type Depth,
+  type LayoutOptions,
+} from "../src/components.js";
+
+/** Every internal link of a document, resolved the way a browser resolves it: against its address. */
+function linksOf(html: string, from: string): { raw: string; resolved: string }[] {
+  const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
+  return refs
+    .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
+    .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
+}
+
+const shell = (over: Partial<LayoutOptions> = {}): string =>
+  layout({ title: "T - installagents", mode: "exported", depth: "root", body: "<p>body</p>", ...over });
+
+describe("components", () => {
+  // F-6: the pure helper every page depends on. A wrong depth here is the break the delivered
+  // revision shipped — links one directory too high on the artifact card.
+  it("href is relative at both depths, and never absolute", () => {
+    expect(href("root", "catalog.html")).toBe("./catalog.html");
+    expect(href("child", "catalog.html")).toBe("../catalog.html");
+    expect(href("root", "")).toBe("./");
+    expect(href("child", "")).toBe("../");
+    for (const depth of ["root", "child"] as const) {
+      expect(href(depth, "a/b.html").startsWith("/")).toBe(false);
+    }
+  });
+
+  it("resolves each depth against the address that depth describes", () => {
+    // The property that matters: the string a depth produces must land on the page it names.
+    expect(new URL(href("root", "catalog.html"), "https://h/index.html").pathname).toBe("/catalog.html");
+    expect(new URL(href("child", "catalog.html"), "https://h/a/card.html").pathname).toBe("/catalog.html");
+    expect(new URL(href("child", "installed.html"), "https://h/a/card.html").pathname).toBe("/installed.html");
+    expect(new URL(href("root", "llms.txt"), "https://h/index.html").pathname).toBe("/llms.txt");
+  });
+
+  // Why `depth` is a required field and not a default: a missing value is indistinguishable from
+  // "root" here, so the omission is silent at run time. This test documents that hazard — the guard
+  // against it is `pnpm typecheck`, which refuses a `layout` call without a `depth` (measured red).
+  it("treats an absent depth as root, which is why the type checker is the guard against omission", () => {
+    expect(href(undefined as unknown as Depth, "catalog.html")).toBe("./catalog.html");
+    expect(shell({ depth: undefined as unknown as Depth })).toContain('href="./catalog.html"');
+  });
+
+  it("renders the shell in both modes, and only served mode carries the doctor entry", () => {
+    const exported = shell({ mode: "exported" });
+    const served = shell({ mode: "served" });
+    for (const html of [exported, served]) {
+      expect(html).toContain('<main id="content"');
+      expect(html).toContain('class="skip" href="#content"');
+      expect(html).toContain("No analytics, no cookies, no network calls.");
+      expect(html).toContain("Apache-2.0");
+      expect(html.match(/<h1/g)).toBeNull(); // the shell never invents an h1; the body carries one
+    }
+    expect(exported).not.toContain("doctor.html");
+    expect(served).toContain("doctor.html");
+  });
+
+  it("emits a relative shell at root and at child, and absolute only when asked", () => {
+    const root = shell({ depth: "root" });
+    const child = shell({ depth: "child" });
+    const absolute = shell({ absoluteLinks: true });
+
+    expect(linksOf(root, "https://h/index.html").map((l) => l.resolved)).toEqual([
+      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+    ]);
+    expect(linksOf(child, "https://h/a/card.html").map((l) => l.resolved)).toEqual([
+      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+    ]);
+    // The two error documents are served at addresses with no fixed depth, so their shell is
+    // absolute; it must resolve the same from a root address and from one level down.
+    for (const address of ["https://h/x.html", "https://h/a/x.html", "https://h/a/b/x.html"]) {
+      expect(linksOf(absolute, address).map((l) => l.resolved)).toEqual([
+        "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+      ]);
+    }
+    // And the relative forms are exactly what would break one of those: this is the F-1 defect.
+    expect(new URL(href("root", "catalog.html"), "https://h/a/x.html").pathname).toBe("/a/catalog.html");
+  });
+
+  it("links an artifact's alternate document where asked", () => {
+    const html = shell({ depth: "child", alternate: "demo.json" });
+    expect(html).toContain('<link rel="alternate" type="application/ld+json" href="demo.json">');
+    expect(shell({ alternate: undefined })).not.toContain("application/ld+json");
+  });
+
+  it("escapes text once, in every helper that emits it", () => {
+    expect(esc('<script>&"')).toBe("&lt;script&gt;&amp;&quot;");
+    expect(section("A & B", "<p>x</p>")).toContain("A &amp; B");
+    expect(pageHeader("A & B")).toContain("A &amp; B");
+    expect(dataValue("a&b")).toContain("a&amp;b");
+    // No helper emits a script tag: the surface is HTML-only (DESIGN section 8).
+    expect(emptyState({ sentence: "s" })).not.toContain("<script");
+    expect(notice("drift", "s", "child")).not.toContain("<script");
+    expect(installCommand("/tmp/demo", ["codex"])).not.toContain("<script");
+  });
+
+  // The two call sites the depth refactor touched: both take a depth, and both must honour it.
+  it("renders a catalog row and a notice at the depth they are given", () => {
+    const entry = {
+      name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo",
+      digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1,
+    };
+    const trust = { format: { ok: true, evidence: "e" } };
+    for (const depth of ["root", "child"] as const) {
+      const from = depth === "root" ? "https://h/catalog.html" : "https://h/a/card.html";
+      expect(linksOf(catalogRow(entry, trust, depth), from).every((l) => l.resolved === "/a/demo.html")).toBe(true);
+      expect(linksOf(notice("drift", "s", depth), from).every((l) => l.resolved === "/installed.html")).toBe(true);
+    }
+  });
+});

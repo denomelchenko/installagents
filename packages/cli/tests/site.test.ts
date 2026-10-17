@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, EXIT } from "../src/index.js";
 import { exportSite, serveSite } from "../src/site.js";
+import { renderPage } from "../../web/src/render.js";
 
 async function seeded() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
@@ -12,7 +13,15 @@ async function seeded() {
   writeFileSync(join(skill, "SKILL.md"), "# demo");
   const lines: string[] = [];
   await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) });
-  return { home, projectRoot, skill };
+  return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()! };
+}
+
+/** Every internal link of a document, resolved the way a browser resolves it: against its address. */
+function resolvedLinks(html: string, from: string): { raw: string; resolved: string }[] {
+  const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
+  return refs
+    .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
+    .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
 }
 
 describe("site", () => {
@@ -58,5 +67,97 @@ describe("site", () => {
     expect(await second.text()).toContain("demo");
     await close();
     await expect(fetch(url)).rejects.toThrow();
+  });
+
+  // The error surface, DESIGN section 10.3. These routes worked before this test existed — the audit's
+  // finding was that nothing exercised them, so most of these are locks rather than reds, and each
+  // says which it is. The one real defect among them is locked by the `/a/…` test below.
+  it("answers an unknown path with the 404 document", async () => {
+    const deps = await seeded();
+    const { url, close } = await serveSite(deps, 0);
+    const res = await fetch(new URL("/no-such-page.html", url));
+    expect(res.status).toBe(404);
+    const html = await res.text();
+    expect(html).toContain("No such page");
+    // A lock, not a red: `site.ts` already answered unknown paths this way.
+    await close();
+  });
+
+  // F-1 of the depth review. The 404 is served at `/a/…` as well, where a relative shell resolved one
+  // level too high (`/a/catalog.html`). Seen red: with `absoluteLinks` removed from `notFoundPage`,
+  // this test fails on the first assertion below, which is the measured defect, not an invented one.
+  it("serves the 404 under /a/… with links that resolve to the site root", async () => {
+    const deps = await seeded();
+    const { url, close } = await serveSite(deps, 0);
+
+    for (const address of ["/a/unknown-skill.html", "/a/unknown.json", "/a/deep/unknown.html"]) {
+      const target = new URL(address, url).href;
+      const res = await fetch(target);
+      expect(res.status).toBe(404);
+      const links = resolvedLinks(await res.text(), target);
+      expect(links.length).toBeGreaterThan(0);
+      // Nothing points back into /a/: the links are the site's own pages.
+      expect(links.every((l) => !l.resolved.startsWith("/a/"))).toBe(true);
+      expect(links.find((l) => l.raw.includes("catalog"))?.resolved).toBe("/catalog.html");
+      // And the resolved target really is the page it claims to be.
+      const followed = await fetch(new URL("/catalog.html", url));
+      expect(followed.status).toBe(200);
+    }
+    await close();
+  });
+
+  it("answers a state it cannot read with the 500 document, not an empty page", async () => {
+    const deps = await seeded();
+    // `readLock` parses without a guard, so a damaged lock is a real read failure.
+    writeFileSync(join(deps.home, ".installagents", "lock.json"), "{ this is not json");
+    const { url, close } = await serveSite(deps, 0);
+    const res = await fetch(url);
+    expect(res.status).toBe(500);
+    const html = await res.text();
+    expect(html).toContain("could not read its state");
+    // The message is escaped, never a stack trace, and the shell still resolves from any address.
+    expect(html).not.toContain("at JSON.parse");
+    const deep = new URL("/a/deep/thing.html", url).href;
+    const deepRes = await fetch(deep);
+    const links = resolvedLinks(await deepRes.text(), deep);
+    expect(links.every((l) => !l.resolved.startsWith("/a/"))).toBe(true);
+    // A lock for the status; the deep-address assertion is red without `absoluteLinks`.
+    await close();
+  });
+
+  it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
+    const deps = await seeded();
+    const { url, close } = await serveSite(deps, 0);
+
+    const catalog = await fetch(new URL("/catalog.html", url));
+    expect(catalog.status).toBe(200);
+    expect(await catalog.text()).toContain("Catalog");
+
+    const doctor = await fetch(new URL("/doctor.html", url));
+    expect(doctor.status).toBe(200);
+    expect(await doctor.text()).toContain("Doctor");
+
+    const json = await fetch(new URL(`/a/${deps.name}.json`, url));
+    expect(json.status).toBe(200);
+    expect(json.headers.get("content-type")).toContain("json");
+    const parsed = JSON.parse(await json.text()) as { name: string };
+    expect(parsed.name).toBe(deps.name);
+
+    const missingJson = await fetch(new URL("/a/nobody.json", url));
+    expect(missingJson.status).toBe(404);
+    // Locks, not reds: every one of these routes already answered.
+    await close();
+  });
+
+  // The no-entry document cannot be reached over `serveSite`: an unknown artifact name is answered
+  // with the 404 document (`site.ts` imports `notFoundPage`, not `noEntryPage`), and the no-entry
+  // document is produced only by the dispatcher's `artifact` case with no entry. Tested directly for
+  // that reason, and saying so rather than wrapping it in a server that never serves it.
+  it("renders the no-entry document through the dispatcher, which is its only reachable path", () => {
+    const html = renderPage("artifact", {});
+    expect(html).toContain("No artifact was given");
+    const links = resolvedLinks(html, "https://host/a/some-name.html");
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.every((l) => !l.resolved.startsWith("/a/"))).toBe(true);
   });
 });
