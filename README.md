@@ -19,10 +19,96 @@ Add the server to your MCP config, then call `hub_search`, `hub_inspect`, `hub_i
 
 ## For humans
 
+The package is not on a registry yet, so nothing here is reached through `npx` — it is reached
+from a checkout, after a build:
+
 ```bash
-npx installagents list      # matrix: artifact × harness, with origin and drift
-npx installagents serve     # local console on 127.0.0.1
+pnpm install && pnpm build
 ```
+
+Then, with `<path/to/your-skill>` standing for the directory that holds the skill:
+
+```bash
+node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex
+node dist/cli/src/bin.js list                     # matrix: artifact × harness, with state
+node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
+node dist/cli/src/bin.js doctor                   # what needs repair
+node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
+node dist/cli/src/bin.js export --out dist/site   # static site
+```
+
+`--target` takes a comma-separated list of harness ids, or a single one; without it the command
+defaults to `codex`. The artifact is named after the directory you point it at, which is the name
+`list`, `remove` and `verify` then use.
+
+By default a run touches two places under your home directory, which is what the rows above show.
+The harness roots get the skill itself — `~/.agents/skills/<name>/` for `codex` and `openhands`,
+`~/.claude/skills/<name>/` for `claude-code`. The hub's own state sits beside them, in
+`~/.installagents/`: `lock.json` records what was installed and with which digest, and `store/`
+holds the content-addressed blobs and trees it was built from. `list`, `verify` and `doctor` read
+that lock.
+
+`install` also takes a `--project` flag, meant to keep both the bytes and that lock inside the
+current project instead of your home directory. It does not work yet — a trailing `--project` is
+read as absent, and the non-trailing form dies on a missing lock directory after writing the
+bytes. See `docs/agents/AGENT-DEFECTS.md` before you rely on it.
+
+Two of these are meant to be scripted, and their exit codes are the interface. `verify` exits `0`
+when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
+when one is missing; `doctor` exits `0` when there is nothing to repair and otherwise `3` for drift
+or `1` for a missing artifact. Anything else is a CLI error rather than a health verdict.
+
+## Connecting the MCP server
+
+The agent-facing half is a stdio MCP server at `dist/mcp/src/bin.js`. Both clients below are
+given an absolute path, because a client launches the server from its own working directory — a
+relative path only works while you are standing in the checkout. The server calls itself
+`installagents`.
+
+Claude Code:
+
+```bash
+claude mcp add --scope user installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
+```
+
+Codex, either through its CLI:
+
+```bash
+codex mcp add installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
+```
+
+or in `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.installagents]
+command = "node"
+args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
+```
+
+## Viewing what is installed
+
+`list` walks every harness target and prints one line per artifact, `name`, `harness`, `state`.
+This is the real output of `install <path/to/your-skill> --target claude-code,codex` followed by
+`list`, for a skill directory named `skill`:
+
+```text
+• skill	claude-code	copy
+• skill	codex	copy
+• skill	openhands	copy
+```
+
+A leading `•` marks origin — the artifact is in this tool's lock and is its to update or remove;
+a leading space means the bytes were put there by somebody else and are left alone. `state` is
+`copy` for bytes that still match the recorded digest, `drift` for bytes that changed since
+install, `missing` for an artifact the lock expects but that is no longer on disk, and `symlink`
+for a target that is linked rather than copied. One artifact can appear several times, which is
+why there are three rows above for one install: `codex` and `openhands` share the `.agents/skills`
+root, so the same bytes are reported under each harness that reads it, while `claude-code` has its
+own `~/.claude/skills`.
+
+`list --json` prints the same rows as structured objects for a script or a UI. `export` produces the
+static version of the same view, and `serve --port <n>` is meant to be its local host on
+`127.0.0.1` — that last one does not work yet; see `docs/agents/AGENT-DEFECTS.md`.
 
 ## Licence
 
