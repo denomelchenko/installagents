@@ -1,43 +1,460 @@
+/**
+ * The five public catalog pages, and the served-only documents, rendered from the lock and the
+ * matrix. Normative design: docs/DESIGN.md. Normative copy: docs/public-site/copy-deck.md, cited by
+ * row id in the comments below. The components themselves live in ./components.js; this module only
+ * composes them.
+ */
 import type { MatrixRow } from "../../core/src/matrix.js";
 import type { LockEntry } from "../../core/src/lock.js";
+import {
+  AXES,
+  COMMANDS,
+  KINDS,
+  catalogRow,
+  commandBlock,
+  dataValue,
+  definitions,
+  emptyState,
+  esc,
+  installCommand,
+  isPathReference,
+  kindGroup,
+  kindWord,
+  layout,
+  matrixTable,
+  notice,
+  pageHeader,
+  printableReference,
+  repairTable,
+  section,
+  stateCell,
+  table,
+  trustAxes,
+  type Mode,
+  type Trust,
+} from "./components.js";
 
-const esc = (s: string): string => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+/** One entry point for both modes: `renderPage("installed", { rows, mode })`. */
+export type PageName = "overview" | "installed" | "catalog" | "artifact" | "doctor";
 
-export function layout(title: string, body: string): string {
-  return `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title>
-<style>:root{color-scheme:dark}body{background:#0f172a;color:#f8fafc;font:16px/1.5 system-ui,sans-serif;margin:0;padding:2rem}
-a{color:#22c55e}code,.mono{font-family:ui-monospace,monospace}table{border-collapse:collapse;width:100%}
-th,td{border-bottom:1px solid #475569;padding:.4rem .6rem;text-align:left}
-.drift{color:#ef4444}.foreign{color:#94a3b8}</style></head>
-<body><h1>${esc(title)}</h1>${body}</body></html>`;
+/** The five pages the plan names, in the plan's order. */
+export const PAGE_NAMES: readonly PageName[] = ["overview", "installed", "catalog", "artifact", "doctor"];
+
+/** The applied filters of a catalog request, echoed above the rows (copy-deck CA-24, CA-25). */
+export interface CatalogFilters {
+  applied?: ReadonlyArray<{ label: string; value: string }>;
+  values?: Record<string, string>;
+  harnesses?: readonly string[];
+  nextHref?: string;
 }
 
-export function overviewPage(rows: MatrixRow[]): string {
-  const hubs = rows.filter((r) => r.origin === "hub").length;
-  const drift = rows.filter((r) => r.state === "drift").length;
+/** What a page needs, taken from the lock and the matrix, plus how it is delivered. */
+export interface PageData {
+  rows?: MatrixRow[];
+  entries?: LockEntry[];
+  entry?: LockEntry;
+  trust?: Record<string, { ok: boolean; evidence: string; failed?: boolean }>;
+  /** Served: the reader is on the machine the page describes. Exported: a published snapshot. */
+  mode?: Mode;
+  /** The home directory, so an exported page renders paths relative to it (DESIGN section 8.2). */
+  home?: string;
+  /** Per-entry trust for the catalog rows; the artifact page takes one entry's axes directly. */
+  trustFor?: (entry: LockEntry) => Trust;
+  filters?: CatalogFilters;
+}
+
+const MODE = (mode: Mode | undefined): Mode => mode ?? "served";
+
+/**
+ * One count with its own two words, because English does not pluralise every noun by adding an `s`:
+ * `harness` is `harnesses`, and the rule that appended an `s` printed `1 harnesses` and `5 harnesss`
+ * in the hero of the first page a reader sees. The words come from docs/DESIGN.md sections 8.1 and
+ * 8.6 and copy-deck rows OV-03 and OV-04, which fix the plural template as `{n} harnesses`; the
+ * singular is the same sentence at a count of one, never a second template.
+ */
+function counted(n: number, singular: string, plural: string): string {
+  return `${n} ${n === 1 ? singular : plural}`;
+}
+
+/** The caption of the matrix: the same table means two things, and a reader must be told which. */
+function matrixCaption(mode: Mode): string {
+  return mode === "served"
+    ? "Read from this machine's harness roots."
+    : "A snapshot taken by the machine that exported this site.";
+}
+
+/**
+ * The overview: the page that answers "what is this and where do I start" in one viewport.
+ * Four text elements in the hero and no more (DESIGN section 8.1): the h1 is the promise, and the
+ * state line replaces the three big numbers the old page carried (copy-deck OV-01 to OV-05).
+ */
+export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
+  const artifacts = new Set(rows.map((r) => r.name)).size;
   const harnesses = new Set(rows.map((r) => r.harness)).size;
-  return layout("installagents", `<p><strong>${hubs}</strong> hub artifacts · <strong>${harnesses}</strong> harnesses · <strong class="${drift ? "drift" : ""}">${drift}</strong> drifted</p>
-<ul><li><a href="/installed.html">installed</a></li><li><a href="/llms.txt">llms.txt</a></li></ul>`);
+  const drifted = rows.filter((r) => r.state === "drift").length;
+  const stateLine = `${counted(artifacts, "artifact", "artifacts")}, ${counted(harnesses, "harness", "harnesses")}, ${drifted} drifted`;
+
+  const explainer = [
+    { name: "Format", text: "Is this a valid artifact of its kind? Evidence: the validator's exit code and its output." },
+    { name: "Provenance", text: "Where did these bytes come from, and under which licence? Evidence: the source reference, the revision and the licence." },
+    { name: "Scanned", text: "Did exactly these bytes go through an external scanner, and when? Evidence: the scanner and the digest of what it scanned." },
+    { name: "Signed", text: "Did the source attest this revision? Evidence: an attestation the source itself published." },
+  ]
+    .map(
+      (axis) => `<div class="axis">
+<dt class="axis__name">${esc(axis.name)}</dt>
+<dd class="axis__body">
+<span class="axis__evidence">${esc(axis.text)}</span>
+</dd>
+</div>`,
+    )
+    .join("\n");
+
+  const next = [
+    { href: "/catalog.html", label: "Catalog", line: "Everything the hub knows, with the four trust axes on every row." },
+    { href: "/installed.html", label: "Installed matrix", line: "What is installed on this machine, where it landed, and what drifted." },
+    { href: "/llms.txt", label: "llms.txt", line: "The same pages as plain text, for a crawler or an agent." },
+  ]
+    .map((item) => `<li><a href="${esc(item.href)}">${esc(item.label)}</a> <span class="next__line">${esc(item.line)}</span></li>`)
+    .join("\n");
+
+  const body = `<div class="hero grid wrap">
+<div class="hero__copy">
+<h1>Agent skills and MCP servers, with evidence attached</h1>
+<p class="hero__sub">Every artifact shows four trust axes, each with the raw evidence behind it.</p>
+<p class="hero__state mono">${esc(stateLine)}</p>
+<p class="hero__action"><a class="cta" href="/catalog.html">Catalog</a></p>
+</div>
+</div>
+${section("The four axes", `<dl class="axes axes--definitions">\n${explainer}\n</dl>`)}
+${section("Where to go next", `<ul class="next">\n${next}\n</ul>`)}`;
+
+  return layout({ title: "Agent skills and MCP servers - installagents", mode, depth: "root", body });
 }
 
-export function installedPage(rows: MatrixRow[]): string {
-  const body = rows.map((r) => `<tr><td class="mono">${esc(r.name)}</td><td>${esc(r.harness)}</td><td class="${r.state === "drift" ? "drift" : ""} ${r.origin === "foreign" ? "foreign" : ""}">${r.state}${r.origin === "foreign" ? " (not ours)" : ""}</td><td class="mono">${esc(r.path)}</td></tr>`).join("");
-  return layout("Installed", `<table><thead><tr><th>artifact</th><th>harness</th><th>state</th><th>path</th></tr></thead><tbody>${body}</tbody></table>`);
+export interface InstalledOptions {
+  mode?: Mode;
+  home?: string;
 }
 
-export function artifactPage(entry: LockEntry, trust: Record<string, { ok: boolean; evidence: string }>): string {
-  const axes = Object.entries(trust).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.ok ? "yes" : "no"}</td><td>${esc(v.evidence)}</td></tr>`).join("");
-  return layout(entry.name, `<p class="mono">${esc(entry.digest)}</p>
-<p>Install into your agent:</p><pre class="mono">npx installagents add ${esc(entry.name)}</pre>
-<table><thead><tr><th>axis</th><th>reached</th><th>evidence</th></tr></thead><tbody>${axes}</tbody></table>`);
+/**
+ * The installed matrix: what is on this machine, where it landed, what drifted. Origin is its own
+ * column, the caption names the mode, and an exported page renders home-relative paths, because
+ * publishing a publisher's home directory is an information disclosure (DESIGN section 8.2).
+ */
+export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): string {
+  const mode = MODE(opts.mode);
+  const caption = matrixCaption(mode);
+  const content = rows.length
+    ? matrixTable(rows, { caption, mode, home: opts.home })
+    : mode === "served"
+      ? emptyState({
+          sentence: "No artifacts are installed in any harness root on this machine.",
+          support: "To install one, run this from a checkout:",
+          command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets),
+        })
+      : emptyState({ sentence: "No artifacts are installed in any harness root on this machine." });
+
+  const head = rows.length ? pageHeader("Installed") : pageHeader("Installed", caption);
+  return layout({ title: "Installed - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${content}\n</div>` });
 }
 
+/** The kind select offers the manifest ids, and the words the rows use come from the same table. */
+const KINDS_FOR_FORM: ReadonlyArray<{ value: string; label: string }> = KINDS.map((kind) => ({ value: kind.id, label: kind.word }));
+
+function options(values: ReadonlyArray<{ value: string; label: string }>, selected?: string): string {
+  const any = `<option value="">Any</option>`;
+  return [any, ...values.map((v) => `<option value="${esc(v.value)}"${v.value === selected ? ` selected` : ""}>${esc(v.label)}</option>`)].join("");
+}
+
+function select(name: string, label: string, values: ReadonlyArray<{ value: string; label: string }>, selected?: string): string {
+  return `<div class="field">
+<label for="f-${esc(name)}">${esc(label)}</label>
+<select id="f-${esc(name)}" name="${esc(name)}">${options(values, selected)}</select>
+</div>`;
+}
+
+/**
+ * The filter form, in served mode only: a plain GET submit of the same page, so it works with no
+ * script at all. A static page cannot process a query string, so the exported mode renders no form:
+ * a control that cannot act is a lie (DESIGN section 8.3, copy-deck CA-02 to CA-12).
+ */
+function filterForm(filters: CatalogFilters, axisOptions: ReadonlyArray<{ name: string; states: ReadonlyArray<string> }>): string {
+  const values = filters.values ?? {};
+  const fields = [
+    `<div class="field">
+<label for="f-name">Search by name</label>
+<input id="f-name" name="name" type="text" value="${esc(values.name ?? "")}">
+</div>`,
+    select("kind", "Kind", KINDS_FOR_FORM, values.kind),
+    select("harness", "Harness", (filters.harnesses ?? []).map((id) => ({ value: id, label: id })), values.harness),
+    ...axisOptions.map((axis) =>
+      select(axis.name, axis.name.charAt(0).toUpperCase() + axis.name.slice(1), axis.states.map((state) => ({ value: state, label: state })), values[axis.name]),
+    ),
+    `<div class="field field--actions">
+<button class="cta" type="submit">Show results</button>
+<a href="/catalog.html">Clear filters</a>
+</div>`,
+  ].join("\n");
+  return `<form class="filters" method="get" action="/catalog.html" aria-label="Filter the catalog">
+${fields}
+</form>`;
+}
+
+export interface CatalogOptions {
+  mode?: Mode;
+  /** The axes of one row, from the same trust data the artifact page renders. */
+  trustFor?: (entry: LockEntry) => Trust;
+  filters?: CatalogFilters;
+}
+
+/**
+ * The catalog: everything the hub knows. In served mode it filters with a form submit, in exported
+ * mode it renders the complete list grouped by kind and says where the filters live (DESIGN 8.3).
+ */
+export function catalogPage(entries: LockEntry[], opts: CatalogOptions = {}): string {
+  const mode = MODE(opts.mode);
+  const trustFor = opts.trustFor ?? ((): Trust => ({}));
+  const filters = opts.filters ?? {};
+  const sorted = [...entries].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+
+  const head = `<div class="wrap head">
+<h1>Catalog</h1>
+${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Search and filters are available in the local console.</p>`}
+</div>`;
+
+  if (!sorted.length) {
+    const empty =
+      mode === "served"
+        ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets) })
+        : emptyState({ sentence: "This catalog holds no artifacts yet." });
+    return layout({ title: "Catalog - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${empty}\n</div>` });
+  }
+
+  const count = sorted.length === 1 ? "1 artifact matches." : `${sorted.length} artifacts match.`;
+  const echo = filters.applied?.length ? ` Filters: ${filters.applied.map((f) => `${f.label}: ${f.value}`).join(", ")}.` : "";
+  const countLine = `<p class="note">${esc(count)}${esc(echo)}</p>`;
+
+  const listing =
+    mode === "served"
+      ? `<ul class="rows">\n${sorted.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`
+      : KINDS.map((kind) => ({ kind: kind.id, list: sorted.filter((entry) => entry.kind === kind.id) }))
+          .filter((group) => group.list.length > 0)
+          .map((group) => section(kindGroup(group.kind), `<ul class="rows">\n${group.list.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`))
+          .join("\n");
+  const next = filters.nextHref ? `\n<p class="note"><a href="${esc(filters.nextHref)}">Next 50</a></p>` : "";
+
+  return layout({ title: "Catalog - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${countLine}\n${listing}${next}\n</div>` });
+}
+
+/**
+ * The closed state vocabulary of the four axes, for the filter form. It is derived from AXES, so a
+ * twelfth phrase cannot be introduced here, and the form and the pages cannot disagree
+ * (docs/DESIGN.md section 9.3).
+ */
+export const AXIS_OPTIONS: ReadonlyArray<{ name: string; states: ReadonlyArray<string> }> = AXES.map((spec) => ({
+  name: spec.key,
+  states: [spec.reached, spec.unreached, ...(spec.failed ? [spec.failed] : [])],
+}));
+
+export interface ArtifactOptions {
+  mode?: Mode;
+  home?: string;
+  /** The artifact's own rows from the matrix, rendered as Local state in served mode only. */
+  rows?: readonly MatrixRow[];
+  /** An artifact the hub does not manage renders no handoff block at all (DESIGN section 8.4). */
+  foreign?: boolean;
+}
+
+/**
+ * The artifact card: the page a reader lands on with one artifact in mind. The handoff block is the
+ * one authored moment, and it prints a command only when the tree implements one for this source
+ * (the command truth rule, DESIGN section 8.4).
+ */
+export function artifactPage(
+  entry: LockEntry,
+  trust: Record<string, { ok: boolean; evidence: string; failed?: boolean }>,
+  opts: ArtifactOptions = {},
+): string {
+  const mode = MODE(opts.mode);
+  const rows = opts.rows ?? [];
+  const drift = rows.find((r) => r.state === "drift");
+  const missing = rows.find((r) => r.state === "missing");
+  const blocks: string[] = [];
+
+  blocks.push(`<div class="wrap head">
+<p class="crumb"><a href="/catalog.html">Catalog</a></p>
+<h1>${esc(entry.name)}</h1>
+<p class="meta"><span>Kind ${esc(kindWord(entry.kind))}</span><span>Licence ${dataValue(entry.license ?? "not declared")}</span></p>
+</div>`);
+
+  if (mode === "served" && drift) blocks.push(`<div class="wrap">\n${notice("drift", "These bytes no longer match the recorded digest.", "child")}\n</div>`);
+  if (mode === "served" && !drift && missing) blocks.push(`<div class="wrap">\n${notice("missing", "The recorded file is no longer in the target.", "child")}\n</div>`);
+
+  if (opts.foreign) {
+    blocks.push(`<div class="wrap">\n<p>This artifact was installed outside this hub, so the hub does not manage it.</p>\n</div>`);
+  } else if (isPathReference(entry.source, entry.ref)) {
+    blocks.push(
+      `<div class="wrap">\n${commandBlock({
+        command: installCommand(entry.ref, entry.targets),
+        instruction: "Run this in your checkout, or hand it to your agent.",
+      })}\n</div>`,
+    );
+  } else {
+    blocks.push(`<div class="wrap">\n${commandBlock({})}\n</div>`);
+  }
+
+  blocks.push(section("Trust, as four axes", trustAxes(trust)));
+  const reference = printableReference(entry.source, entry.ref);
+  const referenceText = reference && mode === "exported" && opts.home && reference.startsWith(opts.home) ? `~${reference.slice(opts.home.length)}` : reference;
+  blocks.push(
+    section(
+      "Where it came from",
+      definitions([
+        { label: "Source kind", value: entry.source },
+        ...(referenceText ? [{ label: "Reference", value: referenceText }] : []),
+        ...(entry.commit ? [{ label: "Revision", value: entry.commit }] : []),
+        { label: "Licence", value: entry.license ?? "not declared" },
+        { label: "sha256", value: entry.digest },
+      ]),
+    ),
+  );
+
+  if (mode === "served" && rows.length) {
+    const body = rows
+      .map(
+        (r) => `<tr>
+<td>${esc(r.harness)}</td>
+<td>${stateCell(r.state)}</td>
+<td class="path">${dataValue(r.path)}</td>
+</tr>`,
+      )
+      .join("\n");
+    blocks.push(
+      `<section class="section wrap">
+<h2 id="local-state">Local state</h2>
+${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: body })}
+<p class="note"><a href="/installed.html">Installed matrix</a></p>
+</section>`,
+    );
+  }
+
+  blocks.push(section("History", `<p>Nothing has been recorded for this artifact yet.</p>`));
+
+  return layout({
+    title: `${entry.name} - installagents`,
+    mode,
+    depth: "child",
+    alternate: `${entry.name}.json`,
+    body: blocks.join("\n"),
+  });
+}
+
+export interface DoctorOptions {
+  mode?: Mode;
+}
+
+/**
+ * The doctor page, served only: the one page whose subject is a fault, and deliberately the calmest
+ * page in the set. A healthy row is not rendered, not counted and not named (DESIGN section 8.5).
+ */
+export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string {
+  const mode = MODE(opts.mode);
+  const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
+  const caption = "Rows that need repair on this machine.";
+  const content = bad.length
+    ? repairTable(bad, { caption })
+    : emptyState({
+        sentence: "Nothing to repair",
+        support: "Nothing has drifted and nothing is missing.",
+        link: { href: "/installed.html", label: "Installed matrix" },
+      });
+  const head = bad.length ? pageHeader("Doctor") : pageHeader("Doctor", caption);
+  return layout({ title: "Doctor - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${content}\n</div>` });
+}
+
+/** llms.txt: the machine readable index, with the handle the copy deck fixes (copy-deck LLM-03). */
 export function llmsTxt(entries: LockEntry[]): string {
-  return ["# installagents", "", "Artifacts known to this hub:", ...entries.map((e) => `- ${e.name} (${e.kind}) — ${e.digest.slice(0, 12)}`), ""].join("\n");
+  return ["# installagents", "", "Artifacts known to this hub:", ...entries.map((e) => `- ${e.name} (${e.kind}) - ${e.digest.slice(0, 12)}...`), ""].join("\n");
 }
 
+/** The per-artifact JSON-LD document, served and written on export next to the card. */
 export function jsonLd(entry: LockEntry): string {
   return JSON.stringify({ "@context": "https://schema.org", "@type": "SoftwareApplication", name: entry.name, applicationCategory: "DeveloperApplication", identifier: entry.digest });
+}
+
+/** The 404 document: an unknown address is answered, not redirected (DESIGN section 10.3.4). */
+export function notFoundPage(mode: Mode = "served"): string {
+  return layout({
+    title: "No such page - installagents",
+    mode,
+    depth: "root",
+    body: `${pageHeader("No such page")}\n<div class="wrap">\n<p>This address does not match a page here.</p>\n<p><a href="/catalog.html">Catalog</a></p>\n</div>`,
+  });
+}
+
+/**
+ * The page-level failure document: what happened, verbatim and escaped, then the next command.
+ * No stack trace is printed into the page: it leaks local paths and tells a reader nothing they can
+ * act on (DESIGN section 10.3.2).
+ */
+export function stateErrorPage(message: string, mode: Mode = "served"): string {
+  return layout({
+    title: "The hub could not read its state - installagents",
+    mode,
+    depth: "root",
+    body: `${pageHeader("The hub could not read its state")}
+<div class="wrap">
+<p>${esc(message)}</p>
+<p>Nothing was installed, changed or removed by this render.</p>
+${definitions([{ label: "Next command", value: COMMANDS.doctor }])}
+</div>`,
+  });
+}
+
+/** The artifact renderer with no entry: it states so, and it does not render an empty card. */
+export function noEntryPage(mode: Mode = "served"): string {
+  return layout({
+    title: "Artifact - installagents",
+    mode,
+    depth: "child",
+    body: `${pageHeader("Artifact")}
+<div class="wrap">
+${emptyState({ sentence: "No artifact was given", support: "This page needs an artifact name in its address.", link: { href: "/catalog.html", label: "Catalog" } })}
+</div>`,
+  });
+}
+
+/**
+ * One entry point for both modes: `renderPage("installed", { rows, mode })`. HTML only, no
+ * JavaScript. An unknown name is answered, not thrown: a page that states what it does not know,
+ * echoes the name it was given, escaped, and prints the closed list of names it knows.
+ */
+export function renderPage(name: string, data: PageData = {}): string {
+  const mode = MODE(data.mode);
+  switch (name) {
+    case "overview":
+      return overviewPage(data.rows ?? [], mode);
+    case "installed":
+      return installedPage(data.rows ?? [], { mode, home: data.home });
+    case "catalog":
+      return catalogPage(data.entries ?? [], { mode, trustFor: data.trustFor, filters: data.filters });
+    case "artifact":
+      return data.entry
+        ? artifactPage(data.entry, data.trust ?? {}, { mode, home: data.home, rows: data.rows })
+        : noEntryPage(mode);
+    case "doctor":
+      return doctorPage(data.rows ?? [], { mode });
+    default:
+      return layout({
+        title: `${name} - installagents`,
+        mode,
+        depth: "root",
+        body: `${pageHeader(`No page named ${name}`)}
+<div class="wrap">
+<p>Known pages: ${PAGE_NAMES.join(", ")}.</p>
+<p><a href="/catalog.html">Catalog</a></p>
+</div>`,
+      });
+  }
 }
