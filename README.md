@@ -35,6 +35,7 @@ node dist/cli/src/bin.js verify                   # exit 3 when bytes have drift
 node dist/cli/src/bin.js doctor                   # what needs repair
 node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
 node dist/cli/src/bin.js export --out dist/site   # static site
+node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
 ```
 
 `--target` takes a comma-separated list of harness ids, or a single one; without it the command
@@ -48,10 +49,13 @@ The harness roots get the skill itself — `~/.agents/skills/<name>/` for `codex
 holds the content-addressed blobs and trees it was built from. `list`, `verify` and `doctor` read
 that lock.
 
-`install` also takes a `--project` flag, meant to keep both the bytes and that lock inside the
-current project instead of your home directory. It does not work yet — a trailing `--project` is
-read as absent, and the non-trailing form dies on a missing lock directory after writing the
-bytes. See `docs/agents/AGENT-DEFECTS.md` before you rely on it.
+`install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
+lock and the store — inside the current project instead of your home directory. It is read in
+every position after the install directory: `install <dir> --project`, `install <dir> --project
+--target codex` and `install <dir> --target codex --project` all exit `0`, put both roots under the
+project and leave your home untouched. The one ordering the usage line does not print is refused
+rather than guessed at: `install --project <dir>`, with the flag ahead of the directory, exits `5`
+and writes nothing.
 
 Two of these are meant to be scripted, and their exit codes are the interface. `verify` exits `0`
 when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
@@ -107,8 +111,10 @@ root, so the same bytes are reported under each harness that reads it, while `cl
 own `~/.claude/skills`.
 
 `list --json` prints the same rows as structured objects for a script or a UI. `export` produces the
-static version of the same view, and `serve --port <n>` is meant to be its local host on
-`127.0.0.1` — that last one does not work yet; see `docs/agents/AGENT-DEFECTS.md`.
+static version of the same view, and `serve` is its local host: it binds `127.0.0.1` only, on port
+`7317` unless `--port` says otherwise, and stays up until a signal stops it — Ctrl-C or `SIGTERM`,
+which a shell reports as `130` and `143`. It installs no signal handler, so it is the signal itself
+that ends it, not a shutdown path of its own.
 
 ## Licence
 
