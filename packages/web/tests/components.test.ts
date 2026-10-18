@@ -7,12 +7,14 @@ import {
   href,
   installCommand,
   layout,
+  matrixTable,
   notice,
   pageHeader,
   section,
   type Depth,
   type LayoutOptions,
 } from "../src/components.js";
+import type { MatrixRow } from "../../core/src/matrix.js";
 
 /** Every internal link of a document, resolved the way a browser resolves it: against its address. */
 function linksOf(html: string, from: string): { raw: string; resolved: string }[] {
@@ -21,6 +23,20 @@ function linksOf(html: string, from: string): { raw: string; resolved: string }[
     .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
     .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
 }
+
+/** The cells of each rendered row, in column order — read off the table's own output. */
+function cellsOf(html: string): string[][] {
+  return [...html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+    .map((m) => [...(m[1] ?? "").matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => c[1] ?? ""))
+    .filter((cells) => cells.length > 0);
+}
+
+/** One matrix row, with the conformance the caller chooses — the name never decides. */
+const matrixRow = (harness: string, conformance: MatrixRow["conformance"]): MatrixRow => ({
+  name: "demo", harness, path: `/h/${harness}/demo`, state: "copy", origin: "hub", conformance,
+});
+
+const MARKER = "structurally compatible — conformance not declared";
 
 const shell = (over: Partial<LayoutOptions> = {}): string =>
   layout({ title: "T - installagents", mode: "exported", depth: "root", body: "<p>body</p>", ...over });
@@ -119,5 +135,42 @@ describe("components", () => {
       expect(linksOf(catalogRow(entry, trust, depth), from).every((l) => l.resolved === "/a/demo.html")).toBe(true);
       expect(linksOf(notice("drift", "s", depth), from).every((l) => l.resolved === "/installed.html")).toBe(true);
     }
+  });
+
+  // OP-1. The marker says which claim is made about the harness and which is not: compatible in
+  // structure, conformance not declared. It is never a claim that the harness supports Agent Skills,
+  // and it is not a trust axis — trust is about an artifact, this is about a harness.
+  it("marks a structurally-compatible harness in the matrix, and only that one", () => {
+    const html = matrixTable(
+      [matrixRow("codex", "declared"), matrixRow("dsh", "structurally-compatible")],
+      { caption: "Installed artifacts", mode: "served" },
+    );
+    const cells = cellsOf(html);
+    const harnessOf = (id: string) => cells.find((c) => c[1]!.startsWith(id))![1]!;
+
+    expect(harnessOf("dsh")).toContain(MARKER);
+    expect(harnessOf("codex")).not.toContain(MARKER);
+    expect(html.match(new RegExp(MARKER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g"))).toHaveLength(1);
+    // Inside the harness cell only — never in the artifact, state, origin or path cell.
+    for (const row of cells) {
+      for (const [index, cell] of row.entries()) {
+        if (index !== 1) expect(cell).not.toContain(MARKER);
+      }
+    }
+  });
+
+  it("drives the marker from the row's conformance, never from the harness name", () => {
+    // Same name, both values: `dsh` unmarked while it declares, and marked when it does not.
+    const declaredDsh = cellsOf(matrixTable([matrixRow("dsh", "declared")], { caption: "c", mode: "served" }));
+    expect(declaredDsh[0]![1]).toBe("dsh");
+    // A harness that is not dsh, structurally compatible: marked, because the value decides.
+    const structuralCursor = cellsOf(matrixTable([matrixRow("cursor", "structurally-compatible")], { caption: "c", mode: "served" }));
+    expect(structuralCursor[0]![1]).toContain(MARKER);
+  });
+
+  it("keeps the installed matrix at its five columns, the marker included", () => {
+    const html = matrixTable([matrixRow("dsh", "structurally-compatible")], { caption: "c", mode: "served" });
+    expect(html.match(/<th[\s>]/g)).toHaveLength(5);
+    expect(cellsOf(html)[0]).toHaveLength(5);
   });
 });

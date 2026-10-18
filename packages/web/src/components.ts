@@ -414,6 +414,23 @@ export function pathCell(row: MatrixRow, mode: Mode, home?: string): string {
   return dataValue(displayPath(row.path, mode, home));
 }
 
+/**
+ * The conformance marker of a harness cell, or nothing.
+ *
+ * `declared` is the unmarked case: the harness's own documentation names the roots and the file
+ * shape the hub materializes, which is the document the row's source URL cites. A row is marked when
+ * the roots and the file shape agree while the harness does not declare that layout — the DSH case,
+ * and the only one (queue OP-1). The words carry the distinction the marker exists for: compatible
+ * in structure, conformance not declared. It never reads as support for Agent Skills; it is not one
+ * of the four trust axes, which are about an artifact while this is about a harness; and it borrows
+ * the muted caption style rather than introducing a colour or a state of its own — state is the
+ * `State` column's word, and this cell is not it.
+ */
+function conformanceMarker(conformance: MatrixRow["conformance"]): string {
+  if (conformance !== "structurally-compatible") return "";
+  return ` <span class="row__meta">structurally compatible — conformance not declared</span>`;
+}
+
 /** The installed matrix: five columns, sorted by artifact name then harness (docs/DESIGN.md 8.2). */
 export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mode: Mode; home?: string }): string {
   const body = [...rows]
@@ -421,7 +438,7 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
     .map(
       (r) => `<tr>
 <td class="cell-name">${esc(r.name)}</td>
-<td>${esc(r.harness)}</td>
+<td>${esc(r.harness)}${conformanceMarker(r.conformance)}</td>
 <td class="cell-state">${stateCell(r.state)}</td>
 <td>${originCell(r.origin)}</td>
 <td class="path">${pathCell(r, o.mode, o.home)}</td>
