@@ -15,7 +15,7 @@
       "name": "pnpm test",
       "script": "vitest run --passWithNoTests",
       "exitCode": 0,
-      "measured": "14 test files, 96 tests, all passed; because of --passWithNoTests a vanished test set still exits 0, which is why counters.packagesTestFiles is checked here"
+      "measured": "14 test files, 119 tests, all passed; because of --passWithNoTests a vanished test set still exits 0, which is why counters.packagesTestFiles is checked here"
     },
     {
       "name": "pnpm build",

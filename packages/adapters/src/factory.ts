@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { Adapter, Artifact, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
+import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
 
 export interface DirAdapterSpec {
   id: string;
@@ -10,11 +10,16 @@ export interface DirAdapterSpec {
   removalAuthority?: "hub" | "vendor" | "admin";
   requiresReload?: boolean;
   sourceUrl: string;
+  conformance: Conformance;
 }
 
 export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
   return {
     id: spec.id,
+    // Both facts ride out of the spec onto the row: they are properties of the harness, so a caller
+    // holding only an `Adapter` must be able to read them.
+    sourceUrl: spec.sourceUrl,
+    conformance: spec.conformance,
     supportsSymlink: spec.supportsSymlink,
     removalAuthority: spec.removalAuthority ?? "hub",
     requiresReload: spec.requiresReload ?? false,

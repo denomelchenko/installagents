@@ -1,10 +1,13 @@
-// Targets per https://code.claude.com/docs/en/skills (user: ~/.claude/skills, project: .claude/skills)
+// Targets per https://code.claude.com/docs/en/skills (user: ~/.claude/skills, project: .claude/skills).
+// The same URL is carried on the row itself, so the rule that every row cites its source is testable.
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Adapter, Artifact, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
 
 export const claudeCode: Adapter = {
   id: "claude-code",
+  sourceUrl: "https://code.claude.com/docs/en/skills",
+  conformance: "declared",
   supportsSymlink: true,
   removalAuthority: "vendor",
   requiresReload: false,

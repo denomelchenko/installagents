@@ -87,7 +87,7 @@ by row and fails on each of these:
 | Check | Command | Runs | Measured 2026-10-15, counters and test count re-measured 2026-10-17 |
 |---|---|---|---|
 | Types | `pnpm typecheck` | `tsc -p tsconfig.json --noEmit` | exit 0 — 0 errors over 32 TypeScript sources under `packages/` |
-| Tests | `pnpm test` | `vitest run --passWithNoTests` | exit 0 — 14 test files, 96 tests, all passed |
+| Tests | `pnpm test` | `vitest run --passWithNoTests` | exit 0 — 14 test files, 119 tests, all passed |
 | Build | `pnpm build` | `tsc -p tsconfig.build.json` | exit 0 — 18 built modules in `dist/`, test directories excluded |
 | Package | `pnpm check:package` | `node scripts/verify-package.mjs` | exit 0 — 7 ok lines, 0 FAIL; the tarball holds 21 files |
 | Agent path | `pnpm test:e2e` | `node scripts/e2e-mcp.mjs` | exit 0 — 10 ok lines, 0 FAIL; the built server advertises 8 tools |
@@ -102,7 +102,7 @@ Two numbers carry the weight:
   sources: both are valid only after a fresh build, and CI keeps that order.
 
 Everything else this file states is recorded, not recomputed — the gate cannot re-derive it without
-running commands it is not allowed to run: 14 test files and 96 tests, 7 and 10 `ok` lines, 21 tarball
+running commands it is not allowed to run: 14 test files and 119 tests, 7 and 10 `ok` lines, 21 tarball
 files, 8 tools, 14 sample hooks, 26 commits before this set, five source trees, seven source reports,
 the node version and HEAD. Those are dated measurements; a later run that disagrees with one of them is a finding for
 `docs/agents/AGENT-DEFECTS.md`, not a gate failure. The gate never runs a command, so it can show that
@@ -121,7 +121,7 @@ Rules that matter are held outside prose, or they are held nowhere. The workspac
 |---|---|---|
 | The six commands above | `.github/workflows/ci.yml`, job `gate`, on every push and pull request, on node 20 and 22 | CI has never run from this copy — there is no remote. The measurement above is local, on node v24.19.0, one run per command. All six are CI steps: `pnpm check:tokens` joined them on 2026-10-17, between the build and the workspace gate |
 | This table against the measured list | the workspace gate, in both directions: every Command cell names a measured command and every measured command is named by a row; every Runs cell equals the body `scripts/verification-commands.json` records and `package.json` runs; the three numbers that file recomputes stand in the measured cells of the row that claims them | it proves that the table, the list and `package.json` agree; it never runs a command, so it cannot show that a command passes, and the numbers it does not recompute are recorded only |
-| Numbers recorded as measurements | the same gate recomputes 32 TypeScript sources, 14 test files and 18 built modules from the tree and requires each number in the row that claims it | every other number in this file is recorded, not recomputed: 14 test files and 96 tests, 7 and 10 `ok` lines, 21 tarball files, 8 tools, 14 sample hooks, 26 commits before this set, five source trees, seven source reports, node v24.19.0 and HEAD `86d829d`. The tracked-file count is not among them, because this file does not state it at all — measure it with `git ls-files \| wc -l` |
+| Numbers recorded as measurements | the same gate recomputes 32 TypeScript sources, 14 test files and 18 built modules from the tree and requires each number in the row that claims it | every other number in this file is recorded, not recomputed: 14 test files and 119 tests, 7 and 10 `ok` lines, 21 tarball files, 8 tools, 14 sample hooks, 26 commits before this set, five source trees, seven source reports, node v24.19.0 and HEAD `86d829d`. The tracked-file count is not among them, because this file does not state it at all — measure it with `git ls-files \| wc -l` |
 | Every repository path this file names | the same gate resolves each backticked token that carries a slash and a known file extension | three kinds of token are outside it: absolute paths, bare file names, and directories, which carry no extension — `packages/core/`, `docs/agents/defects/` and `scripts/` are never resolved |
 | Placeholder markers in this file and in the ledger | the same gate, over this file and the top-level files under `docs/agents/` | a marker inside a nested file under `docs/agents/defects/` is not read by it |
 | The ledger files exist and carry content | the same gate | presence and non-emptiness, not truth |
