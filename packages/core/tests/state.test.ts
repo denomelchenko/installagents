@@ -1,0 +1,59 @@
+import { describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { commitIntent, ownership, readState, recordIntent } from "../src/state.js";
+import { assertNoDates, type Lockfile } from "../src/lock.js";
+
+const statePath = (): string => join(mkdtempSync(join(tmpdir(), "state-")), "state.json");
+const AT = "2026-10-18T09:00:00.000Z";
+const TARGET = "/home/u/.agents/skills/demo";
+const DIGEST = "a".repeat(64);
+
+describe("user state", () => {
+  it("answers foreign while the intent is uncommitted", () => {
+    const p = statePath();
+    recordIntent(p, TARGET, DIGEST, AT);
+    expect(readState(p)?.records).toHaveLength(1);
+    expect(ownership(readState(p), TARGET)).toBe("foreign");
+  });
+
+  it("answers hub after a commit whose digest matches, and keeps the date", () => {
+    const p = statePath();
+    recordIntent(p, TARGET, DIGEST, AT);
+    expect(commitIntent(p, TARGET, DIGEST, AT)).toBe(true);
+    const state = readState(p);
+    expect(ownership(state, TARGET)).toBe("hub");
+    expect(state?.records[0]?.at).toBe(AT);
+    expect(readFileSync(p, "utf8")).toContain(AT);
+  });
+
+  it("stays foreign when the committed bytes hash differently", () => {
+    const p = statePath();
+    recordIntent(p, TARGET, DIGEST, AT);
+    expect(commitIntent(p, TARGET, "b".repeat(64), AT)).toBe(false);
+    expect(ownership(readState(p), TARGET)).toBe("foreign");
+  });
+
+  it("answers the same to a later reader of the same file", async () => {
+    const p = statePath();
+    recordIntent(p, TARGET, DIGEST, AT);
+    commitIntent(p, TARGET, DIGEST, AT);
+    // A fresh module registry is the closest a single process gets to a second invocation; the
+    // answer itself comes from the file, not from anything held in memory.
+    vi.resetModules();
+    const fresh = (await import("../src/state.js")) as typeof import("../src/state.js");
+    expect(fresh.ownership(fresh.readState(p), TARGET)).toBe("hub");
+    expect(fresh.ownership(fresh.readState(p), "/home/u/.agents/skills/other")).toBe("foreign");
+    expect(fresh.readState(join(p, "..", "absent.json"))).toBeNull();
+  });
+
+  it("keeps the date out of the lock", () => {
+    const lock: Lockfile = {
+      version: 1,
+      entries: [{ name: "demo", kind: "skill", source: "local", ref: "/tmp/demo", digest: DIGEST, licenseSource: "declared", targets: ["codex"], renderVersion: 1 }],
+    };
+    expect(() => assertNoDates(lock)).not.toThrow();
+    expect(() => assertNoDates({ ...lock, entries: [{ ...lock.entries[0], committedAt: AT } as never] })).toThrow(/date field/);
+  });
+});
