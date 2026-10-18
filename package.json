@@ -31,7 +31,6 @@
     "build": "tsc -p tsconfig.build.json",
     "check:package": "node scripts/verify-package.mjs",
     "test:e2e": "node scripts/e2e-mcp.mjs",
-    "check:workspace": "node scripts/check-workspace.mjs",
     "gen:tokens": "node scripts/generate-tokens.mjs",
     "gen:styleguide": "node scripts/generate-styleguide.mjs",
     "check:tokens": "node scripts/generate-tokens.mjs --check"
