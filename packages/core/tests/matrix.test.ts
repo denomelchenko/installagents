@@ -42,4 +42,34 @@ describe("buildMatrix", () => {
     const lock = { entries: [{ name: "ghost", digest: "a".repeat(64), targets: ["codex"] }] };
     expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "ghost")!.state).toBe("missing");
   });
+
+  // P1-T12: the carry is what was unpinned, not the code — a reviewer measured both branches working
+  // and then showed that dropping the field from either push site left the whole suite green. Both
+  // branches are asserted with the value each harness declares, never with a truthiness check, so a
+  // row that lost its conformance fails on the string rather than on `undefined`.
+  it("carries the harness's conformance onto a row it finds on disk", () => {
+    const home = seed();
+    mkdirSync(join(home, ".dsh", "skills", "demo"), { recursive: true });
+    writeFileSync(join(home, ".dsh", "skills", "demo", "SKILL.md"), enc("# demo"));
+    const rows = buildMatrix(adapters, { home, lock: null });
+    // `dsh` is the one row that is structurally compatible; `codex` reads `.agents/skills`, which the
+    // seed already populated, so both values are asserted off rows that exist for different reasons.
+    expect(rows.find((r) => r.name === "demo" && r.harness === "dsh")!.conformance).toBe("structurally-compatible");
+    expect(rows.find((r) => r.name === "foreign" && r.harness === "codex")!.conformance).toBe("declared");
+  });
+
+  it("carries it onto a row whose bytes are absent", () => {
+    const home = seed();
+    const lock = {
+      entries: [
+        { name: "absent-dsh", digest: "a".repeat(64), targets: ["dsh"] },
+        { name: "absent-cursor", digest: "b".repeat(64), targets: ["cursor"] },
+      ],
+    };
+    const rows = buildMatrix(adapters, { home, lock });
+    const dsh = rows.find((r) => r.name === "absent-dsh")!;
+    expect(dsh.state).toBe("missing");
+    expect(dsh.conformance).toBe("structurally-compatible");
+    expect(rows.find((r) => r.name === "absent-cursor")!.conformance).toBe("declared");
+  });
 });
