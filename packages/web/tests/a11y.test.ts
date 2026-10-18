@@ -259,6 +259,32 @@ describe("contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 
   });
 });
 
+describe("the token sheet", () => {
+  // F-1 of the independent verification (`docs/agents/reviews/2026-10-17-a11y-round-review.md`): the
+  // resolver above takes the FIRST definition of a token — the base layer — while a browser takes the
+  // last. That is safe only while the sole later definitions are the reduced-motion restatements, so a
+  // duplicate outside that block is refused here instead of being measured silently.
+  it("defines each token once outside the reduced-motion block", () => {
+    const marker = "@media (prefers-reduced-motion: reduce)";
+    const at = css.indexOf(marker);
+    expect(at).toBeGreaterThan(0);
+    const base = css.slice(0, at);
+    const overrides = css.slice(at);
+    const declared = (text: string): string[] => [...text.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1] ?? "");
+    const repeated = (text: string): string[] => {
+      const names = declared(text);
+      return [...new Set(names.filter((name, index) => names.indexOf(name) !== index))];
+    };
+    expect(repeated(base)).toEqual([]);
+    const restated = declared(overrides);
+    expect(restated.length).toBeGreaterThan(0);
+    for (const name of new Set(restated)) {
+      expect(declared(base)).toContain(name);
+      expect(overrides).toMatch(new RegExp(`${name}\\s*:\\s*var\\(--primitive-duration-0\\)`));
+    }
+  });
+});
+
 describe("focus and motion in the stylesheet", () => {
   it("draws a focus ring from the tokens, and removes none", () => {
     expect(css + rules).not.toMatch(/outline\s*:\s*(none|0)\b/);
