@@ -43,6 +43,9 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   ["installed/exported", installedPage([row], { mode: "exported" })],
   ["installed/served, with a missing row", installedPage([{ ...row, state: "missing" as const, path: "" }], { mode: "served" })],
   ["installed/served, foreign artifact", installedPage([{ ...row, origin: "foreign" as const, state: "copy" as const }], { mode: "served" })],
+  // The one case that carries the conformance marker, and therefore the only place a dash could hide
+  // in an installed page. It is here so the dash rule below is not vacuous (docs/DESIGN.md 8.2).
+  ["installed/served, structurally compatible", installedPage([{ ...row, harness: "dsh", path: "/h/.dsh/skills/demo", conformance: "structurally-compatible" as const }], { mode: "served" })],
   ["catalog/exported", catalogPage([entry], { mode: "exported" })],
   ["catalog/served", catalogPage([entry], { mode: "served" })],
   ["catalog/served, filtered", catalogPage([entry], { mode: "served", filters: { values: { name: "de", kind: "skill" } } })],
@@ -144,6 +147,28 @@ describe("every document", () => {
 
   it("carries no inline style, so nothing can opt out of the token sheet", () => {
     expect(failures((html) => (html.includes(' style="') ? "an inline style attribute" : undefined))).toEqual([]);
+  });
+
+  // docs/DESIGN.md 13.2 and 16.4: no em dash (U+2014) and no en dash (U+2013) in any visible string —
+  // page text, llms.txt, titles, labels, button text, alt text. Read off the rendered documents rather
+  // than off this file, because a dash in a source comment never reaches a reader and a dash in a
+  // template always does.
+  it("carries no em dash and no en dash", () => {
+    expect(
+      failures((html) => {
+        const found = [...html.matchAll(/[\u2013\u2014]/g)].map((m) => m[0]);
+        if (found.length === 0) return undefined;
+        const kinds = [...new Set(found)].map((d) => (d === "\u2014" ? "U+2014 em dash" : "U+2013 en dash"));
+        return `${found.length} banned dash(es): ${kinds.join(", ")} (first at offset ${html.search(/[\u2013\u2014]/)})`;
+      }),
+    ).toEqual([]);
+  });
+
+  // The check above certifies nothing on its own: it passes if the documents happen not to contain the
+  // string a dash would sit in. This names the case that carries one, so a green result means the rule
+  // was actually exercised (the same reason the test below it exists).
+  it("scans a document that carries the conformance marker, so the dash rule is not vacuous", () => {
+    expect(documents.filter(([, html]) => html.includes("structurally compatible")).length).toBeGreaterThan(0);
   });
 
   it("is not vacuously true: the documents do carry tables, links and the served filter form", () => {

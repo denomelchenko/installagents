@@ -428,7 +428,7 @@ export function pathCell(row: MatrixRow, mode: Mode, home?: string): string {
  */
 function conformanceMarker(conformance: MatrixRow["conformance"]): string {
   if (conformance !== "structurally-compatible") return "";
-  return ` <span class="row__meta">structurally compatible — conformance not declared</span>`;
+  return ` <span class="row__meta">structurally compatible, conformance not declared</span>`;
 }
 
 /** The installed matrix: five columns, sorted by artifact name then harness (docs/DESIGN.md 8.2). */

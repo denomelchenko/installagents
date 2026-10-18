@@ -36,7 +36,7 @@ const matrixRow = (harness: string, conformance: MatrixRow["conformance"]): Matr
   name: "demo", harness, path: `/h/${harness}/demo`, state: "copy", origin: "hub", conformance,
 });
 
-const MARKER = "structurally compatible — conformance not declared";
+const MARKER = "structurally compatible, conformance not declared";
 
 const shell = (over: Partial<LayoutOptions> = {}): string =>
   layout({ title: "T - installagents", mode: "exported", depth: "root", body: "<p>body</p>", ...over });

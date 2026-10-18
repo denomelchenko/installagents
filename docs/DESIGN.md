@@ -401,13 +401,14 @@ The page that answers "what is on this machine, where did it land, what drifted"
 3. The table. Columns, in this order: `Artifact` (`--text-primary`, 16px, prose face), `Harness`,
    `State`, `Origin`, `Path` (mono 13px, `overflow-wrap: anywhere`).
    - `Harness` names the harness the row is about. One row appends a marker inside this cell, in the
-     muted caption style and after the name: `structurally compatible — conformance not declared`.
+     muted caption style and after the name: `structurally compatible, conformance not declared`.
      That row's harness reaches the same roots and the same file shape without its own documentation
      declaring the Agent Skills layout the hub materializes; every other row declares it. The marker
      is deliberately not a claim that the harness supports Agent Skills, and it is not one of the
-     four trust axes — those describe an artifact's format, provenance, scanned and signed state,
+     four trust axes, which describe an artifact's format, provenance, scanned and signed state,
      while this describes a harness. It adds no column and no colour of its own: state stays the
-     `State` column's word.
+     `State` column's word. A comma carries the clause, never a dash: section 13.2 refuses U+2014 and
+     U+2013 in every visible string, and this marker is one.
    - `State` vocabulary, closed: `symlink`, `copy`, `missing`, `drift`. Each state cell renders a
      10px mark (`--radius-mark`) plus the word. `symlink` and `copy` use `--status-healthy`;
      `missing` and `drift` use `--status-drift` and, on the page ground, `--status-drift` text;
