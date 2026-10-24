@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commitIntent, ownership, readState, recordIntent } from "../src/state.js";
+import { commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
 import { assertNoDates, type Lockfile } from "../src/lock.js";
 
 const statePath = (): string => join(mkdtempSync(join(tmpdir(), "state-")), "state.json");
@@ -46,6 +46,15 @@ describe("user state", () => {
     expect(fresh.ownership(fresh.readState(p), TARGET)).toBe("hub");
     expect(fresh.ownership(fresh.readState(p), "/home/u/.agents/skills/other")).toBe("foreign");
     expect(fresh.readState(join(p, "..", "absent.json"))).toBeNull();
+  });
+
+  it("a removed destination stops being ours", () => {
+    const p = statePath();
+    recordIntent(p, TARGET, DIGEST, AT);
+    commitIntent(p, TARGET, DIGEST, AT);
+    expect(ownership(readState(p), TARGET)).toBe("hub");
+    forgetTarget(p, TARGET);
+    expect(ownership(readState(p), TARGET)).toBe("foreign");
   });
 
   it("keeps the date out of the lock", () => {

@@ -4,7 +4,8 @@ import { Store, type TreeFile } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
-import type { InstallTarget } from "../../core/src/adapter.js";
+import { commitIntent, forgetTarget, recordIntent } from "../../core/src/state.js";
+import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps { home: string; projectRoot: string; out: (line: string) => void }
@@ -34,8 +35,12 @@ function stateRoot(deps: CliDeps, scope: "user" | "project"): string {
   return scope === "user" ? join(deps.home, ".installagents") : join(deps.projectRoot, ".installagents");
 }
 
-function statePath(deps: CliDeps, scope: "user" | "project"): string {
+function lockPath(deps: CliDeps, scope: Scope): string {
   return join(stateRoot(deps, scope), "lock.json");
+}
+
+function statePath(deps: CliDeps, scope: Scope): string {
+  return join(stateRoot(deps, scope), "state.json");
 }
 
 /**
@@ -69,15 +74,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // question for this one, so it is asked directly.
   const bool = (name: string): boolean => rest.includes(name);
   const scope = (bool("--project") ? "project" : "user") as "user" | "project";
-  const lockPath = statePath(deps, scope);
+  const lockFile = lockPath(deps, scope);
   /**
    * Called immediately before each write, so a read-only verb still leaves the caller's tree exactly
    * as it found it (D-10's second half). On the install path `Store` creates this directory itself,
    * because the store now lives under the same root; this guards the `remove` path, and any future
    * caller of `writeLock` that does not build a store first.
    */
-  const ensureLockDir = (): void => { mkdirSync(dirname(lockPath), { recursive: true }); };
-  const lock: Lockfile = readLock(lockPath) ?? { version: 1, entries: [] };
+  const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
+  const lock: Lockfile = readLock(lockFile) ?? { version: 1, entries: [] };
 
   switch (cmd) {
     case "install": {
@@ -112,14 +117,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const { adapter, targets: plannedTargets } of planned) {
         for (const target of plannedTargets) {
           const txn = journal.recordIntent("install", join(target.base, name), digest);
+          recordIntent(statePath(deps, scope), join(target.base, name), digest);
           const m = await adapter.materialize({ name, files, digest }, target);
           journal.apply(txn, m.digest);
           journal.commit(txn);
+          commitIntent(statePath(deps, scope), join(target.base, name), m.digest);
         }
       }
       const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, licenseSource: "unknown", targets, renderVersion: 1 };
       ensureLockDir();
-      writeLock(lockPath, { version: 1, entries: [...lock.entries.filter((e) => e.name !== name), entry] });
+      writeLock(lockFile, { version: 1, entries: [...lock.entries.filter((e) => e.name !== name), entry] });
       deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
       return EXIT.clean;
     }
@@ -150,10 +157,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const target of adapter.targets(scope, opts)) {
           const dest = join(target.base, name);
           if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+          forgetTarget(statePath(deps, scope), dest);
         }
       }
       ensureLockDir();
-      writeLock(lockPath, { version: 1, entries: lock.entries.filter((e) => e.name !== name) });
+      writeLock(lockFile, { version: 1, entries: lock.entries.filter((e) => e.name !== name) });
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }

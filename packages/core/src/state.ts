@@ -41,6 +41,13 @@ export function writeState(path: string, state: UserState): void {
   writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
 }
 
+/** Drop the record for a destination: the hub removed what it put there. */
+export function forgetTarget(path: string, target: string): void {
+  const state = readState(path);
+  if (!state) return;
+  writeState(path, { version: 1, records: state.records.filter((r) => r.target !== target) });
+}
+
 /** Record that a write started. Ownership stays `foreign` until a matching commit. */
 export function recordIntent(path: string, target: string, digest: string, at: string = new Date().toISOString()): UserState {
   const state = readState(path) ?? { version: 1, records: [] };

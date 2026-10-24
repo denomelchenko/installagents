@@ -22,6 +22,11 @@ describe("cli", () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex,claude-code"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain("installed");
+    const stateFile = join(w.home, ".installagents", "state.json");
+    const afterInstall = JSON.parse(readFileSync(stateFile, "utf8")) as { records: Array<{ target: string; state: string; at: string }> };
+    expect(afterInstall.records.every((r) => r.state === "committed")).toBe(true);
+    expect(afterInstall.records.some((r) => r.target.endsWith(w.name))).toBe(true);
+    expect(afterInstall.records[0]!.at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
     w.lines = [];
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
@@ -35,6 +40,7 @@ describe("cli", () => {
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
     w.lines = [];
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+    expect(JSON.parse(readFileSync(stateFile, "utf8")).records.some((r: { target: string }) => r.target.endsWith(w.name))).toBe(false);
   });
 
   // The plan's Task 7 Step 1, verbatim: install <dir> --target codex → file on disk →
