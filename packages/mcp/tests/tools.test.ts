@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHubTools, TOOLS } from "../src/tools.js";
@@ -30,5 +30,32 @@ describe("mcp tools", () => {
     expect(trust["scanned"]!.ok).toBe(false);
     expect((await hub.call("hub_list")).exit).toBe(0);
     expect((await hub.call("hub_verify")).exit).toBe(0);
+  });
+
+  it("reports a refused install as refused, not as if the bytes landed", async () => {
+    const w = world();
+    const foreign = join(w.home, ".agents/skills", w.name);
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# not the hub's");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const failed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(failed.ok).toBe(false);
+    expect(failed.exit).toBe(2);
+    expect(failed.data).not.toHaveProperty("installed");
+    expect(failed.data).toHaveProperty("error");
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# not the hub's");
+  });
+
+  it("reports a refused update as refused, not as if the newer bytes landed", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    rmSync(w.skill, { recursive: true, force: true }); // the source is gone: the reinstall fails before it writes
+    const failed = await hub.call("hub_update", { name: w.name });
+    expect(failed.ok).toBe(false);
+    expect(failed.exit).toBe(5);
+    expect(failed.data).not.toHaveProperty("updated");
+    expect(failed.data).toHaveProperty("error");
+    expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 });

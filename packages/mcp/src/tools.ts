@@ -67,14 +67,18 @@ export function createHubTools(deps: HubDeps) {
         if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
         const targets = String(args["target"] ?? "codex");
         const exit = await cli(["install", dir, "--target", targets]);
-        return { ok: exit === EXIT.clean, exit, data: { installed: dir, targets }, lines };
+        return exit === EXIT.clean
+          ? { ok: true, exit, data: { installed: dir, targets }, lines }
+          : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
       }
       case "hub_remove": { const exit = await cli(["remove", String(args["name"] ?? "")]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
       case "hub_update": {
         const entry = entries().find((e) => e.name === args["name"]);
         if (!entry) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
         const exit = await cli(["install", entry.ref, "--target", entry.targets.join(",")]);
-        return { ok: exit === EXIT.clean, exit, data: { updated: entry.name }, lines };
+        return exit === EXIT.clean
+          ? { ok: true, exit, data: { updated: entry.name }, lines }
+          : { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
       }
       case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
