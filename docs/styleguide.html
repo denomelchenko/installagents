@@ -223,6 +223,10 @@
   /* purpose: the height of every control, well above the 24px floor of WCAG 2.2 2.5.8.
      measure: 44px. */
   --primitive-control-height: 44px;
+  /* purpose: the narrowest a data table renders before its scroll region carries the overflow, so a
+     table never shrinks to fit a phone and break every path at every character.
+     measure: 640px. */
+  --primitive-table-min: 640px;
   /* purpose: the side of one status or axis mark. measure: 10px. */
   --primitive-mark-size: 10px;
   /* purpose: the width of the single focus ring. measure: 3px. */
@@ -513,6 +517,10 @@
 
   /* purpose: the fixed content width of every page. measure: 1120px. */
   --layout-container: var(--primitive-container);
+  /* purpose: the width below which the installed matrix's scroll region carries the overflow instead
+     of the table shrinking to fit, which is the case WCAG 2.2 AA 1.4.10 exempts from reflow.
+     measure: 640px. */
+  --table-min-width: var(--primitive-table-min);
   /* purpose: the hard cap on a line of prose. A wide viewport buys white space, not longer lines.
      measure: 68ch. */
   --layout-measure: var(--primitive-measure);
@@ -1222,7 +1230,7 @@ code { font-size: var(--font-size-caption); }
 <dt>Normative design source</dt><dd>docs/DESIGN.md</dd>
 <dt>Normative technical source</dt><dd>packages/web/src/tokens.css</dd>
 <dt>Machine-readable echo</dt><dd>assets/design-tokens.json</dd>
-<dt>Token layers inlined</dt><dd>66 primitive, 72 semantic, 121 component</dd>
+<dt>Token layers inlined</dt><dd>67 primitive, 73 semantic, 121 component</dd>
 <dt>Change rule</dt><dd>both files change in one commit</dd>
 </dl>
 
@@ -1302,6 +1310,7 @@ code { font-size: var(--font-size-caption); }
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-container</code></td><td><code>1120px</code></td><td>the fixed content width of every page. measure: 1120px.</td><td class="sg-col-measure">1120px.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-measure</code></td><td><code>68ch</code></td><td>the hard cap on a line of prose. measure: 68ch, and the rule is a hard cap. measure: 68ch.</td><td class="sg-col-measure">68ch, and the rule is a hard cap. measure: 68ch.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-control-height</code></td><td><code>44px</code></td><td>the height of every control, well above the 24px floor of WCAG 2.2 2.5.8. measure: 44px.</td><td class="sg-col-measure">44px.</td></tr>
+<tr><td class="sg-col-swatch"></td><td><code>--primitive-table-min</code></td><td><code>640px</code></td><td>the narrowest a data table renders before its scroll region carries the overflow, so a table never shrinks to fit a phone and break every path at every character. measure: 640px.</td><td class="sg-col-measure">640px.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-mark-size</code></td><td><code>10px</code></td><td>the side of one status or axis mark. measure: 10px.</td><td class="sg-col-measure">10px.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-focus-width</code></td><td><code>3px</code></td><td>the width of the single focus ring. measure: 3px.</td><td class="sg-col-measure">3px.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--primitive-focus-offset</code></td><td><code>2px</code></td><td>the offset that puts 2px of ground between the ring and the control, and the reason the ring is never drawn on the accent fill where green on green measures 1:1. measure: 2px.</td><td class="sg-col-measure">2px.</td></tr>
@@ -1390,6 +1399,7 @@ code { font-size: var(--font-size-caption); }
 <tr><td class="sg-col-swatch"></td><td><code>--select-whole</code></td><td><code>var(--primitive-select-all)</code><br><span class="sg-resolved">all</span></td><td>the one-click whole-value selection that stands in for a copy button a scriptless page cannot honour. measure: n/a, a user-select keyword.</td><td class="sg-col-measure">n/a, a user-select keyword.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--ease-out</code></td><td><code>var(--primitive-ease-out)</code><br><span class="sg-resolved">ease-out</span></td><td>the easing of every transition on the site, and the only one used. measure: n/a, a timing-function keyword.</td><td class="sg-col-measure">n/a, a timing-function keyword.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--layout-container</code></td><td><code>var(--primitive-container)</code><br><span class="sg-resolved">1120px</span></td><td>the fixed content width of every page. measure: 1120px.</td><td class="sg-col-measure">1120px.</td></tr>
+<tr><td class="sg-col-swatch"></td><td><code>--table-min-width</code></td><td><code>var(--primitive-table-min)</code><br><span class="sg-resolved">640px</span></td><td>the width below which the installed matrix's scroll region carries the overflow instead of the table shrinking to fit, which is the case WCAG 2.2 AA 1.4.10 exempts from reflow. measure: 640px.</td><td class="sg-col-measure">640px.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--layout-measure</code></td><td><code>var(--primitive-measure)</code><br><span class="sg-resolved">68ch</span></td><td>the hard cap on a line of prose. A wide viewport buys white space, not longer lines. measure: 68ch.</td><td class="sg-col-measure">68ch.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--layout-gutter</code></td><td><code>var(--space-6)</code><br><span class="sg-resolved">24px</span></td><td>the page gutter below 768px. This is the one alias in layer 2 that points at another layer 2 token rather than at a primitive, and it is deliberate rather than an oversight: docs/DESIGN.md section 6 requires every gutter to be one of the nine space steps, so the page skeleton composes the scale instead of restating a value that already has a name. Section 4.6's rule that a token must not reach past the semantic layer governs component tokens, and after this revision no component token reaches a primitive anywhere in this file. measure: 24px, the space-6 step.</td><td class="sg-col-measure">24px, the space-6 step.</td></tr>
 <tr><td class="sg-col-swatch"></td><td><code>--layout-grid-columns</code></td><td><code>var(--primitive-grid-columns-1)</code><br><span class="sg-resolved">1</span></td><td>the number of columns of the page grid below 768px. measure: 1.</td><td class="sg-col-measure">1.</td></tr>

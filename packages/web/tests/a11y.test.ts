@@ -308,6 +308,17 @@ describe("the token sheet", () => {
       expect(overrides).toMatch(new RegExp(`${name}\\s*:\\s*var\\(--primitive-duration-0\\)`));
     }
   });
+
+  it("the installed table cannot collapse: its scroll region has a floor to scroll against", () => {
+    expect(rules).toMatch(/\.scroll table \{[^}]*min-width: var\(--table-min-width\)/);
+    expect(css).toMatch(/--table-min-width:\s*var\(--primitive-table-min\)/);
+    const primitive = /--primitive-table-min:\s*(\d+)px/.exec(css);
+    expect(primitive, "--primitive-table-min must be a px value").not.toBeNull();
+    expect(Number(primitive![1])).toBeGreaterThanOrEqual(600);
+    // A floor wider than the content column scrolls the table on a desktop too, which section 8.2
+    // promises it does not (measured 1054 available at 1440px against a 1120px container).
+    expect(Number(primitive![1])).toBeLessThanOrEqual(Number.parseFloat(valueOf("--primitive-container")));
+  });
 });
 
 describe("focus and motion in the stylesheet", () => {

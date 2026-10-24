@@ -10,7 +10,7 @@
      LAYER 2  semantic    purpose aliases. Every value is var() of layer 1.
      LAYER 3  component   per-component tokens. Every value is var() of layer 2.
 
-   Rules this file is checked against (docs/DESIGN.md 4.6 and 16.7):
+   Rules this file is checked against (docs/DESIGN.md 4.6 and 16.8):
      a component token references a semantic token and never a primitive;
      no raw hex outside layer 1;
      no radius value outside the three of section 7;
@@ -248,6 +248,10 @@
   /* purpose: the height of every control, well above the 24px floor of WCAG 2.2 2.5.8.
      measure: 44px. */
   --primitive-control-height: 44px;
+  /* purpose: the narrowest a data table renders before its scroll region carries the overflow, so a
+     table never shrinks to fit a phone and break every path at every character.
+     measure: 640px. */
+  --primitive-table-min: 640px;
   /* purpose: the side of one status or axis mark. measure: 10px. */
   --primitive-mark-size: 10px;
   /* purpose: the width of the single focus ring. measure: 3px. */
@@ -542,6 +546,10 @@
 
   /* purpose: the fixed content width of every page. measure: 1120px. */
   --layout-container: var(--primitive-container);
+  /* purpose: the width below which the installed matrix's scroll region carries the overflow instead
+     of the table shrinking to fit, which is the case WCAG 2.2 AA 1.4.10 exempts from reflow.
+     measure: 640px. */
+  --table-min-width: var(--primitive-table-min);
   /* purpose: the hard cap on a line of prose. A wide viewport buys white space, not longer lines.
      measure: 68ch. */
   --layout-measure: var(--primitive-measure);

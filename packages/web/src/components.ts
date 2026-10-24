@@ -11,7 +11,7 @@
  *
  * Every rule in COMPONENT_CSS references a custom property of packages/web/src/tokens.css. No
  * component rule carries a hex literal, a radius outside the three of section 7, or a spacing value
- * outside the nine of section 6 (docs/DESIGN.md section 16.7). The token layer itself is read from
+ * outside the nine of section 6 (docs/DESIGN.md section 16.8). The token layer itself is read from
  * that file at render time and inlined by `stylesheet()`; the reasoning is in the comment there.
  */
 import { existsSync, readFileSync } from "node:fs";
@@ -893,6 +893,12 @@ main {
   border-radius: var(--table-scroll-radius);
 }
 
+/* A data table is the case WCAG 2.2 AA 1.4.10 exempts from reflow: below this floor the scroll
+   region carries the overflow, which is what docs/DESIGN.md section 8.2 promises. */
+.scroll table {
+  min-width: var(--table-min-width);
+}
+
 table {
   border-collapse: collapse;
   width: 100%;
@@ -1284,7 +1290,7 @@ export function stylesheet(): string {
    byte for byte at render time: one authored token file, read from disk so the page cannot drift
    from it, and no stylesheet request, so the export is self contained and offline
    (docs/DESIGN.md sections 3.1 and 3.2, spec Q17). The block after it is this surface's component
-   rules, which reference those tokens and no raw value (section 16.7). */
+   rules, which reference those tokens and no raw value (section 16.8). */
 ${tokens()}
 ${COMPONENT_CSS}
 </style>`;

@@ -416,11 +416,23 @@ The page that answers "what is on this machine, where did it land, what drifted"
    - `Origin` vocabulary, closed: `hub`, and `foreign (not ours)` for an artifact this hub did not
      install. Foreign is neutral, never red: someone else's artifact is not a defect.
    - Sorting: by artifact name (case-insensitive), then by harness. Stable, no sort control.
+
+   The table carries `--table-min-width` (640px) and its scroll region carries the overflow below
+   that width. A data table is the case WCAG 2.2 AA 1.4.10 exempts from reflow, so the break-anywhere
+   rule on the Path cell stays a last resort for a single long token and is not the mechanism that
+   fits the table: the mechanism is the floor.
+
 4. No sticky header, no fixed footer, no overlay: a focused cell must never be covered (WCAG 2.2,
    2.4.11).
 5. Below 768px the table stays a table and scrolls horizontally inside a focusable, labelled region
    (`tabindex="0"`, `role="region"`, `aria-label="Installed artifacts"`), which carries the focus ring
-   like any other control, so a keyboard reader can scroll it (2.1.1).
+   like any other control, so a keyboard reader can scroll it (2.1.1). It has something to scroll
+   exactly while the floor is wider than the space the region has: 640px plus two 24px gutters and two
+   1px borders puts that boundary at 690 CSS px viewport width. Measured: `scrollWidth` 640 against
+   `clientWidth` 340 at 390px and 435 at 485px, where the region scrolls, and 1054 against 1054 at
+   1440px, where the container is wider than the floor and the floor never binds. Between 690px and
+   767px the table fits the column, so the region does not scroll there; the rule that the table stays
+   a table below 768px is unchanged at every width in that range.
 
 Privacy rule, and it is a rule, not a nicety: an **exported** page renders the path relative to the
 home directory (`~/.agents/skills/demo`). A **served** page renders the absolute path, because the
@@ -892,6 +904,9 @@ Not this document, and not this surface, in this revision:
 
 Each check is mechanical, and each is meant to be run against the rendered pages, not read.
 
+The checks were renumbered on 2026-10-24, when the table floor was added as item 7: a citation of
+16.7 to 16.9 written before that date names the check now numbered one higher.
+
 1. **Contrast.** Recompute every ratio in section 4.2 from the hex values with the WCAG relative
    luminance formula. Every non-text boundary must be at or above 3:1 on both grounds; every text
    pairing at or above 4.5:1. The corrected border tokens measure 4.09:1 / 3.35:1 (separator),
@@ -905,10 +920,14 @@ Each check is mechanical, and each is meant to be run against the rendered pages
 6. **Copy budget.** Count the characters and words of the hero's four elements against section 8.6,
    and count the lines at 1280x800, 768px and 360px with `getClientRects().length` on the heading and
    the subtext.
-7. **Tokens.** No raw hex outside the token file; no component references a primitive; no radius
+7. **The table floor.** `packages/web/tests/a11y.test.ts` refuses a stylesheet without
+   `--table-min-width` on `.scroll table`; measured in a browser at 390 CSS px, `scrollWidth` on
+   `div.scroll` (640) must exceed its `clientWidth` (340), so the region scrolls, and the Path column
+   keeps its width.
+8. **Tokens.** No raw hex outside the token file; no component references a primitive; no radius
    value outside the three in section 7; no spacing value outside the nine in section 6.
-8. **Keyboard.** Tab from the top: the first stop is the skip link, every subsequent stop is visible
+9. **Keyboard.** Tab from the top: the first stop is the skip link, every subsequent stop is visible
    and ringed, the table's scroll region is reachable below 768px, and nothing obscures a focused
    element.
-9. **Error versus empty.** Force a state read failure in the served console and confirm the page
-   says so in the error presentation, not as an empty matrix.
+10. **Error versus empty.** Force a state read failure in the served console and confirm the page
+    says so in the error presentation, not as an empty matrix.
