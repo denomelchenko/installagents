@@ -210,8 +210,10 @@ export interface CatalogOptions {
 }
 
 /**
- * The catalog: everything the hub knows. In served mode it filters with a form submit, in exported
- * mode it renders the complete list grouped by kind and says where the filters live (DESIGN 8.3).
+ * The catalog: everything the hub knows. Both modes name the mode in a caption under the h1, because
+ * a live lock and a frozen snapshot are different things. In served mode it filters with a form
+ * submit, in exported mode it renders the complete list grouped by kind and says where the filters
+ * live (DESIGN 8.3).
  */
 export function catalogPage(entries: LockEntry[], opts: CatalogOptions = {}): string {
   const mode = MODE(opts.mode);
@@ -219,8 +221,13 @@ export function catalogPage(entries: LockEntry[], opts: CatalogOptions = {}): st
   const filters = opts.filters ?? {};
   const sorted = [...entries].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
 
+  const caption =
+    mode === "served"
+      ? "Read from this machine's install lock."
+      : "A snapshot taken by the machine that exported this site.";
   const head = `<div class="wrap head">
 <h1>Catalog</h1>
+<p class="caption">${esc(caption)}</p>
 ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Search and filters are available in the local console.</p>`}
 </div>`;
 
@@ -228,7 +235,10 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
     const empty =
       mode === "served"
         ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets) })
-        : emptyState({ sentence: "This catalog holds no artifacts yet." });
+        : emptyState({
+            sentence: "This catalog holds no artifacts yet.",
+            support: "The export carries only what the exporting machine has installed.",
+          });
     return layout({ title: "Catalog - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${empty}\n</div>` });
   }
 

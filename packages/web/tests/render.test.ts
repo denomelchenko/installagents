@@ -45,6 +45,15 @@ describe("catalogue, doctor and the dispatcher", () => {
     expect(html).not.toContain("<script");
   });
 
+  // The catalog said what it lists but never what it is: a served page over a live lock and an
+  // exported snapshot are different things, and a reader who cannot tell them apart is being misled
+  // (docs/DESIGN.md section 8.3, finding 3).
+  it("says what the catalog is, in both modes", () => {
+    expect(catalogPage([entry], { mode: "served" })).toContain("Read from this machine's install lock.");
+    expect(catalogPage([entry], { mode: "exported" })).toContain("A snapshot taken by the machine that exported this site.");
+    expect(catalogPage([], { mode: "exported" })).toContain("The export carries only what the exporting machine has installed.");
+  });
+
   it("doctor lists only what needs repair, and says so when nothing does", () => {
     const html = doctorPage([row, { ...row, name: "clean", state: "copy" }]);
     expect(html).toContain("demo");

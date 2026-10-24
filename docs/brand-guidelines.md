@@ -316,9 +316,11 @@ re-punctuated and not shortened. Each carries its source.
 | --- | --- |
 | Footer | `No analytics, no cookies, no network calls.` |
 | Matrix mode, served | `Read from this machine's harness roots.` |
-| Matrix mode, exported | `A snapshot taken by the machine that exported this site.` |
+| Matrix and catalog mode, exported | `A snapshot taken by the machine that exported this site.` |
+| Catalog mode, served | `Read from this machine's install lock.` |
 | Matrix empty | `No artifacts are installed in any harness root on this machine.` |
 | Catalog empty | `This catalog holds no artifacts yet.` |
+| Catalog empty, exported mode | `The export carries only what the exporting machine has installed.` |
 | Catalog, exported mode | `Search and filters are available in the local console.` |
 | Doctor empty | `Nothing to repair` |
 | Doctor empty, supporting line | `Nothing has drifted and nothing is missing.` |

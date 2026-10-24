@@ -479,6 +479,12 @@ installs one. A header-only table reads as a broken page and is banned.
    filters. With no matches: the empty state (section 10.1).
 6. Pagination only above 50 rows: a `Next 50` link carrying the same query. Below 50 rows, all of
    them.
+7. **Mode caption**: both modes render one caption line under the `h1`, at step -1 in `--text-muted`,
+   naming the mode, the same rule section 8.2 carries:
+   - served: `Read from this machine's install lock.`
+   - exported: `A snapshot taken by the machine that exported this site.`
+   This line is not optional: the catalog lists a live lock in one mode and a frozen snapshot in the
+   other, and a reader who cannot tell them apart is being misled about how current the list is.
 
 The spec names a trust-level facet. It is realised here as one facet per axis, because Q10 forbids a
 combined trust level wherever a reader can see one, and a facet that combines the axes would put one

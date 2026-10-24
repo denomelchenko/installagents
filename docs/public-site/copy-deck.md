@@ -146,7 +146,7 @@ The page that answers what is on this machine, where it landed, and what drifted
 
 ## 5. Catalog page
 
-The page that lists what the hub knows. In served mode it filters with a plain form submit and no script; in exported mode it renders the complete list, grouped by kind, and says where the filters live.
+The page that lists what the hub knows. In served mode it filters with a plain form submit and no script; in exported mode it renders the complete list, grouped by kind, and says where the filters live. Both modes name the mode in a caption under the h1, on the same rule the matrix page follows in `IN-02` and `IN-03`.
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
@@ -179,6 +179,9 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 | `CA-27` | Empty state, sentence replacing the rows | `This catalog holds no artifacts yet.` | 90 | 36 | 6 |
 | `CA-28` | Empty state, line before the command, served mode only | `To add one, run this from a checkout:` | 60 | 37 | 8 |
 | `CA-29` | Result row, template for each of the four axis elements | `{Axis name}: {state word}` | 60 | 25 | 4 |
+| `CA-30` | Caption under the h1, served mode | `Read from this machine's install lock.` | 90 | 38 | 6 |
+| `CA-31` | Caption under the h1, exported mode | `A snapshot taken by the machine that exported this site.` | 90 | 56 | 10 |
+| `CA-32` | Empty state, line after the sentence, exported mode only | `The export carries only what the exporting machine has installed.` | 90 | 65 | 10 |
 
 **Facet vocabularies.** Each select offers the option in `CA-12` first and then its own closed set:
 
@@ -315,7 +318,7 @@ args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 | --- | --- | --- |
 | Overview | the fixed state line `OV-04`, `0 artifacts, 0 harnesses, 0 drifted`; every other section unchanged | nothing is hidden, and no section is dropped |
 | Installed matrix | the sentence `IN-10`; in served mode, the line `IN-11` and the command `IN-12` | the table is not rendered at all. A header-only table reads as a broken page |
-| Catalog | the sentence `CA-27`; in served mode, the line `CA-28` and the command `IN-12` | no zero-row list; in exported mode, no filter form, because a static page cannot process a query string |
+| Catalog | the sentence `CA-27`; in served mode, the line `CA-28` and the command `IN-12`; in exported mode, the line `CA-32` | no zero-row list; in exported mode, no filter form, because a static page cannot process a query string |
 | Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document, and a dispatcher call with no entry renders `ER-09` and `ER-10` | a blank card, a card with no name and no axes, and a redirect to the catalog |
 
 An empty state never carries the accent colour and never carries the failure colour. Emptiness is not failure, and no page spends its alarm colour on a normal state. An error is never rendered as an empty state in the other direction either: a page that could not read the state renders the failure document of section 10, not a clean machine.
