@@ -68,7 +68,7 @@ The nav, the footer and the skip link are identical on all four pages. The foote
 **Notes for the renderer.**
 
 - One label per destination covers spelling: `Catalog`, not `catalogue`, not `Browse`.
-- The nav is one line at every width, and there is no menu button, because no script exists to open one.
+- The nav keeps the wordmark and the four links on one row while they fit, and it wraps to a second line below that width rather than becoming a menu. There is no menu button, because no script exists to open one.
 - `<html lang="en">` is on every document. It is an attribute, not a string, and it is listed here because a reviewer checks it with the copy.
 - The footer sentence means what DESIGN section 3.2 says it means: the page requests the document and its stylesheet and nothing else. It is not a claim that the browser reached the page without a network.
 

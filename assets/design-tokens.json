@@ -858,13 +858,13 @@
     "--nav-height": {
       "$value": "var(--space-16)",
       "$type": "alias",
-      "purpose": "the height of the site nav at every width. measure: 64px. It is --space-16, so the nav height and the hero's top padding are the same step.",
-      "measure": "64px. It is --space-16, so the nav height and the hero's top padding are the same step."
+      "purpose": "the floor of the site nav's height: 64px while the five nav anchors fit on one line, and 76px once they wrap to a second. measure: 64px as the minimum, 76px measured at 390 and 485 CSS px on 2026-10-24. It is --space-16, so the nav's floor and the hero's top padding are one step.",
+      "measure": "64px as the minimum, 76px measured at 390 and 485 CSS px on 2026-10-24. It is --space-16, so the nav's floor and the hero's top padding are one step."
     },
     "--nav-gap": {
       "$value": "var(--space-6)",
       "$type": "alias",
-      "purpose": "the gap between nav items on the one wrapped line below 768px. measure: 24px.",
+      "purpose": "the gap between nav items, which holds on one line and after the row wraps. measure: 24px.",
       "measure": "24px."
     },
     "--nav-link-color": {

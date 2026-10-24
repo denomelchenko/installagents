@@ -710,7 +710,7 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <li><a href="#nav" class="sg-link">Doctor</a></li>
 </ul>
 </nav>
-<p class="sg-caption">One line, 64px tall at every width, never taller. Below 768px the links wrap onto a second line; there is no hamburger, because there is no script to open one. <code>Doctor</code> is served-mode only. One label per destination: <code>Catalog</code> is the word here, in the hero action and in the footer.</p>
+<p class="sg-caption">One line at 64px while the five nav anchors fit; below that width the row wraps to a second line and the bar measures 76px. There is no hamburger, because there is no script to open one. <code>Doctor</code> is served-mode only. One label per destination: <code>Catalog</code> is the word here, in the hero action and in the footer.</p>
 </div>
 
 <h3>Skip link</h3>

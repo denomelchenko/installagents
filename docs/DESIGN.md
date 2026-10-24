@@ -330,10 +330,12 @@ first focusable element, and a footer. Every page's DOM order equals its reading
 
 Site-wide chrome, identical on all four pages:
 
-- **Nav** (one line, 64px tall at every width, never taller): the wordmark `installagents` as a link
-  to `/`, then the links `Catalog`, `Installed matrix`, `llms.txt`, and, in served mode only,
-  `Doctor`. Below 768px the nav keeps the wordmark and the same links on one wrapped line; there is
-  no hamburger, because there is no script to open one.
+- **Nav** (one line, 64px tall while the five nav anchors fit; below that width it wraps to a second
+  line and the bar grows to 76px, measured on 2026-10-24: 64px at 1440, 76px at 485 and 390): the
+  wordmark `installagents` as a link to `/`, then the links `Catalog`, `Installed matrix`, `llms.txt`,
+  and, in served mode only, `Doctor`. Below 768px the nav keeps the wordmark and the same links in one
+  wrapping row rather than collapsing them into a menu; there is no hamburger, because there is no
+  script to open one.
 - **Footer**: one line: `Apache-2.0` and the sentence `No analytics, no cookies, no network calls.`
   plus the `llms.txt` link. No version number, no build stamp, no copyright year.
 
