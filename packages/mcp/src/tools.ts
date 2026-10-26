@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
+import { readState } from "../../core/src/state.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, runCli } from "../../cli/src/index.js";
 
@@ -43,7 +44,8 @@ function trustFor(entry: LockEntry): TrustAxes {
 
 export function createHubTools(deps: HubDeps) {
   const lockPath = join(deps.home, ".installagents", "lock.json");
-  const rows = (): MatrixRow[] => buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock: readLock(lockPath) });
+  const statePath = join(deps.home, ".installagents", "state.json");
+  const rows = (): MatrixRow[] => buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock: readLock(lockPath), state: readState(statePath) });
   const entries = (): LockEntry[] => readLock(lockPath)?.entries ?? [];
 
   async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {

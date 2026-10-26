@@ -1,6 +1,7 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Adapter, Conformance, InstallTarget } from "./adapter.js";
+import { ownership, type UserState } from "./state.js";
 import { readTree, treeDigest } from "./store.js";
 
 export type RowState = "symlink" | "copy" | "missing" | "drift";
@@ -17,7 +18,10 @@ export interface MatrixRow {
 }
 export interface LockLike { entries: { name: string; digest: string; targets: string[] }[] }
 
-export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; projectRoot?: string; lock: LockLike | null }): MatrixRow[] {
+/** Whether the dated state holds any record — intent or committed — for a destination. */
+const hasRecord = (state: UserState | null, path: string): boolean => state?.records.some((r) => r.target === path) ?? false;
+
+export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; projectRoot?: string; lock: LockLike | null; state?: UserState | null }): MatrixRow[] {
   const rows: MatrixRow[] = [];
   const scopeOpts = { home: opts.home, ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}) };
   for (const adapter of adapters) {
@@ -28,15 +32,19 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           const path = join(target.base, name);
           const isLink = lstatSync(path).isSymbolicLink();
           const digest = isLink ? null : treeDigest(readTree(path));
-          // Ownership is by NAME (the lock records intent) and health by DIGEST:
-          // a shared base (.agents/skills) makes our bytes visible to several harnesses,
-          // and changed bytes must read as drift, not as a foreign artifact.
+          // Ownership is by DESTINATION (the state) and health by DIGEST: a shared base
+          // (.agents/skills) makes our bytes visible to several harnesses, a same-name directory the
+          // hub never wrote there is somebody else's (finding 7), and changed bytes must read as
+          // drift, not as a foreign artifact.
           const entry = opts.lock?.entries.find((e) => e.name === name);
+          // Rule 25: an install made before the state existed has no record, so its bytes matching
+          // the lock are the evidence that the destination is ours — reconciled on read, never written.
+          const owned = ownership(opts.state ?? null, path) === "hub" || (!hasRecord(opts.state ?? null, path) && !!entry && digest === entry.digest);
           // A link at a destination the lock names is not the hub's work: install writes copies, so a
           // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
           const link = entry ? "drift" : "symlink";
           const state: RowState = lstatSync(path).isSymbolicLink() ? link : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
-          rows.push({ name, harness: adapter.id, path, state, origin: entry ? "hub" : "foreign", conformance: adapter.conformance });
+          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", conformance: adapter.conformance });
         }
       }
     }

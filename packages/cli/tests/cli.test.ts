@@ -304,4 +304,14 @@ describe("cli", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("another install is running");
   });
+
+  it("does not overwrite a foreign directory that shares a name with one of ours", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    const foreign = join(w.home, ".claude", "skills", w.name);
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "FOREIGN\n");
+    expect(await runCli(["install", w.skill, "--target", "claude-code"], deps(w))).toBe(EXIT.conflict);
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("FOREIGN\n");
+  });
 });

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, readTree } from "../../core/src/store.js";
+import { Store, readTree, treeDigest } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
-import { commitIntent, forgetTarget, recordIntent } from "../../core/src/state.js";
+import { commitIntent, forgetTarget, ownership, readState, recordIntent, type UserState } from "../../core/src/state.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -66,21 +66,25 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
 }
 
 /**
- * A destination may be written only when it is free or the hub already owns that name.
+ * A destination may be written only when it is free or the hub's, and the hub's own record is the
+ * dated state — a committed record for that exact path. A name is not a claim: `.claude/skills/x`
+ * may exist while the lock's `x` only ever reached `.agents/skills/x`, and overwriting it would take
+ * somebody else's directory (finding 7).
  *
- * Ownership cannot come from `Journal`: it is built per invocation and lives in memory, so on a
- * later run a foreign directory is indistinguishable from one we emptied — both leave no trace
- * there. The lock is what survives to the next run, which is why `remove` keys off it too.
- *
- * So a name with no lock entry whose directory exists is somebody else's: exit 2 and write
- * nothing. A name that IS in the lock stays replaceable even when its bytes drifted — that is
- * "changed", the same code — because `doctor` only ever tells the operator to "reinstall to
- * repair" (`:103`), and refusing here would leave no way to follow that advice. The plan spends
- * one code, 2, on both cases.
+ * Rule 25, the one exception: a destination the state holds no record of but whose bytes the lock's
+ * matching entry vouches for (same harness, same digest) is a version-1 install, reconciled here so
+ * the operator can still reinstall or repair it. A destination with no record and no such entry is
+ * somebody else's: exit 2 and write nothing. Drifted bytes of an owned destination stay replaceable —
+ * that is "changed", the same code — because `doctor` only ever tells the operator to "reinstall to
+ * repair", and refusing would leave no way to follow that advice.
  */
-function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, name: string): { dest: string; id: string } | null {
-  if (lock.entries.some((e) => e.name === name)) return null;
-  for (const { dest, id } of dests) if (existsSync(dest)) return { dest, id };
+function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, state: UserState | null, newDigest: string): { dest: string; id: string } | null {
+  for (const { dest, id } of dests) {
+    if (!existsSync(dest)) continue;
+    if (ownership(state, dest) === "hub") continue;
+    const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
+    if (!previous) return { dest, id };
+  }
   return null;
 }
 
@@ -160,14 +164,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
           // has finished since, and a merge built on it would drop that writer's entry.
           const current = readLock(lockFile) ?? { version: 1, entries: [] };
+          const state = readState(statePath(deps, scope));
+          // `treeDigest` is the value `putTree` returns; taken before the store exists so a refused
+          // install still leaves the caller's home untouched.
+          const digest = treeDigest(files);
           // Decide before writing anything: one conflicting destination means none of them move.
           const blocked = findBlockingDest(
             planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
             current,
-            name,
+            state,
+            digest,
           );
           if (blocked) {
-            deps.out(`conflict: ${blocked.dest} is not the hub's, and ${name} is in no lock entry`);
+            deps.out(`conflict: ${blocked.dest} is not a destination the hub recorded`);
             deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
             return EXIT.conflict;
           }
@@ -175,7 +184,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
           const store = new Store(join(stateRoot(deps, scope), "store"));
-          const digest = store.putTree(files);
+          store.putTree(files);
           const applied: { dest: string; base: string; tmp: string }[] = [];
           try {
             for (const { adapter, targets: plannedTargets } of planned) {
@@ -215,13 +224,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "list": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock });
+      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
       if (rest.includes("--json")) { deps.out(JSON.stringify(rows, null, 2)); return EXIT.clean; }
       for (const r of rows) deps.out(`${r.origin === "hub" ? "•" : " "} ${r.name}\t${r.harness}\t${r.state}`);
       return EXIT.clean;
     }
     case "verify": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock });
+      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
       const drift = rows.filter((r) => r.state === "drift");
       const missing = rows.filter((r) => r.state === "missing");
       if (drift.length) { for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`); return EXIT.drift; }
@@ -235,6 +244,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
       const entry = lock.entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
+      const state = readState(statePath(deps, scope));
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       // Every destination is validated before the first delete, so a refused name cannot leave a
       // half-removal behind.
@@ -245,6 +255,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const target of adapter.targets(scope, opts)) {
           const dest = join(target.base, name);
           if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
+          // Ownership is a destination, not a name: a same-name directory in another harness root is
+          // not the hub's to delete just because the lock uses that name. Absent bytes are skipped —
+          // there is nothing there to take, and `forgetTarget` still clears the record.
+          if (existsSync(dest) && ownership(state, dest) !== "hub") {
+            deps.out(`not ours: ${dest} is not a destination the hub recorded`);
+            return EXIT.needsHuman;
+          }
           destinations.push({ adapter, target, dest });
         }
       }
@@ -258,7 +275,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "doctor": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock });
+      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} — reinstall to repair`);

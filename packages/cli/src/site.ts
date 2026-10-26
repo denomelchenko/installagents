@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
+import { readState } from "../../core/src/state.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
 import {
   artifactPage,
@@ -20,10 +21,14 @@ import { adapters } from "../../adapters/src/registry.js";
 
 export interface SiteDeps { home: string; projectRoot: string }
 
-/** The two sources every page reads: the lock and the matrix. Reading can fail, and that is a page. */
+/**
+ * The three sources every page reads: the lock, the dated state that says which destinations are the
+ * hub's, and the matrix built from both. Reading can fail, and that is a page.
+ */
 function data(deps: SiteDeps): { rows: MatrixRow[]; entries: LockEntry[] } {
   const lock = readLock(join(deps.home, ".installagents", "lock.json"));
-  return { rows: buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock }), entries: lock?.entries ?? [] };
+  const state = readState(join(deps.home, ".installagents", "state.json"));
+  return { rows: buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state }), entries: lock?.entries ?? [] };
 }
 
 /**

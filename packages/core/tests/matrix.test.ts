@@ -82,4 +82,11 @@ describe("buildMatrix", () => {
     expect(dsh.conformance).toBe("structurally-compatible");
     expect(rows.find((r) => r.name === "absent-cursor")!.conformance).toBe("declared");
   });
+
+  it("labels a foreign same-name directory foreign even when the lock names that name", () => {
+    const home = seed();
+    const lock = { entries: [{ name: "foreign", digest: "a".repeat(64), targets: ["claude-code"] }] };
+    const rows = buildMatrix(adapters, { home, lock, state: null });
+    expect(rows.find((r) => r.name === "foreign" && r.harness === "codex")!.origin).toBe("foreign");
+  });
 });
