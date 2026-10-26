@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
 import { readState } from "../../core/src/state.js";
+import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, runCli } from "../../cli/src/index.js";
 
@@ -43,10 +44,18 @@ function trustFor(entry: LockEntry): TrustAxes {
 }
 
 export function createHubTools(deps: HubDeps) {
-  const lockPath = join(deps.home, ".installagents", "lock.json");
-  const statePath = join(deps.home, ".installagents", "state.json");
-  const rows = (): MatrixRow[] => buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock: readLock(lockPath), state: readState(statePath) });
-  const entries = (): LockEntry[] => readLock(lockPath)?.entries ?? [];
+  const stateDir = (scope: Scope): string => join(scope === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
+  // Both roots are read, default and explicit scope alike: a project install is installed, and a
+  // matrix built from the home lock alone hid it from every tool (finding 6).
+  const rows = (scope: Scope | "all" = "all"): MatrixRow[] =>
+    buildMatrix(adapters, {
+      home: deps.home,
+      projectRoot: deps.projectRoot,
+      locks: { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) },
+      states: { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) },
+    }).filter((r) => scope === "all" || r.scope === scope);
+  const entries = (scope: Scope | "all" = "all"): LockEntry[] => scopes(scope).flatMap((s) => readLock(join(stateDir(s), "lock.json"))?.entries ?? []);
 
   async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
@@ -75,12 +84,16 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_remove": { const exit = await cli(["remove", String(args["name"] ?? "")]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
       case "hub_update": {
-        const entry = entries().find((e) => e.name === args["name"]);
-        if (!entry) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
-        const exit = await cli(["install", entry.ref, "--target", entry.targets.join(",")]);
-        return exit === EXIT.clean
-          ? { ok: true, exit, data: { updated: entry.name }, lines }
-          : { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+        const name = String(args["name"] ?? "");
+        // A name can live in both locks now; reinstall into each root that holds it, so an update
+        // never writes a project artifact into the caller's home.
+        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
+        for (const { scope, entry } of found) {
+          const exit = await cli(["install", entry.ref, "--target", entry.targets.join(","), ...(scope === "project" ? ["--project"] : [])]);
+          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+        }
+        return { ok: true, exit: EXIT.clean, data: { updated: name }, lines };
       }
       case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }

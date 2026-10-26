@@ -100,6 +100,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // question for this one, so it is asked directly.
   const bool = (name: string): boolean => rest.includes(name);
   const scope = (bool("--project") ? "project" : "user") as "user" | "project";
+  // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
+  const asked = bool("--project") ? "project" : flag("--scope");
+  const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
   const lockFile = lockPath(deps, scope);
   /**
    * Called immediately before each write, so a read-only verb still leaves the caller's tree exactly
@@ -109,13 +112,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
   /**
-   * The lock is read before the verb — `install` re-reads it behind the writer lock — so a lock
-   * naming a path, or a document that is not one, is refused here rather than at each sink: one
-   * sentence and exit 5, never a stack trace.
+   * Both locks are read before the verb — `install` re-reads its own behind the writer lock — so a
+   * lock naming a path, or a document that is not one, is refused here rather than at each sink:
+   * one sentence and exit 5, never a stack trace. Neither root is the default: a project install
+   * must be visible to a plain `verify` and a plain `list` (finding 6).
    */
-  const readLockOrRefuse = (): Lockfile | null => {
+  const readLockOrRefuse = (which: Scope): Lockfile | null => {
     try {
-      return readLock(lockFile) ?? { version: 1, entries: [] };
+      return readLock(lockPath(deps, which)) ?? { version: 1, entries: [] };
     } catch (error) {
       deps.out(error instanceof LockError ? error.message : `cannot read the lock: ${String(error)}`);
       return null;
@@ -132,8 +136,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return true;
     }
   };
-  const lock = readLockOrRefuse();
-  if (!lock) return EXIT.needsHuman;
+  const userLock = readLockOrRefuse("user");
+  const projectLock = readLockOrRefuse("project");
+  if (!userLock || !projectLock) return EXIT.needsHuman;
+  const locks = { user: userLock, project: projectLock };
+  /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
+  const readRows = () => {
+    const rows = buildMatrix(adapters, {
+      home: deps.home,
+      projectRoot: deps.projectRoot,
+      locks,
+      states: { user: readState(statePath(deps, "user")), project: readState(statePath(deps, "project")) },
+    });
+    return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
+  };
 
   switch (cmd) {
     case "install": {
@@ -224,13 +240,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "list": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
+      const rows = readRows();
       if (rest.includes("--json")) { deps.out(JSON.stringify(rows, null, 2)); return EXIT.clean; }
       for (const r of rows) deps.out(`${r.origin === "hub" ? "•" : " "} ${r.name}\t${r.harness}\t${r.state}`);
       return EXIT.clean;
     }
     case "verify": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
+      const rows = readRows();
       const drift = rows.filter((r) => r.state === "drift");
       const missing = rows.filter((r) => r.state === "missing");
       if (drift.length) { for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`); return EXIT.drift; }
@@ -242,7 +258,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const name = rest[0];
       if (!name) { deps.out("remove requires an artifact name"); return EXIT.needsHuman; }
       if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
-      const entry = lock.entries.find((e) => e.name === name);
+      const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       const state = readState(statePath(deps, scope));
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
@@ -270,12 +286,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         forgetTarget(statePath(deps, scope), dest);
       }
       ensureLockDir();
-      writeLock(lockFile, { version: 1, entries: lock.entries.filter((e) => e.name !== name) });
+      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }
     case "doctor": {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state: readState(statePath(deps, scope)) });
+      const rows = readRows();
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} — reinstall to repair`);
@@ -285,7 +301,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const out = flag("--out") ?? "dist";
       const { exportSite } = await import("./site.js");
       try {
-        const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out);
+        const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out, readScope);
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
@@ -297,12 +313,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "serve": {
       const { serveSite } = await import("./site.js");
       const port = Number(flag("--port") ?? 7317);
-      const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port);
+      const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port, readScope);
       deps.out(`listening on ${url}`);
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] | verify | remove <name> | doctor | export --out <dir> | serve [--port n]");
+      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--project] | doctor [--scope ...] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }

@@ -1,12 +1,18 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Adapter, Conformance, InstallTarget } from "./adapter.js";
+import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { ownership, type UserState } from "./state.js";
 import { readTree, treeDigest } from "./store.js";
 
 export type RowState = "symlink" | "copy" | "missing" | "drift";
 export interface MatrixRow {
   name: string; harness: string; path: string; state: RowState; origin: "hub" | "foreign";
+  /**
+   * The root the row was read under. `buildMatrix` always sets it; it is optional for the same
+   * reason `conformance` is — a `MatrixRow` is also written by hand in fixtures outside this package,
+   * and requiring it there would force edits for a field those rows are not displaying.
+   */
+  scope?: Scope;
   /**
    * What the row's harness declares, carried from its adapter so a surface can label it honestly
    * (queue OP-1). Data beside the row, never a column: docs/DESIGN.md 8.2 fixes the installed
@@ -21,11 +27,23 @@ export interface LockLike { entries: { name: string; digest: string; targets: st
 /** Whether the dated state holds any record — intent or committed — for a destination. */
 const hasRecord = (state: UserState | null, path: string): boolean => state?.records.some((r) => r.target === path) ?? false;
 
-export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; projectRoot?: string; lock: LockLike | null; state?: UserState | null }): MatrixRow[] {
+export function buildMatrix(
+  adapters: readonly Adapter[],
+  opts: {
+    home: string;
+    projectRoot?: string;
+    locks: { user: LockLike | null; project: LockLike | null };
+    states?: { user: UserState | null; project: UserState | null };
+  },
+): MatrixRow[] {
   const rows: MatrixRow[] = [];
   const scopeOpts = { home: opts.home, ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}) };
   for (const adapter of adapters) {
     for (const scope of ["user", "project"] as const) {
+      // Both roots are read on every call: a project install is an install, and a matrix built from
+      // the home lock alone made it invisible to a plain `verify` (finding 6).
+      const lock = opts.locks[scope];
+      const dated = opts.states?.[scope] ?? null;
       for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
         if (!existsSync(target.base)) continue;
         for (const name of readdirSync(target.base).sort()) {
@@ -36,24 +54,28 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           // (.agents/skills) makes our bytes visible to several harnesses, a same-name directory the
           // hub never wrote there is somebody else's (finding 7), and changed bytes must read as
           // drift, not as a foreign artifact.
-          const entry = opts.lock?.entries.find((e) => e.name === name);
+          const entry = lock?.entries.find((e) => e.name === name);
           // Rule 25: an install made before the state existed has no record, so its bytes matching
           // the lock are the evidence that the destination is ours — reconciled on read, never written.
-          const owned = ownership(opts.state ?? null, path) === "hub" || (!hasRecord(opts.state ?? null, path) && !!entry && digest === entry.digest);
+          const owned = ownership(dated, path) === "hub" || (!hasRecord(dated, path) && !!entry && digest === entry.digest);
           // A link at a destination the lock names is not the hub's work: install writes copies, so a
           // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
           const link = entry ? "drift" : "symlink";
           const state: RowState = lstatSync(path).isSymbolicLink() ? link : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
-          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", conformance: adapter.conformance });
+          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, conformance: adapter.conformance });
         }
       }
     }
   }
-  for (const entry of opts.lock?.entries ?? []) {
-    for (const harness of entry.targets) {
-      if (!rows.some((r) => r.name === entry.name && r.harness === harness)) {
-        const adapter = adapters.find((a) => a.id === harness);
-        if (adapter) rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", conformance: adapter.conformance });
+  for (const scope of ["user", "project"] as const) {
+    for (const entry of opts.locks[scope]?.entries ?? []) {
+      for (const harness of entry.targets) {
+        // The scope is part of the key: a name installed in both roots is two rows, and a missing
+        // row belongs to the lock that named it, not to whichever row was seen first.
+        if (!rows.some((r) => r.name === entry.name && r.harness === harness && r.scope === scope)) {
+          const adapter = adapters.find((a) => a.id === harness);
+          if (adapter) rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", scope, conformance: adapter.conformance });
+        }
       }
     }
   }

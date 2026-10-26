@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
 import { readState } from "../../core/src/state.js";
+import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
 import {
   artifactPage,
@@ -22,13 +23,17 @@ import { adapters } from "../../adapters/src/registry.js";
 export interface SiteDeps { home: string; projectRoot: string }
 
 /**
- * The three sources every page reads: the lock, the dated state that says which destinations are the
- * hub's, and the matrix built from both. Reading can fail, and that is a page.
+ * Every page reads both roots — the lock and the dated state of each, and the matrix built from
+ * both — because a project install is installed (finding 6); a scope argument narrows the rows and
+ * the entries to one root. Reading can fail, and that is a page.
  */
-function data(deps: SiteDeps): { rows: MatrixRow[]; entries: LockEntry[] } {
-  const lock = readLock(join(deps.home, ".installagents", "lock.json"));
-  const state = readState(join(deps.home, ".installagents", "state.json"));
-  return { rows: buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock, state }), entries: lock?.entries ?? [] };
+function data(deps: SiteDeps, scope: Scope | "all" = "all"): { rows: MatrixRow[]; entries: LockEntry[] } {
+  const stateDir = (which: Scope): string => join(which === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const locks = { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) };
+  const states = { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) };
+  const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states }).filter((r) => scope === "all" || r.scope === scope);
+  const entries = (["user", "project"] as const).filter((s) => scope === "all" || s === scope).flatMap((s) => locks[s]?.entries ?? []);
+  return { rows, entries };
 }
 
 /**
@@ -64,8 +69,8 @@ const served = { mode: "served" } as const;
  * the export and its paths are resolved inside it: a hand-edited entry outside the root removes
  * nothing.
  */
-export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } {
-  const { rows, entries } = data(deps);
+export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" = "all"): { files: string[] } {
+  const { rows, entries } = data(deps, scope);
   const files: Record<string, string> = {
     "index.html": overviewPage(rows, "exported"),
     "installed.html": installedPage(rows, { mode: "exported", home: deps.home }),
@@ -161,8 +166,8 @@ function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Tr
 }
 
 /** One request, one page. The caller turns a thrown error into the failure document. */
-function respond(deps: SiteDeps, url: URL): Response {
-  const { rows, entries } = data(deps);
+function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Response {
+  const { rows, entries } = data(deps, scope);
   const path = url.pathname;
   const trustFor = (entry: LockEntry): Trust => trustStub(entry, served);
 
@@ -213,7 +218,7 @@ const HEADERS = {
 } as const;
 
 /** Local console: the same renderer, live data, loopback only, no telemetry. */
-export function serveSite(deps: SiteDeps, port = 7317): Promise<{ url: string; close: () => Promise<void> }> {
+export function serveSite(deps: SiteDeps, port = 7317, scope: Scope | "all" = "all"): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
     const host = (req.headers.host ?? "").replace(/:\d+$/, "");
     if (!HOSTS.has(host)) {
@@ -228,7 +233,7 @@ export function serveSite(deps: SiteDeps, port = 7317): Promise<{ url: string; c
     }
     let response: Response;
     try {
-      response = respond(deps, new URL(req.url ?? "/", "http://127.0.0.1"));
+      response = respond(deps, new URL(req.url ?? "/", "http://127.0.0.1"), scope);
     } catch {
       // A failure to read the state is never rendered as an empty page, and the sentence is fixed
       // rather than the exception text (docs/DESIGN.md 10.3.1).

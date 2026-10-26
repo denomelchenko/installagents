@@ -17,7 +17,7 @@ function seed(): string {
 
 describe("buildMatrix", () => {
   it("marks skills the hub did not install as foreign", () => {
-    const rows = buildMatrix(adapters, { home: seed(), lock: null });
+    const rows = buildMatrix(adapters, { home: seed(), locks: { user: null, project: null } });
     const row = rows.find((r) => r.name === "foreign")!;
     expect(row.origin).toBe("foreign");
     expect(row.harness).toBe("codex");
@@ -27,15 +27,15 @@ describe("buildMatrix", () => {
     const dir = join(home, ".agents", "skills", "foreign");
     const digest = treeDigest(readTree(dir));
     const lock = { entries: [{ name: "foreign", digest, targets: ["codex"] }] };
-    expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "foreign")!.state).toBe("copy");
+    expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!.state).toBe("copy");
     writeFileSync(join(dir, "SKILL.md"), "# changed");
-    expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "foreign")!.state).toBe("drift");
+    expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!.state).toBe("drift");
   });
   it("detects a symlinked target", () => {
     const home = seed();
     mkdirSync(join(home, ".claude", "skills"), { recursive: true });
     symlinkSync(join(home, ".agents", "skills", "foreign"), join(home, ".claude", "skills", "linked"));
-    const rows = buildMatrix(adapters, { home, lock: null });
+    const rows = buildMatrix(adapters, { home, locks: { user: null, project: null } });
     expect(rows.find((r) => r.name === "linked")!.state).toBe("symlink");
   });
   it("reads a symlink at a hub destination as drift, never as ok", () => {
@@ -45,12 +45,12 @@ describe("buildMatrix", () => {
     const lock = { entries: [{ name: "foreign", digest, targets: ["codex"] }] };
     rmSync(dir, { recursive: true, force: true });
     symlinkSync(join(home, ".agents", "skills"), dir);
-    expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "foreign")!.state).toBe("drift");
+    expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!.state).toBe("drift");
   });
   it("reports a lock entry with no bytes on disk as missing", () => {
     const home = seed();
     const lock = { entries: [{ name: "ghost", digest: "a".repeat(64), targets: ["codex"] }] };
-    expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "ghost")!.state).toBe("missing");
+    expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "ghost")!.state).toBe("missing");
   });
 
   // P1-T12: the carry is what was unpinned, not the code — a reviewer measured both branches working
@@ -61,7 +61,7 @@ describe("buildMatrix", () => {
     const home = seed();
     mkdirSync(join(home, ".dsh", "skills", "demo"), { recursive: true });
     writeFileSync(join(home, ".dsh", "skills", "demo", "SKILL.md"), enc("# demo"));
-    const rows = buildMatrix(adapters, { home, lock: null });
+    const rows = buildMatrix(adapters, { home, locks: { user: null, project: null } });
     // `dsh` is the one row that is structurally compatible; `codex` reads `.agents/skills`, which the
     // seed already populated, so both values are asserted off rows that exist for different reasons.
     expect(rows.find((r) => r.name === "demo" && r.harness === "dsh")!.conformance).toBe("structurally-compatible");
@@ -76,7 +76,7 @@ describe("buildMatrix", () => {
         { name: "absent-cursor", digest: "b".repeat(64), targets: ["cursor"] },
       ],
     };
-    const rows = buildMatrix(adapters, { home, lock });
+    const rows = buildMatrix(adapters, { home, locks: { user: lock, project: null } });
     const dsh = rows.find((r) => r.name === "absent-dsh")!;
     expect(dsh.state).toBe("missing");
     expect(dsh.conformance).toBe("structurally-compatible");
@@ -86,7 +86,7 @@ describe("buildMatrix", () => {
   it("labels a foreign same-name directory foreign even when the lock names that name", () => {
     const home = seed();
     const lock = { entries: [{ name: "foreign", digest: "a".repeat(64), targets: ["claude-code"] }] };
-    const rows = buildMatrix(adapters, { home, lock, state: null });
+    const rows = buildMatrix(adapters, { home, locks: { user: lock, project: null }, states: { user: null, project: null } });
     expect(rows.find((r) => r.name === "foreign" && r.harness === "codex")!.origin).toBe("foreign");
   });
 });

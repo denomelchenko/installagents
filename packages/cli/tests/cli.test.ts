@@ -271,6 +271,33 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".agents"))).toBe(false);
   });
 
+  // Finding 6: a read verb read only the user lock, so a project install was invisible to a plain
+  // `verify` — it printed "ok: 0 hub entries verified" and exited 0 over a tampered project artifact.
+  it("fails a tampered project artifact without a flag", async () => {
+    const w = world();
+    const lines: string[] = [];
+    const projectDeps = { ...deps(w), out: (l: string) => lines.push(l) };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], projectDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "# tampered");
+    lines.length = 0;
+    const code = await runCli(["verify"], projectDeps);
+    // The sentence, not only the code: the defect is that this line claims a clean hub.
+    expect(lines.join("\n")).not.toContain("ok: 0 hub entries verified");
+    expect(code).toBe(EXIT.drift);
+  });
+
+  // The other half of finding 6: a row did not say which root it was found under, so two installs
+  // of one name — one per scope — were indistinguishable in the JSON a surface reads.
+  it("names the scope of every row", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    const rows = JSON.parse(w.lines.join("\n")) as { name: string; scope: string }[];
+    expect(new Set(rows.filter((r) => r.name === w.name).map((r) => r.scope))).toEqual(new Set(["user", "project"]));
+  });
+
   it("answers a malformed lock with a sentence and a documented code", async () => {
     const w = world();
     mkdirSync(join(w.home, ".installagents"), { recursive: true });
