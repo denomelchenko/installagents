@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
@@ -53,6 +53,11 @@ const served = { mode: "served" } as const;
  *
  * Every page is built before anything is written, so a render that fails aborts the export and
  * leaves no half-written site behind (docs/DESIGN.md section 10.3.7).
+ *
+ * A second export into the same directory replaces what the first produced and keeps everything the
+ * manifest did not name, so a stale artifact page never survives a re-export. The manifest lives in
+ * the export and its paths are resolved inside it: a hand-edited entry outside the root removes
+ * nothing.
  */
 export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } {
   const { rows, entries } = data(deps);
@@ -70,10 +75,21 @@ export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } 
     files[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
   mkdirSync(outDir, { recursive: true });
+  // `JSON` in this module is the content type; the manifest needs the global one.
+  const manifestPath = join(outDir, ".export-manifest.json");
+  const previous = existsSync(manifestPath) ? (globalThis.JSON.parse(readFileSync(manifestPath, "utf8")) as { files: string[] }).files : [];
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(join(outDir, name.split("/").slice(0, -1).join("/") || "."), { recursive: true });
     writeFileSync(join(outDir, name), body);
   }
+  for (const stale of previous.filter((f) => !(f in files))) {
+    const target = resolve(outDir, stale);
+    if (!target.startsWith(`${resolve(outDir)}/`)) continue;
+    rmSync(target, { force: true });
+  }
+  const manifest = `${globalThis.JSON.stringify({ version: 1, files: [...Object.keys(files), ".export-manifest.json"].sort() }, null, 2)}\n`;
+  files[".export-manifest.json"] = manifest;
+  writeFileSync(manifestPath, manifest);
   return { files: Object.keys(files) };
 }
 

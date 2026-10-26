@@ -105,9 +105,11 @@ export const COMMANDS = {
 
 /** One command line, from the same data every other command comes from. */
 export function installCommand(ref: string, targets: readonly string[]): string {
-  const path = /\s/.test(ref) ? `"${ref}"` : ref;
+  // A lock value is never shell input: `ref` is accepted and ignored, so no quoting rule can be
+  // wrong later. The artifact's own reference is printed as text by its Reference row instead.
+  void ref;
   const target = targets.length ? targets.join(",") : "codex";
-  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${path} --target ${target}`;
+  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${target}`;
 }
 
 /**

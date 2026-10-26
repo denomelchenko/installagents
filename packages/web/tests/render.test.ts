@@ -28,7 +28,19 @@ describe("render", () => {
   it("shows trust axes with evidence, never a single badge", () => {
     const html = artifactPage(entry, { format: { ok: true, evidence: "e1" }, scanned: { ok: false, evidence: "e2" } });
     expect(html).toContain("e1"); expect(html).toContain("e2");
-    expect(html).toContain("node dist/cli/src/bin.js install /tmp/demo --target codex");
+    expect(html).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex");
+  });
+
+  // Finding 14: a lock's `ref` is never a shell command. The Reference row still prints it, as
+  // escaped text in a data row, which is not something the page asks a reader to run.
+  it("never prints a lock reference inside a shell command", () => {
+    const trust = { format: { ok: true, evidence: "e1" } };
+    const hostile = { ...entry, ref: "$(touch /tmp/pwned)" };
+    const html = artifactPage(hostile, trust, { mode: "exported", home: "/Users/someone" });
+    const command = /<pre class="command">([\s\S]*?)<\/pre>/.exec(html)?.[1] ?? "";
+    expect(command).not.toContain("$(touch /tmp/pwned)");
+    expect(command).not.toContain("/Users/someone");
+    expect(command).toContain("&lt;path/to/artifact&gt;");
   });
   it("emits llms.txt and JSON-LD", () => {
     expect(llmsTxt([entry])).toContain("demo (skill)");
@@ -67,7 +79,7 @@ describe("catalogue, doctor and the dispatcher", () => {
     expect(renderPage("overview", { rows: [row] })).toContain("installagents");
     expect(renderPage("installed", { rows: [row] })).toContain("Installed");
     expect(renderPage("catalog", { entries: [entry] })).toContain("demo");
-    expect(renderPage("artifact", { entry, trust: { format: { ok: true, evidence: "e1" } } })).toContain("node dist/cli/src/bin.js install /tmp/demo --target codex");
+    expect(renderPage("artifact", { entry, trust: { format: { ok: true, evidence: "e1" } } })).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex");
     expect(renderPage("doctor", { rows: [row] })).toContain("Doctor");
     expect(renderPage("artifact", {})).toContain("No artifact was given");
     const unknown = renderPage("zebra", { rows: [row] });

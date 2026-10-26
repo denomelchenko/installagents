@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { request as httpRequest } from "node:http";
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, EXIT } from "../src/index.js";
@@ -54,6 +54,41 @@ describe("site", () => {
     expect(readFileSync(join(out, "installed.html"), "utf8")).not.toContain("<script");
     expect(files.some((f) => f.startsWith("a/") && f.endsWith(".json"))).toBe(true);
   });
+
+  // Finding 14: a second export into the same directory removes what the previous manifest named,
+  // and nothing else. Seen red before the manifest existed: `first.files` had no manifest entry.
+  it("removes only what its own manifest listed", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    const first = exportSite(deps, out);
+    expect(first.files).toContain(".export-manifest.json");
+    writeFileSync(join(out, "keep-me.txt"), "user file\n");
+    const second = exportSite(deps, out);
+    expect(second.files).not.toContain("a/nobody.html");
+    expect(readFileSync(join(out, "keep-me.txt"), "utf8")).toBe("user file\n");
+  });
+
+  // The prune is only interesting where it acts: a page the lock no longer names goes, and a path
+  // outside the export root that a hand-edited manifest names does not.
+  it("prunes a stale page and never leaves the export root", async () => {
+    const deps = await seeded();
+    const parent = mkdtempSync(join(tmpdir(), "dist-parent-"));
+    const out = join(parent, "out");
+    exportSite(deps, out);
+    const stale = join(out, "a", `${deps.name}.html`);
+    expect(existsSync(stale)).toBe(true);
+
+    writeFileSync(join(deps.home, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries: [] }));
+    exportSite(deps, out);
+    expect(existsSync(stale)).toBe(false);
+
+    const outside = join(parent, "outside.txt");
+    writeFileSync(outside, "keep\n");
+    writeFileSync(join(out, ".export-manifest.json"), JSON.stringify({ version: 1, files: ["../outside.txt"] }));
+    exportSite(deps, out);
+    expect(readFileSync(outside, "utf8")).toBe("keep\n");
+  });
+
   it("exports through the CLI verb", async () => {
     const deps = await seeded();
     const out = mkdtempSync(join(tmpdir(), "dist2-"));
