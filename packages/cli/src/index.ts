@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
@@ -27,6 +28,41 @@ function lockPath(deps: CliDeps, scope: Scope): string {
 
 function statePath(deps: CliDeps, scope: Scope): string {
   return join(stateRoot(deps, scope), "state.json");
+}
+
+const WRITER = (lockFile: string): string => `${lockFile}.writer`;
+
+/**
+ * One writer at a time per scope. Two installs that both plan against the same lock and both merge
+ * into it is how a destination outlives the entry that made it the hub's, so the whole read-plan-
+ * write half runs behind this file. A lock left by a killed writer is stale after 30s and is taken.
+ */
+async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
+  const path = WRITER(lockFile);
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, String(process.pid), { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      let held: number;
+      try {
+        held = statSync(path).mtimeMs;
+      } catch {
+        continue; // the holder released it between the attempt and the read: try to take it again
+      }
+      if (Date.now() - held > 30_000) { rmSync(path, { force: true }); continue; } // stale from a killed writer
+      if (Date.now() > deadline) throw new Error("another install is running; try again in a moment");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  try {
+    return await body();
+  } finally {
+    rmSync(path, { force: true });
+  }
 }
 
 /**
@@ -69,8 +105,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
   /**
-   * The lock is read once, before the verb: a lock naming a path, or a document that is not one, is
-   * refused here rather than at each sink — one sentence and exit 5, never a stack trace.
+   * The lock is read before the verb — `install` re-reads it behind the writer lock — so a lock
+   * naming a path, or a document that is not one, is refused here rather than at each sink: one
+   * sentence and exit 5, never a stack trace.
    */
   const readLockOrRefuse = (): Lockfile | null => {
     try {
@@ -118,37 +155,64 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
         planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
       }
-      // Decide before writing anything: one conflicting destination means none of them move.
-      const blocked = findBlockingDest(
-        planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
-        lock,
-        name,
-      );
-      if (blocked) {
-        deps.out(`conflict: ${blocked.dest} is not the hub's, and ${name} is in no lock entry`);
-        deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
-        return EXIT.conflict;
+      try {
+        return await withWriterLock(lockFile, async () => {
+          // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
+          // has finished since, and a merge built on it would drop that writer's entry.
+          const current = readLock(lockFile) ?? { version: 1, entries: [] };
+          // Decide before writing anything: one conflicting destination means none of them move.
+          const blocked = findBlockingDest(
+            planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
+            current,
+            name,
+          );
+          if (blocked) {
+            deps.out(`conflict: ${blocked.dest} is not the hub's, and ${name} is in no lock entry`);
+            deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
+            return EXIT.conflict;
+          }
+          // Bytes are written from here on: the store is built on the first write, not by
+          // construction, so a read-only verb — or an install this guard just refused — leaves the
+          // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
+          const store = new Store(join(stateRoot(deps, scope), "store"));
+          const digest = store.putTree(files);
+          const applied: { dest: string; base: string; tmp: string }[] = [];
+          try {
+            for (const { adapter, targets: plannedTargets } of planned) {
+              for (const target of plannedTargets) {
+                const dest = join(target.base, name);
+                const tmp = join(target.base, `.hub-${randomUUID()}`);
+                recordIntent(statePath(deps, scope), dest, digest);
+                await adapter.materialize({ name: basename(tmp), files, digest }, target);
+                // The adapter filled the temporary sibling; rename is what makes it visible.
+                // rename() cannot replace a non-empty directory, so a reinstall clears the old
+                // copy here — after the new one is complete, and before anything is committed.
+                rmSync(dest, { recursive: true, force: true });
+                renameSync(tmp, dest);
+                applied.push({ dest, base: target.base, tmp });
+                commitIntent(statePath(deps, scope), dest, digest);
+              }
+            }
+          } catch (error) {
+            for (const { dest, tmp } of applied) {
+              rmSync(dest, { recursive: true, force: true });
+              rmSync(tmp, { recursive: true, force: true });
+              forgetTarget(statePath(deps, scope), dest);
+            }
+            throw error;
+          }
+          // Merged, never replaced: an install for one harness keeps the destinations an earlier
+          // one recorded, so `remove` still reaches every copy the hub put down.
+          const previous = current.entries.find((e) => e.name === name);
+          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, licenseSource: "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
+          writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+          deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+          return EXIT.clean;
+        });
+      } catch (error) {
+        deps.out(error instanceof Error ? error.message : String(error));
+        return EXIT.needsHuman;
       }
-      // Bytes are written from here on: the store is built on the first write, not by
-      // construction, so a read-only verb — or an install this guard just refused — leaves the
-      // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
-      const store = new Store(join(stateRoot(deps, scope), "store"));
-      const digest = store.putTree(files);
-      for (const { adapter, targets: plannedTargets } of planned) {
-        for (const target of plannedTargets) {
-          const txn = journal.recordIntent("install", join(target.base, name), digest);
-          recordIntent(statePath(deps, scope), join(target.base, name), digest);
-          const m = await adapter.materialize({ name, files, digest }, target);
-          journal.apply(txn, m.digest);
-          journal.commit(txn);
-          commitIntent(statePath(deps, scope), join(target.base, name), m.digest);
-        }
-      }
-      const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, licenseSource: "unknown", targets, renderVersion: 1 };
-      ensureLockDir();
-      writeLock(lockFile, { version: 1, entries: [...lock.entries.filter((e) => e.name !== name), entry] });
-      deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-      return EXIT.clean;
     }
     case "list": {
       const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, lock });

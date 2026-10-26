@@ -278,4 +278,30 @@ describe("cli", () => {
     expect(await runCli(["list"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("cannot read the lock");
   });
+
+  it("leaves nothing behind when the second target fails", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".claude"), { recursive: true });
+    writeFileSync(join(w.home, ".claude", "skills"), "blocking file\n"); // ENOTDIR on the second target
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+  });
+
+  it("keeps the first harness when the same name is installed for a second one", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".claude", "skills", w.name))).toBe(false);
+  });
+
+  it("refuses to run while another install holds the writer lock", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "lock.json.writer"), String(process.pid));
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("another install is running");
+  });
 });
