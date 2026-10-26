@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildMatrix } from "../src/matrix.js";
@@ -37,6 +37,15 @@ describe("buildMatrix", () => {
     symlinkSync(join(home, ".agents", "skills", "foreign"), join(home, ".claude", "skills", "linked"));
     const rows = buildMatrix(adapters, { home, lock: null });
     expect(rows.find((r) => r.name === "linked")!.state).toBe("symlink");
+  });
+  it("reads a symlink at a hub destination as drift, never as ok", () => {
+    const home = seed();
+    const dir = join(home, ".agents", "skills", "foreign");
+    const digest = treeDigest(readTree(dir));
+    const lock = { entries: [{ name: "foreign", digest, targets: ["codex"] }] };
+    rmSync(dir, { recursive: true, force: true });
+    symlinkSync(join(home, ".agents", "skills"), dir);
+    expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "foreign")!.state).toBe("drift");
   });
   it("reports a lock entry with no bytes on disk as missing", () => {
     const home = seed();

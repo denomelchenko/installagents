@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { Store, readTree } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
@@ -76,6 +76,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       const files = readTree(dir);
+      const root = resolve(dir);
+      for (const f of files) {
+        if (f.mode !== "symlink") continue;
+        const target = resolve(dirname(join(root, f.path)), f.target ?? "");
+        if (target !== root && !target.startsWith(`${root}/`)) {
+          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
+          return EXIT.needsHuman;
+        }
+      }
       const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];

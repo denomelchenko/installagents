@@ -1,5 +1,5 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
 
 export interface DirAdapterSpec {
@@ -34,7 +34,12 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
         const p = join(dest, f.path);
         mkdirSync(dirname(p), { recursive: true });
         if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
-        else symlinkSync(f.target ?? "", p);
+        else {
+          const target = f.target ?? "";
+          const resolved = resolve(dest, target);
+          if (!resolved.startsWith(`${resolve(dest)}/`)) throw new Error(`artifact link escapes the destination: ${f.path}`);
+          symlinkSync(target, p);
+        }
       }
       return { target: t, dest, mode: "copy", digest: a.digest };
     },

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { EXIT, runCli } from "../src/index.js";
 
@@ -139,6 +139,33 @@ describe("cli", () => {
     locked.lines = [];
     expect(await runCli(["install", locked.skill, "--target", "codex"], deps(locked))).toBe(EXIT.clean);
     expect(readFileSync(ours, "utf8")).toBe("# demo");
+  });
+
+  it("refuses a source link that points outside the artifact", async () => {
+    const w = world();
+    symlinkSync("/etc/hosts", join(w.skill, "leak"));
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("keeps an internal link and verifies it clean", async () => {
+    const w = world();
+    writeFileSync(join(w.skill, "real.md"), "r\n");
+    symlinkSync("real.md", join(w.skill, "alias.md"));
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+    expect(lstatSync(join(w.home, ".agents", "skills", w.name, "alias.md")).isSymbolicLink()).toBe(true);
+  });
+
+  it("installs and verifies an internal link when the source is a relative path", async () => {
+    const w = world();
+    writeFileSync(join(w.skill, "real.md"), "r\n");
+    symlinkSync("real.md", join(w.skill, "alias.md"));
+    const rel = relative(process.cwd(), w.skill);
+    expect(await runCli(["install", rel, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
   });
 
   // D-10, second half: `Store`'s constructor creates `blobs/` and `trees/`, and runCli built it

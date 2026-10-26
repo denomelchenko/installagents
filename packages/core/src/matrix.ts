@@ -32,7 +32,10 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
           // a shared base (.agents/skills) makes our bytes visible to several harnesses,
           // and changed bytes must read as drift, not as a foreign artifact.
           const entry = opts.lock?.entries.find((e) => e.name === name);
-          const state: RowState = isLink ? "symlink" : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
+          // A link at a destination the lock names is not the hub's work: install writes copies, so a
+          // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
+          const link = entry ? "drift" : "symlink";
+          const state: RowState = lstatSync(path).isSymbolicLink() ? link : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
           rows.push({ name, harness: adapter.id, path, state, origin: entry ? "hub" : "foreign", conformance: adapter.conformance });
         }
       }
