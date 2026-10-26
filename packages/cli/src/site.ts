@@ -180,18 +180,40 @@ function respond(deps: SiteDeps, url: URL): Response {
   }
 }
 
+/** The console answers loopback only: a rebound `Host` is refused before any state is read. */
+const HOSTS = new Set(["127.0.0.1", "localhost"]);
+
+/** On every served page (finding 13): no script, no referrer, no stored state, no sniffing. */
+const HEADERS = {
+  "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+  "cache-control": "no-store",
+} as const;
+
 /** Local console: the same renderer, live data, loopback only, no telemetry. */
 export function serveSite(deps: SiteDeps, port = 7317): Promise<{ url: string; close: () => Promise<void> }> {
   const server = createServer((req, res) => {
+    const host = (req.headers.host ?? "").replace(/:\d+$/, "");
+    if (!HOSTS.has(host)) {
+      res.writeHead(403, { "content-type": TEXT });
+      res.end("this console answers loopback only\n");
+      return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.writeHead(405, { ...HEADERS, "content-type": TEXT, allow: "GET, HEAD" });
+      res.end("only GET and HEAD\n");
+      return;
+    }
     let response: Response;
     try {
       response = respond(deps, new URL(req.url ?? "/", "http://127.0.0.1"));
-    } catch (error) {
-      // A failure to read the state is never rendered as an empty page (docs/DESIGN.md 10.3.1).
-      const message = error instanceof Error ? error.message : String(error);
-      response = { status: 500, type: HTML, body: stateErrorPage(message, "served") };
+    } catch {
+      // A failure to read the state is never rendered as an empty page, and the sentence is fixed
+      // rather than the exception text (docs/DESIGN.md 10.3.1).
+      response = { status: 500, type: HTML, body: stateErrorPage("the hub could not read its state", "served") };
     }
-    res.writeHead(response.status, { "content-type": response.type });
+    res.writeHead(response.status, { ...HEADERS, "content-type": response.type });
     res.end(response.body);
   });
   return new Promise((resolve) => {

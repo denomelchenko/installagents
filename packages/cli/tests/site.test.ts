@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { request as httpRequest } from "node:http";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,6 +23,24 @@ function resolvedLinks(html: string, from: string): { raw: string; resolved: str
   return refs
     .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
     .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
+}
+
+/** One request with a `Host` of our choosing. `fetch` drops `host` as a forbidden header, so this
+ *  is a raw `node:http` request; the port is the one `serveSite` bound. */
+function withHost(target: URL, host: string): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      { hostname: target.hostname, port: target.port, path: `${target.pathname}${target.search}`, method: "GET", headers: { host } },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => (body += chunk));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 describe("site", () => {
@@ -50,6 +69,26 @@ describe("site", () => {
     expect(html).toContain("installagents");
     await close();
     expect(EXIT.clean).toBe(0);
+  });
+
+  // Finding 13: the console is loopback-only and sends its security headers. Seen red before the
+  // guard: no header was present, a foreign `Host` was answered 200 with the inventory, and a POST
+  // was served. The rebound request is a raw `node:http` one because `fetch` treats `host` as a
+  // forbidden header and drops it instead of sending it.
+  it("refuses a foreign Host, a write method, and sends the headers", async () => {
+    const deps = await seeded();
+    const { url, close } = await serveSite(deps, 0);
+    const ok = await fetch(new URL("/catalog.html", url));
+    expect(ok.headers.get("content-security-policy")).toContain("default-src 'none'");
+    expect(ok.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(ok.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(ok.headers.get("cache-control")).toBe("no-store");
+    const rebound = await withHost(new URL("/catalog.html", url), "evil.example");
+    expect(rebound.status).toBe(403);
+    expect(rebound.body).not.toContain(deps.name);
+    const posted = await fetch(new URL("/catalog.html", url), { method: "POST" });
+    expect(posted.status).toBe(405);
+    await close();
   });
 
   // D-10, first half, at the level the source owns: `serveSite`'s promise settles when the socket
