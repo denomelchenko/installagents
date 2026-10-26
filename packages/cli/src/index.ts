@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { Store, readTree } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
-import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
+import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
 import { commitIntent, forgetTarget, recordIntent } from "../../core/src/state.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -68,13 +68,39 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * caller of `writeLock` that does not build a store first.
    */
   const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
-  const lock: Lockfile = readLock(lockFile) ?? { version: 1, entries: [] };
+  /**
+   * The lock is read once, before the verb: a lock naming a path is refused here rather than at each
+   * sink. Only `LockError` is translated; a JSON syntax error or an I/O error keeps propagating.
+   */
+  const readLockOrRefuse = (): Lockfile | null => {
+    try {
+      return readLock(lockFile) ?? { version: 1, entries: [] };
+    } catch (error) {
+      if (!(error instanceof LockError)) throw error;
+      deps.out(error.message);
+      return null;
+    }
+  };
+  /** A refused name or destination is one message and exit 5; anything else is not ours to swallow. */
+  const refused = (check: () => void): boolean => {
+    try {
+      check();
+      return false;
+    } catch (error) {
+      if (!(error instanceof LockError)) throw error;
+      deps.out(error.message);
+      return true;
+    }
+  };
+  const lock = readLockOrRefuse();
+  if (!lock) return EXIT.needsHuman;
 
   switch (cmd) {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
+      if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
       const files = readTree(dir);
       const root = resolve(dir);
       for (const f of files) {
@@ -143,17 +169,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "remove": {
       const name = rest[0];
       if (!name) { deps.out("remove requires an artifact name"); return EXIT.needsHuman; }
+      if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
       const entry = lock.entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
+      // Every destination is validated before the first delete, so a refused name cannot leave a
+      // half-removal behind.
+      const destinations: { adapter: NonNullable<ReturnType<typeof adapterById>>; target: InstallTarget; dest: string }[] = [];
       for (const id of entry.targets) {
         const adapter = adapterById(id);
         if (!adapter) continue;
         for (const target of adapter.targets(scope, opts)) {
           const dest = join(target.base, name);
-          if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-          forgetTarget(statePath(deps, scope), dest);
+          if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
+          destinations.push({ adapter, target, dest });
         }
+      }
+      for (const { adapter, target, dest } of destinations) {
+        if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+        forgetTarget(statePath(deps, scope), dest);
       }
       ensureLockDir();
       writeLock(lockFile, { version: 1, entries: lock.entries.filter((e) => e.name !== name) });
@@ -170,9 +204,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "export": {
       const out = flag("--out") ?? "dist";
       const { exportSite } = await import("./site.js");
-      const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out);
-      deps.out(`exported ${files.length} files to ${out}`);
-      return EXIT.clean;
+      try {
+        const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out);
+        deps.out(`exported ${files.length} files to ${out}`);
+        return EXIT.clean;
+      } catch (error) {
+        if (!(error instanceof LockError)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
+      }
     }
     case "serve": {
       const { serveSite } = await import("./site.js");

@@ -168,6 +168,20 @@ describe("cli", () => {
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
   });
 
+  it("refuses a name that would leave the harness root", async () => {
+    const w = world();
+    const victim = join(w.home, ".claude", "skills", "victim");
+    mkdirSync(victim, { recursive: true });
+    writeFileSync(join(victim, "file"), "keep\n");
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "lock.json"), JSON.stringify({
+      version: 1,
+      entries: [{ name: "..", kind: "skill", source: "local", ref: "/tmp/x", digest: "b".repeat(64), licenseSource: "unknown", targets: ["claude-code"], renderVersion: 1 }],
+    }));
+    expect(await runCli(["remove", ".."], deps(w))).toBe(EXIT.needsHuman);
+    expect(readFileSync(join(victim, "file"), "utf8")).toBe("keep\n");
+  });
+
   // D-10, second half: `Store`'s constructor creates `blobs/` and `trees/`, and runCli built it
   // before it looked at the command — so every invocation, including a read-only one, wrote
   // `~/.installagents/store/` into the caller's home. The store is built where bytes are first

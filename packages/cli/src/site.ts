@@ -63,11 +63,11 @@ export function exportSite(deps: SiteDeps, outDir: string): { files: string[] } 
     "llms.txt": llmsTxt(entries),
   };
   for (const entry of entries) {
-    files[`a/${entry.name}.html`] = artifactPage(entry, trustStub(entry, { mode: "exported", home: deps.home }), {
+    files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, { mode: "exported", home: deps.home }), {
       mode: "exported",
       home: deps.home,
     });
-    files[`a/${entry.name}.json`] = jsonLd(entry);
+    files[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
   mkdirSync(outDir, { recursive: true });
   for (const [name, body] of Object.entries(files)) {

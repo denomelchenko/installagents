@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { assertNoDates, type LockEntry, type Lockfile } from "../src/lock.js";
+import { assertArtifactName, assertNoDates, type LockEntry, type Lockfile } from "../src/lock.js";
 
 /**
  * A clean entry: the eleven fields `LockEntry` declares, none of them a time. The lock records intent;
@@ -39,5 +39,16 @@ describe("assertNoDates", () => {
   it("refuses a date-shaped key at the lock's own top level", () => {
     const lock = { ...clean(), updatedAt: "2026-10-18" } as unknown as Lockfile;
     expect(() => assertNoDates(lock)).toThrow(/date field/);
+  });
+});
+
+describe("assertArtifactName", () => {
+  it("refuses a name that is not one path segment", () => {
+    for (const name of ["..", ".", "a/b", "a\\b", "", "-x", "a\u0000b"]) {
+      expect(() => assertArtifactName(name, "lock entry")).toThrow(/one path segment/);
+    }
+    for (const name of ["demo", "demo-skill", "demo_2", "2demo", "a.b"]) {
+      expect(() => assertArtifactName(name, "lock entry")).not.toThrow();
+    }
   });
 });

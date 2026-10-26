@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 export interface LockEntry {
   name: string; kind: "skill" | "mcp_server" | "plugin"; source: string; ref: string;
@@ -8,8 +9,26 @@ export interface LockEntry {
 /** Project lock: 11 fields per entry, NO dates — dates live in user state (design/r-sources.md §4.2). */
 export interface Lockfile { version: 1; entries: LockEntry[] }
 
+export class LockError extends Error {}
+
+/** One path segment: what a destination may be named. A leading `-` is refused, so argv is safe too. */
+const SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+export function assertArtifactName(name: string, where: string): void {
+  if (name === "." || name === ".." || !SEGMENT.test(name)) {
+    throw new LockError(`${where} refuses the artifact name ${JSON.stringify(name)}: one path segment, no separator`);
+  }
+}
+
+/** A destination is a direct child of its harness root, whatever the name says. */
+export function assertDirectChild(base: string, dest: string): void {
+  if (dirname(resolve(dest)) !== resolve(base)) throw new LockError(`refused: ${dest} is not a direct child of ${base}`);
+}
+
 export function readLock(path: string): Lockfile | null {
-  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Lockfile) : null;
+  if (!existsSync(path)) return null;
+  const lock = JSON.parse(readFileSync(path, "utf8")) as Lockfile;
+  for (const entry of lock.entries ?? []) assertArtifactName(entry.name, "lock");
+  return lock;
 }
 export function writeLock(path: string, lock: Lockfile): void {
   writeFileSync(path, `${JSON.stringify(lock, null, 2)}\n`);

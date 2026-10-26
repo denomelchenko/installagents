@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, EXIT } from "../src/index.js";
@@ -159,5 +159,19 @@ describe("site", () => {
     const links = resolvedLinks(html, "https://host/a/some-name.html");
     expect(links.length).toBeGreaterThan(0);
     expect(links.every((l) => !l.resolved.startsWith("/a/"))).toBe(true);
+  });
+
+  it("refuses an export whose lock names a path, and writes nothing outside --out", async () => {
+    const deps = await seeded();
+    const parent = mkdtempSync(join(tmpdir(), "dist-parent-"));
+    const out = join(parent, "out");
+    writeFileSync(join(deps.home, ".installagents", "lock.json"), JSON.stringify({
+      version: 1,
+      entries: [{ name: "../../escaped", kind: "skill", source: "local", ref: "/tmp/x", digest: "c".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }],
+    }));
+    const lines: string[] = [];
+    const code = await runCli(["export", "--out", out], { ...deps, out: (l) => lines.push(l) });
+    expect(code).toBe(EXIT.needsHuman);
+    expect(readdirSync(parent).some((f) => f.startsWith("escaped."))).toBe(false);
   });
 });
