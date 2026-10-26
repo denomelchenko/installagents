@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync } from "node:fs";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
+import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
 export type TreeFile = { path: string; mode: "file" | "symlink"; content?: Uint8Array; target?: string };
@@ -35,6 +36,15 @@ export function treeDigest(files: TreeFile[]): Digest {
   return sha256(new TextEncoder().encode(lines));
 }
 
+/**
+ * The metadata record of one tree, read without building a `Store`: a page or a tool that only
+ * looks must not create `blobs/` and `trees/` in someone's home, and both readers know only roots.
+ */
+export function readMeta(root: string, digest: Digest): Metadata | null {
+  const path = join(root, "meta", `${digest}.json`);
+  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Metadata) : null;
+}
+
 export class Store {
   readonly root: string;
   constructor(root: string) {
@@ -59,4 +69,11 @@ export class Store {
     if (!existsSync(join(this.root, "trees", d))) writeFileSync(join(this.root, "trees", d), JSON.stringify(files.map((f) => ({ ...f, content: undefined }))));
     return d;
   }
+  /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
+  putMeta(digest: Digest, meta: Metadata): void {
+    const path = join(this.root, "meta", `${digest}.json`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify(meta));
+  }
+  getMeta(digest: Digest): Metadata | null { return readMeta(this.root, digest); }
 }

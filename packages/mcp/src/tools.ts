@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
+import { readMeta } from "../../core/src/store.js";
+import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -34,15 +36,6 @@ export const TOOLS: ToolSpec[] = [
   { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply.", input: {} },
 ];
 
-function trustFor(entry: LockEntry): TrustAxes {
-  return {
-    format: { ok: true, evidence: "manifest parsed; name and sha256 digest present" },
-    provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}; licence ${entry.license ?? "unknown"}` },
-    scanned: { ok: false, evidence: "no scanner run — scanning is opt-in (public scanner forbids bulk runs)" },
-    signed: { ok: false, evidence: "source provides no attestation; signing is a property of the source, not of the hub" },
-  };
-}
-
 export function createHubTools(deps: HubDeps) {
   const stateDir = (scope: Scope): string => join(scope === "user" ? deps.home : deps.projectRoot, ".installagents");
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
@@ -56,6 +49,15 @@ export function createHubTools(deps: HubDeps) {
       states: { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) },
     }).filter((r) => scope === "all" || r.scope === scope);
   const entries = (scope: Scope | "all" = "all"): LockEntry[] => scopes(scope).flatMap((s) => readLock(join(stateDir(s), "lock.json"))?.entries ?? []);
+  // Keyed by the content digest, so either root answers: an entry no longer carries its store.
+  const metaFor = (digest: string): Metadata | null => {
+    for (const which of scopes("all")) {
+      const meta = readMeta(join(stateDir(which), "store"), digest);
+      if (meta) return meta;
+    }
+    return null;
+  };
+  const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
 
   async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];

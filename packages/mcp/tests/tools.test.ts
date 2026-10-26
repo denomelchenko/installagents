@@ -32,6 +32,15 @@ describe("mcp tools", () => {
     expect((await hub.call("hub_verify")).exit).toBe(0);
   });
 
+  it("claims a parse only when a parse happened", async () => {
+    const w = world(); // SKILL.md only, no manifest
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    await hub.call("hub_install", { path: w.skill, target: "codex" });
+    const trust = ((await hub.call("hub_inspect", { name: w.name })).data as { trust: Record<string, { ok: boolean; evidence: string }> }).trust;
+    expect(trust["format"]!.ok).toBe(false);
+    expect(trust["format"]!.evidence).toContain("no manifest");
+  });
+
   it("reports a refused install as refused, not as if the bytes landed", async () => {
     const w = world();
     const foreign = join(w.home, ".agents/skills", w.name);

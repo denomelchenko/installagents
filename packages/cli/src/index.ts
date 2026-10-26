@@ -5,6 +5,7 @@ import { Store, readTree, treeDigest } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
+import { readMetadata } from "../../core/src/manifest.js";
 import { commitIntent, forgetTarget, ownership, readState, recordIntent, type UserState } from "../../core/src/state.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -201,6 +202,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
           const store = new Store(join(stateRoot(deps, scope), "store"));
           store.putTree(files);
+          // What the tree declares about itself, read once at install: the axes never re-parse.
+          const meta = readMetadata(files);
+          store.putMeta(digest, meta);
           const applied: { dest: string; base: string; tmp: string }[] = [];
           try {
             for (const { adapter, targets: plannedTargets } of planned) {
@@ -229,7 +233,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Merged, never replaced: an install for one harness keeps the destinations an earlier
           // one recorded, so `remove` still reaches every copy the hub put down.
           const previous = current.entries.find((e) => e.name === name);
-          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, licenseSource: "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
+          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
           writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
           deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
           return EXIT.clean;

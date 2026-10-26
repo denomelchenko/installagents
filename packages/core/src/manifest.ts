@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TreeFile } from "./store.js";
 
 export type Kind = "skill" | "mcp_server" | "plugin";
 export type SourceRef = { kind: "local" | "git" | "registry"; ref: string; subpath?: string };
@@ -33,6 +34,62 @@ export function parseManifest(text: string): Manifest {
     kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
     digest: m.digest, targets: m.targets ?? [], license: m.license,
     provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
+  };
+}
+
+export type MetadataFormat = "parsed" | "absent" | "failed";
+export interface Metadata { format: MetadataFormat; name?: string; description?: string; version?: string; license?: string; evidence: string }
+
+/** `manifest.json` first, then a `SKILL.md` frontmatter block with `key: value` lines. No YAML. */
+export function readMetadata(files: TreeFile[]): Metadata {
+  const manifest = files.find((f) => f.path === "manifest.json" && f.mode === "file");
+  if (manifest) {
+    try {
+      const m = parseManifest(new TextDecoder().decode(manifest.content));
+      return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest parsed; name and sha256 digest present" };
+    } catch (error) {
+      return { format: "failed", evidence: `manifest did not parse: ${error instanceof Error ? error.message : String(error)}` };
+    }
+  }
+  const skill = files.find((f) => f.path === "SKILL.md" && f.mode === "file");
+  if (!skill) return { format: "absent", evidence: "directory read; no manifest and no SKILL.md" };
+  const text = new TextDecoder().decode(skill.content);
+  const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  if (!match) return { format: "absent", evidence: "directory read; no manifest, no SKILL.md frontmatter" };
+  const fields: Record<string, string> = {};
+  for (const line of (match[1] ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    const pair = /^([A-Za-z][\w-]*):\s*(.+)$/.exec(line);
+    if (!pair) return { format: "failed", evidence: `SKILL.md frontmatter did not parse at ${JSON.stringify(line)}` };
+    fields[pair[1]!] = pair[2]!.trim();
+  }
+  return { format: "parsed", name: fields["name"], description: fields["description"], version: fields["version"], license: fields["license"], evidence: "SKILL.md frontmatter parsed; name and description read" };
+}
+
+/** One trust axis: the measured data a page or a tool carries, never a badge. */
+export type Axis = { ok: boolean; evidence: string; failed?: boolean };
+export type Axes = { format: Axis; provenance: Axis; scanned: Axis; signed: Axis };
+
+/**
+ * The four axes of one installed entry, built from the record the install stored and the lock
+ * entry. The format axis is a claim only when a parse happened: parsed is reached, a reader that
+ * refused the block is the third (failed) state, and no manifest or frontmatter is unreached.
+ * `where` is the source reference as the caller may print it.
+ */
+export function axesFor(
+  meta: Metadata | null,
+  entry: { source: string; license?: string; licenseSource: "declared" | "unknown" },
+  where: string,
+): Axes {
+  return {
+    format: meta?.format === "parsed"
+      ? { ok: true, evidence: meta.evidence }
+      : meta?.format === "failed"
+        ? { ok: true, failed: true, evidence: meta.evidence }
+        : { ok: false, evidence: meta?.evidence ?? "metadata unavailable" },
+    provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${where}; licence ${entry.license ?? "not declared"}` },
+    scanned: { ok: false, evidence: "scanning is opt-in" },
+    signed: { ok: false, evidence: "source provides no attestation" },
   };
 }
 

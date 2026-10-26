@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
 import { readState } from "../../core/src/state.js";
+import { readMeta } from "../../core/src/store.js";
+import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
 import {
@@ -27,30 +29,35 @@ export interface SiteDeps { home: string; projectRoot: string }
  * both — because a project install is installed (finding 6); a scope argument narrows the rows and
  * the entries to one root. Reading can fail, and that is a page.
  */
-function data(deps: SiteDeps, scope: Scope | "all" = "all"): { rows: MatrixRow[]; entries: LockEntry[] } {
+function data(deps: SiteDeps, scope: Scope | "all" = "all"): { rows: MatrixRow[]; entries: LockEntry[]; metaFor: (digest: string) => Metadata | null } {
   const stateDir = (which: Scope): string => join(which === "user" ? deps.home : deps.projectRoot, ".installagents");
   const locks = { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) };
   const states = { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) };
   const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states }).filter((r) => scope === "all" || r.scope === scope);
   const entries = (["user", "project"] as const).filter((s) => scope === "all" || s === scope).flatMap((s) => locks[s]?.entries ?? []);
-  return { rows, entries };
+  // The record is keyed by the content digest, so either root answers for it: an entry no longer
+  // carries the store it was installed from, and the same digest is the same metadata.
+  const metaFor = (digest: string): Metadata | null => {
+    for (const which of ["user", "project"] as const) {
+      const meta = readMeta(join(stateDir(which), "store"), digest);
+      if (meta) return meta;
+    }
+    return null;
+  };
+  return { rows, entries, metaFor };
 }
 
 /**
- * The four axes of one artifact, as the local console can measure them. The evidence is data, not
- * copy: it is printed verbatim on the artifact card and shortened into a state word on a catalog
- * row (docs/public-site/copy-deck.md section 7). The reference goes through the privacy rule of
+ * The four axes of one artifact, as the local console can measure them. The axes themselves are
+ * built once, in `axesFor`, from the record the install stored. The evidence is data, not copy: it
+ * is printed verbatim on the artifact card and shortened into a state word on a catalog row
+ * (docs/public-site/copy-deck.md section 7). The reference goes through the privacy rule of
  * docs/DESIGN.md section 8.2 first, so an exported page never prints a publisher's home directory.
  */
-function trustStub(entry: LockEntry, opts: { mode: Mode; home?: string }): Trust {
+function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; home?: string }): Trust {
   const reference = printableReference(entry.source, entry.ref);
   const where = reference ? displayPath(reference, opts.mode, opts.home) : entry.source;
-  return {
-    format: { ok: true, evidence: "manifest parsed; sha256 digest present" },
-    provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${where}; licence ${entry.license ?? "not declared"}` },
-    scanned: { ok: false, evidence: "scanning is opt-in" },
-    signed: { ok: false, evidence: "source provides no attestation" },
-  };
+  return axesFor(meta, entry, where);
 }
 
 const served = { mode: "served" } as const;
@@ -70,15 +77,15 @@ const served = { mode: "served" } as const;
  * nothing.
  */
 export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" = "all"): { files: string[] } {
-  const { rows, entries } = data(deps, scope);
+  const { rows, entries, metaFor } = data(deps, scope);
   const files: Record<string, string> = {
     "index.html": overviewPage(rows, "exported"),
     "installed.html": installedPage(rows, { mode: "exported", home: deps.home }),
-    "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, { mode: "exported", home: deps.home }) }),
+    "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }) }),
     "llms.txt": llmsTxt(entries),
   };
   for (const entry of entries) {
-    files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, { mode: "exported", home: deps.home }), {
+    files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }), {
       mode: "exported",
       home: deps.home,
     });
@@ -167,9 +174,9 @@ function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Tr
 
 /** One request, one page. The caller turns a thrown error into the failure document. */
 function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Response {
-  const { rows, entries } = data(deps, scope);
+  const { rows, entries, metaFor } = data(deps, scope);
   const path = url.pathname;
-  const trustFor = (entry: LockEntry): Trust => trustStub(entry, served);
+  const trustFor = (entry: LockEntry): Trust => trustStub(entry, metaFor(entry.digest), served);
 
   if (path === "/llms.txt") return { status: 200, type: TEXT, body: llmsTxt(entries) };
 
@@ -186,7 +193,7 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
     const entry = entries.find((e) => e.name === name);
     if (!entry) return { status: 404, type: HTML, body: notFoundPage("served") };
     const own = rows.filter((r) => r.name === entry.name);
-    return { status: 200, type: HTML, body: artifactPage(entry, trustStub(entry, served), { mode: "served", rows: own }) };
+    return { status: 200, type: HTML, body: artifactPage(entry, trustStub(entry, metaFor(entry.digest), served), { mode: "served", rows: own }) };
   }
 
   switch (path) {

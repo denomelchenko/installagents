@@ -55,6 +55,24 @@ describe("site", () => {
     expect(files.some((f) => f.startsWith("a/") && f.endsWith(".json"))).toBe(true);
   });
 
+  // The third trust state of DESIGN 9.3, reached through the page: a frontmatter block that does
+  // not parse is neither "parsed" nor "absent", and the artifact card says unreadable. Seen red
+  // before `readMetadata` existed: the same bytes printed "parsed", with the hardcoded evidence.
+  it("marks a malformed SKILL.md unreadable instead of parsed", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "broken-"));
+    writeFileSync(join(skill, "SKILL.md"), "---\nname demo\n---\n");
+    const name = skill.split("/").filter(Boolean).pop()!;
+    const lines: string[] = [];
+    await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) });
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite({ home, projectRoot }, out);
+    const html = readFileSync(join(out, "a", `${name}.html`), "utf8");
+    expect(html).toContain("unreadable");
+    expect(html).toContain("did not parse");
+  });
+
   // Finding 14: a second export into the same directory removes what the previous manifest named,
   // and nothing else. Seen red before the manifest existed: `first.files` had no manifest entry.
   it("removes only what its own manifest listed", async () => {
