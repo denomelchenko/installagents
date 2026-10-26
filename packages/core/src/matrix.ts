@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { Adapter, Conformance, InstallTarget } from "./adapter.js";
+import { readTree, treeDigest } from "./store.js";
 
 export type RowState = "symlink" | "copy" | "missing" | "drift";
 export interface MatrixRow {
@@ -17,21 +17,6 @@ export interface MatrixRow {
 }
 export interface LockLike { entries: { name: string; digest: string; targets: string[] }[] }
 
-/** Byte-identical to Store.treeDigest: sorted paths, "path\0mode\0sha\n" joined from empty string. */
-export function dirDigest(path: string): string {
-  const lines: string[] = [];
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      const p = join(dir, entry.name);
-      if (entry.isSymbolicLink()) lines.push(`${relative(path, p)}\u0000symlink\u0000\n`);
-      else if (entry.isDirectory()) walk(p);
-      else lines.push(`${relative(path, p)}\u0000file\u0000${createHash("sha256").update(readFileSync(p)).digest("hex")}\n`);
-    }
-  };
-  walk(path);
-  return createHash("sha256").update(lines.join("")).digest("hex");
-}
-
 export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; projectRoot?: string; lock: LockLike | null }): MatrixRow[] {
   const rows: MatrixRow[] = [];
   const scopeOpts = { home: opts.home, ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}) };
@@ -42,7 +27,7 @@ export function buildMatrix(adapters: readonly Adapter[], opts: { home: string; 
         for (const name of readdirSync(target.base).sort()) {
           const path = join(target.base, name);
           const isLink = lstatSync(path).isSymbolicLink();
-          const digest = isLink ? null : dirDigest(path);
+          const digest = isLink ? null : treeDigest(readTree(path));
           // Ownership is by NAME (the lock records intent) and health by DIGEST:
           // a shared base (.agents/skills) makes our bytes visible to several harnesses,
           // and changed bytes must read as drift, not as a foreign artifact.

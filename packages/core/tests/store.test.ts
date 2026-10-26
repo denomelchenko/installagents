@@ -20,11 +20,12 @@ describe("Store", () => {
     const b = { path: "b.txt", mode: "file" as const, content: bytes("b") };
     expect(s.treeDigest([a, b])).toBe(s.treeDigest([b, a]));
   });
-  it("does not follow symlinks", () => {
+  it("folds a link's target into the digest, and still never follows it", () => {
     const s = mk();
-    const link = { path: "link", mode: "symlink" as const, target: "/etc/passwd" };
-    const other = { path: "link", mode: "symlink" as const, target: "/etc/hosts" };
-    expect(s.treeDigest([link])).toBe(s.treeDigest([other]));
+    const passwd = { path: "link", mode: "symlink" as const, target: "/etc/passwd" };
+    const hosts = { path: "link", mode: "symlink" as const, target: "/etc/hosts" };
+    expect(s.treeDigest([passwd])).not.toBe(s.treeDigest([hosts]));
+    expect(s.treeDigest([passwd])).toBe(s.treeDigest([{ ...passwd }]));
   });
   it("detects an added byte", () => {
     const s = mk();

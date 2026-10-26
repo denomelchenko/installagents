@@ -1,6 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { Store, type TreeFile } from "../../core/src/store.js";
+import { existsSync, mkdirSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { Store, readTree } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
@@ -10,20 +10,6 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps { home: string; projectRoot: string; out: (line: string) => void }
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
-
-function readTree(dir: string): TreeFile[] {
-  const files: TreeFile[] = [];
-  const walk = (current: string): void => {
-    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
-      const p = join(current, entry.name);
-      const rel = relative(dir, p);
-      if (entry.isDirectory()) walk(p);
-      else files.push({ path: rel, mode: "file", content: new Uint8Array(readFileSync(p)) });
-    }
-  };
-  walk(dir);
-  return files;
-}
 
 /**
  * Everything the hub records for a scope lives under one directory: the lock that says what was

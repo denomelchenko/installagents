@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildMatrix, dirDigest } from "../src/matrix.js";
+import { buildMatrix } from "../src/matrix.js";
+import { readTree, treeDigest } from "../src/store.js";
 import { adapters } from "../../adapters/src/registry.js";
 
 const enc = (s: string) => s;
@@ -24,7 +25,7 @@ describe("buildMatrix", () => {
   it("marks a hub entry as copy when the digest matches, drift when it does not", () => {
     const home = seed();
     const dir = join(home, ".agents", "skills", "foreign");
-    const digest = dirDigest(dir);
+    const digest = treeDigest(readTree(dir));
     const lock = { entries: [{ name: "foreign", digest, targets: ["codex"] }] };
     expect(buildMatrix(adapters, { home, lock }).find((r) => r.name === "foreign")!.state).toBe("copy");
     writeFileSync(join(dir, "SKILL.md"), "# changed");

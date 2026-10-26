@@ -43,6 +43,18 @@ describe("cli", () => {
     expect(JSON.parse(readFileSync(stateFile, "utf8")).records.some((r: { target: string }) => r.target.endsWith(w.name))).toBe(false);
   });
 
+  // Finding 1 of the 2026-10-25 audit, re-measured at HEAD 97da7df: install hashed a globally
+  // sorted path list while verify hashed readdir order, so `a/` beside `a.txt` was permanently red.
+  it("verifies a clean install clean when a directory name is a prefix of a file name", async () => {
+    const w = world();
+    mkdirSync(join(w.skill, "a"), { recursive: true });
+    writeFileSync(join(w.skill, "a", "x"), "x\n");
+    writeFileSync(join(w.skill, "a.txt"), "t\n");
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+  });
+
   // The plan's Task 7 Step 1, verbatim: install <dir> --target codex → file on disk →
   // verify exit 0 → change one byte → verify exit 3 → remove takes back only its own.
   // Runs against a throwaway HOME (mkdtempSync); the real $HOME is only ever read, at
