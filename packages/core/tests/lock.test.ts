@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { assertArtifactName, assertNoDates, type LockEntry, type Lockfile } from "../src/lock.js";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LockError, assertArtifactName, assertNoDates, readLock, writeLock, type LockEntry, type Lockfile } from "../src/lock.js";
 
 /**
  * A clean entry: the eleven fields `LockEntry` declares, none of them a time. The lock records intent;
@@ -39,6 +42,22 @@ describe("assertNoDates", () => {
   it("refuses a date-shaped key at the lock's own top level", () => {
     const lock = { ...clean(), updatedAt: "2026-10-18" } as unknown as Lockfile;
     expect(() => assertNoDates(lock)).toThrow(/date field/);
+  });
+});
+
+describe("writeLock and readLock", () => {
+  it("refuses to write a lock that carries a date", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");
+    const dated = { ...clean(), entries: [{ ...entry(), committedAt: "2026-10-18" }] } as unknown as Lockfile;
+    expect(() => writeLock(path, dated)).toThrow(/date field/);
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("reports a malformed lock as a sentence, not a parse error", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");
+    writeFileSync(path, "{ this is not json");
+    expect(() => readLock(path)).toThrow(LockError);
+    expect(() => readLock(path)).toThrow(/cannot read the lock/);
   });
 });
 

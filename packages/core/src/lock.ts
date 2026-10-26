@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 export interface LockEntry {
@@ -26,12 +26,28 @@ export function assertDirectChild(base: string, dest: string): void {
 
 export function readLock(path: string): Lockfile | null {
   if (!existsSync(path)) return null;
-  const lock = JSON.parse(readFileSync(path, "utf8")) as Lockfile;
-  for (const entry of lock.entries ?? []) assertArtifactName(entry.name, "lock");
-  return lock;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    throw new LockError(`cannot read the lock at ${path}: it is not valid JSON`);
+  }
+  const lock = raw as Partial<Lockfile>;
+  if (lock?.version !== 1 || !Array.isArray(lock.entries)) throw new LockError(`cannot read the lock at ${path}: version 1 with an entries array is required`);
+  for (const entry of lock.entries) {
+    if (typeof entry.name !== "string" || typeof entry.digest !== "string" || !Array.isArray(entry.targets)) {
+      throw new LockError(`cannot read the lock at ${path}: an entry is missing name, digest or targets`);
+    }
+    assertArtifactName(entry.name, "lock");
+  }
+  return lock as Lockfile;
 }
 export function writeLock(path: string, lock: Lockfile): void {
-  writeFileSync(path, `${JSON.stringify(lock, null, 2)}\n`);
+  assertNoDates(lock);
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify(lock, null, 2)}\n`);
+  renameSync(tmp, path);
 }
 /**
  * A key that reads as a date. `...At` is the shape a JavaScript date field usually takes, and the

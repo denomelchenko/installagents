@@ -270,4 +270,12 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".installagents"))).toBe(false);
     expect(existsSync(join(w.home, ".agents"))).toBe(false);
   });
+
+  it("answers a malformed lock with a sentence and a documented code", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "lock.json"), "{ this is not json");
+    expect(await runCli(["list"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot read the lock");
+  });
 });

@@ -69,15 +69,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
   /**
-   * The lock is read once, before the verb: a lock naming a path is refused here rather than at each
-   * sink. Only `LockError` is translated; a JSON syntax error or an I/O error keeps propagating.
+   * The lock is read once, before the verb: a lock naming a path, or a document that is not one, is
+   * refused here rather than at each sink — one sentence and exit 5, never a stack trace.
    */
   const readLockOrRefuse = (): Lockfile | null => {
     try {
       return readLock(lockFile) ?? { version: 1, entries: [] };
     } catch (error) {
-      if (!(error instanceof LockError)) throw error;
-      deps.out(error.message);
+      deps.out(error instanceof LockError ? error.message : `cannot read the lock: ${String(error)}`);
       return null;
     }
   };
