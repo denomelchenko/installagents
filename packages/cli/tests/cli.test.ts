@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { EXIT, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -61,6 +62,37 @@ describe("cli", () => {
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
     expect(readFileSync(skill, "utf8")).toBe("# demo");
     expect(w.lines.join("\n")).toContain("confirm");
+  });
+
+  // The floor moved behind one door: these two cases pin the behaviour a caller already had, so a
+  // refactor of the gate cannot widen it. They pass before the change and after it.
+  it("refuses install and remove without a confirmation, naming what would change", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`would install ${w.name} into`);
+    expect(w.lines.join("\n")).toContain("rerun with --confirm to write");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`would remove ${w.name} from`);
+    expect(w.lines.join("\n")).toContain("rerun with --confirm to remove");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(true);
+  });
+
+  it("asks the door for every writing verb in its inventory", async () => {
+    const w = world();
+    // remove and repair can name nothing until a confirmed install has written the lock entry.
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    for (const verb of WRITE_VERBS) {
+      if (verb === "update") continue; // no CLI verb: `update` is answered by the hub_update tool
+      if (verb === "repair") continue; // routed through the door by the next change
+      w.lines = [];
+      const argv = verb === "install" ? ["install", w.skill, "--target", "codex"] : [verb, w.name];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain(`would ${verb} ${w.name} `);
+    }
   });
 
   // Finding 9: `doctor` told the operator to "reinstall to repair", which needs the source the

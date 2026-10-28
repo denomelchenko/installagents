@@ -7,6 +7,7 @@ import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, 
 import { buildMatrix } from "../../core/src/matrix.js";
 import { readMetadata } from "../../core/src/manifest.js";
 import { commitIntent, forgetTarget, ownership, readState, recordIntent, type UserState } from "../../core/src/state.js";
+import { askDoor } from "../../core/src/authorise.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -181,10 +182,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
         planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
       }
-      // Refusal is the floor: name the artifact, where it would land and the lock, then stop before
-      // the store, the dated state or a single byte is touched.
-      if (!confirmed) {
-        deps.out(`would install ${name} into ${planned.flatMap((p) => p.targets.map((t) => join(t.base, name))).join(", ")}`);
+      const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
+      // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
+      const answer = askDoor({ verb: "install", name, scope, destinations, source: resolve(dir), targets }, { confirmed });
+      if (!answer.allowed) {
+        deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
         return EXIT.needsHuman;
       }
@@ -298,8 +300,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
-      if (!confirmed) {
-        deps.out(`would remove ${name} from ${destinations.map((d) => d.dest).join(", ")}`);
+      const answer = askDoor({ verb: "remove", name, scope, destinations: destinations.map((d) => d.dest) }, { confirmed });
+      if (!answer.allowed) {
+        deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
         deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
         return EXIT.needsHuman;
       }
