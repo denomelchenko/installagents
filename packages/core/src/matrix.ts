@@ -48,7 +48,12 @@ export function buildMatrix(
         if (!existsSync(target.base)) continue;
         for (const name of readdirSync(target.base).sort()) {
           const path = join(target.base, name);
-          const isLink = lstatSync(path).isSymbolicLink();
+          const stat = lstatSync(path);
+          const isLink = stat.isSymbolicLink();
+          // A base is shared with the harness that owns it, so a plain file beside the artifacts is
+          // not one: `~/.agents/skills` carries a sources note, and reading it as a tree crashed
+          // every verb that builds the matrix.
+          if (!isLink && !stat.isDirectory()) continue;
           const digest = isLink ? null : treeDigest(readTree(path));
           // Ownership is by DESTINATION (the state) and health by DIGEST: a shared base
           // (.agents/skills) makes our bytes visible to several harnesses, a same-name directory the

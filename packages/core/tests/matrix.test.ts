@@ -55,6 +55,16 @@ describe("buildMatrix", () => {
     expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "ghost")!.state).toBe("missing");
   });
 
+  // A base is a shared directory, not a hub-owned one: `~/.agents/skills` holds a sources note beside
+  // the skills, and reading that file as a tree crashed every verb that builds the matrix.
+  it("ignores a plain file sitting in a store base", () => {
+    const home = seed();
+    writeFileSync(join(home, ".agents", "skills", "SOURCES-vendored-skills.md"), "# sources");
+    const rows = buildMatrix(adapters, { home, locks: { user: null, project: null } });
+    expect(rows.find((r) => r.name === "SOURCES-vendored-skills.md")).toBeUndefined();
+    expect(rows.find((r) => r.name === "foreign")!.origin).toBe("foreign");
+  });
+
   // P1-T12: the carry is what was unpinned, not the code — a reviewer measured both branches working
   // and then showed that dropping the field from either push site left the whole suite green. Both
   // branches are asserted with the value each harness declares, never with a truthiness check, so a
