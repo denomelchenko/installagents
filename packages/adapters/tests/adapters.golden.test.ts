@@ -1,10 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { claudeCode } from "../src/claude-code.js";
-import { codex } from "../src/codex.js";
-import { adapters } from "../src/registry.js";
+import { adapters, claudeCode, codex } from "../src/registry.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const artifact = (name: string) => ({ name, digest: "a".repeat(64), files: [{ path: "SKILL.md", mode: "file" as const, content: enc("# demo") }] });
@@ -68,4 +66,35 @@ describe("golden written shape", () => {
       });
     }
   }
+});
+
+/**
+ * D-11: `claude-code.ts` and `codex.ts` copied the factory's `materialize` body and dropped its escape
+ * guard, so a link pointing outside the destination was written instead of refused. These are the cases
+ * that make replacing the copies a hardening rather than a refactor.
+ */
+const linked = (name: string, target: string) => ({
+  name,
+  digest: "a".repeat(64),
+  files: [
+    { path: "SKILL.md", mode: "file" as const, content: enc("# demo") },
+    { path: "link", mode: "symlink" as const, target },
+  ],
+});
+
+describe("the escape guard the copies dropped", () => {
+  for (const row of [claudeCode, codex]) {
+    it(`${row.id} refuses a symlink that escapes the destination`, async () => {
+      const home = mkdtempSync(join(tmpdir(), "home-"));
+      const [t] = row.targets("user", { home });
+      await expect(row.materialize(linked("demo", "../../outside"), t!)).rejects.toThrow(/escapes the destination/);
+    });
+  }
+
+  it("still writes a symlink that resolves inside the destination", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const [t] = claudeCode.targets("user", { home });
+    const m = await claudeCode.materialize(linked("demo", "SKILL.md"), t!);
+    expect(lstatSync(join(m.dest, "link")).isSymbolicLink()).toBe(true);
+  });
 });

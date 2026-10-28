@@ -1,8 +1,22 @@
 // Every row cites its primary source and says whether that source declares the layout; see
 // design/r-adapters.md for the full matrix.
 import { makeDirAdapter } from "./factory.js";
-import { claudeCode } from "./claude-code.js";
-import { codex } from "./codex.js";
+
+// Targets per https://code.claude.com/docs/en/skills (user: ~/.claude/skills, project: .claude/skills).
+// The same URL is carried on the row itself, so the rule that every row cites its source is testable.
+export const claudeCode = makeDirAdapter({
+  id: "claude-code", userDir: ".claude/skills", projectDir: ".claude/skills",
+  supportsSymlink: true, removalAuthority: "vendor", sourceUrl: "https://code.claude.com/docs/en/skills", conformance: "declared",
+});
+
+// Targets per https://learn.chatgpt.com/docs/customization/overview (user: ~/.agents/skills, project:
+// .agents/skills) — Codex reads that root as well, so it is the shared target for 6 of 7 harnesses
+// (see design/r-adapters.md). The same URL is carried on the row itself, so the rule that every row
+// cites its source is testable rather than left to a reader noticing its absence (defect D-7).
+export const codex = makeDirAdapter({
+  id: "codex", userDir: ".agents/skills", projectDir: ".agents/skills",
+  supportsSymlink: false, sourceUrl: "https://learn.chatgpt.com/docs/customization/overview", conformance: "declared",
+});
 
 export const cursor = makeDirAdapter({
   id: "cursor", userDir: ".cursor/skills", projectDir: ".cursor/skills",
