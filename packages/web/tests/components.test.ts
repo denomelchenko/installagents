@@ -14,6 +14,7 @@ import {
   type Depth,
   type LayoutOptions,
 } from "../src/components.js";
+import { catalogPage } from "../src/render.js";
 import type { MatrixRow } from "../../core/src/matrix.js";
 
 /** Every internal link of a document, resolved the way a browser resolves it: against its address. */
@@ -37,6 +38,12 @@ const matrixRow = (harness: string, conformance: MatrixRow["conformance"]): Matr
 });
 
 const MARKER = "structurally compatible, conformance not declared";
+
+/** One lock entry, the catalog's input; the served page needs one to render its filter form. */
+const entry = {
+  name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo",
+  digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1,
+};
 
 const shell = (over: Partial<LayoutOptions> = {}): string =>
   layout({ title: "T - installagents", mode: "exported", depth: "root", body: "<p>body</p>", ...over });
@@ -125,10 +132,6 @@ describe("components", () => {
 
   // The two call sites the depth refactor touched: both take a depth, and both must honour it.
   it("renders a catalog row and a notice at the depth they are given", () => {
-    const entry = {
-      name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo",
-      digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1,
-    };
     const trust = { format: { ok: true, evidence: "e" } };
     for (const depth of ["root", "child"] as const) {
       const from = depth === "root" ? "https://h/catalog.html" : "https://h/a/card.html";
@@ -172,5 +175,19 @@ describe("components", () => {
     const html = matrixTable([matrixRow("dsh", "structurally-compatible")], { caption: "c", mode: "served" });
     expect(html.match(/<th[\s>]/g)).toHaveLength(5);
     expect(cellsOf(html)[0]).toHaveLength(5);
+  });
+});
+
+describe("the catalog page", () => {
+  // Finding 18: below 768 CSS px the filters must not push the first result off the first screen.
+  // The collapse is markup, not script: a details element, closed unless a filter is applied. The
+  // grid that puts the controls four to a row from 768px is a stylesheet rule (components.ts).
+  it("collapses the filters on a narrow screen", () => {
+    const html = catalogPage([entry], { mode: "served", filters: { applied: [], values: {}, harnesses: ["codex"] } });
+    expect(html).toContain('<details class="filters"');
+    expect(html).toContain("<summary>Filters</summary>");
+    expect(html).toContain('<details class="filters">'); // no open attribute while nothing is applied
+    const filtered = catalogPage([entry], { mode: "served", filters: { applied: [{ label: "Kind", value: "skill" }] } });
+    expect(filtered).toContain('<details class="filters" open>');
   });
 });

@@ -197,8 +197,15 @@ function filterForm(filters: CatalogFilters, axisOptions: ReadonlyArray<{ name: 
 <a href="${esc(href("root", "catalog.html"))}">Clear filters</a>
 </div>`,
   ].join("\n");
-  return `<form class="filters" method="get" action="${esc(href("root", "catalog.html"))}" aria-label="Filter the catalog">
+  // The details element is the whole collapse: no script, closed unless a filter is applied, so a
+  // narrow screen shows the first result before the filters. The width rules live in the stylesheet.
+  return `<form method="get" action="${esc(href("root", "catalog.html"))}" aria-label="Filter the catalog">
+<details class="filters"${filters.applied?.length ? " open" : ""}>
+<summary>Filters</summary>
+<div class="filters__fields">
 ${fields}
+</div>
+</details>
 </form>`;
 }
 

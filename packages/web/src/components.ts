@@ -946,6 +946,7 @@ td.cell-name {
 td.cell-state {
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
+  white-space: nowrap;
 }
 
 tbody tr:last-child td {
@@ -994,6 +995,12 @@ tbody tr:last-child td {
   display: grid;
   gap: var(--axis-gap);
   margin: 0;
+}
+
+@media (min-width: 768px) {
+  .axes {
+    grid-template-columns: repeat(2, 1fr);
+  }
 }
 
 .axes--definitions .axis {
@@ -1153,18 +1160,29 @@ tbody tr:last-child td {
 /* --- catalog: the filter form and the result rows ------------------------- */
 
 .filters {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-4);
   margin-bottom: var(--space-6);
-  border: var(--card-border-width) solid var(--card-border);
+  border: 0;
   border-radius: var(--card-radius);
   padding: var(--card-padding);
 }
 
+/* The grid sits on the wrapper, not on the details element: a browser builds the content of a
+   details element inside its own box (::details-content), so the controls would be one grid item. */
+.filters__fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+}
+
+@media (min-width: 480px) {
+  .filters__fields {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
 @media (min-width: 768px) {
-  .filters {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+  .filters__fields {
+    grid-template-columns: repeat(4, 1fr);
   }
 }
 

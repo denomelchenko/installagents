@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildMatrix } from "../src/matrix.js";
 import { readTree, treeDigest } from "../src/store.js";
 import { adapters } from "../../adapters/src/registry.js";
 
 const enc = (s: string) => s;
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 function seed(): string {
   const home = mkdtempSync(join(tmpdir(), "home-"));
@@ -88,5 +90,15 @@ describe("buildMatrix", () => {
     const lock = { entries: [{ name: "foreign", digest: "a".repeat(64), targets: ["claude-code"] }] };
     const rows = buildMatrix(adapters, { home, locks: { user: lock, project: null }, states: { user: null, project: null } });
     expect(rows.find((r) => r.name === "foreign" && r.harness === "codex")!.origin).toBe("foreign");
+  });
+});
+
+// Audit finding 20. This is a lock, not a behavioural red: it pins the wording the definition
+// carries, so the marker's meaning cannot drift away from the type again. It fails before that
+// wording lands, and that failure proves the phrase was absent, nothing about behaviour.
+describe("the conformance definition", () => {
+  it("counts the DSH row as declared once the definition names the standard", () => {
+    const source = readFileSync(join(root, "packages/core/src/adapter.ts"), "utf8");
+    expect(source).toMatch(/declared .*names the Agent Skills standard/);
   });
 });

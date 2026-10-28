@@ -8,12 +8,13 @@ export interface Artifact { name: string; files: TreeFile[]; digest: string }
 export interface Materialization { target: InstallTarget; dest: string; mode: "symlink" | "copy"; digest: string }
 
 /**
- * Whether the harness itself documents the Agent Skills layout this hub materializes.
+ * Whether a harness's own documentation names the Agent Skills standard and the roots this hub
+ * materializes.
  *
- * `declared` — the harness's own documentation names the roots and the file shape, which is the
- * document the row's `sourceUrl` cites. `structurally-compatible` — the roots and the file shape
- * agree, but the harness does not declare the layout, so the row must never be presented as
- * supporting Agent Skills (queue OP-1). `dsh` is the only row in that second state.
+ * declared means the harness's own documentation names the Agent Skills standard and the roots, the
+ * document the row's `sourceUrl` cites. structurally-compatible means the roots and the file shape
+ * agree while that documentation names the roots and not the standard, so the row must never be
+ * presented as supporting Agent Skills (queue OP-1). `dsh` is the only row in that second state.
  */
 export type Conformance = "declared" | "structurally-compatible";
 
