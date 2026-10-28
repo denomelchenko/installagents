@@ -1208,6 +1208,9 @@ tbody tr:last-child td {
 .field {
   display: grid;
   gap: var(--input-label-gap);
+  /* A grid item's floor is its min-content width, and a select's is the widest option it holds: at
+     480-520px the two columns could not shrink and pushed the page into a horizontal scroll. */
+  min-width: 0;
 }
 
 .field label {
@@ -1231,8 +1234,10 @@ select {
 }
 
 .field--actions {
-  align-content: end;
-  grid-template-columns: max-content max-content;
+  /* Two max-content columns never shrink, and below ~1120px the last cell is narrower than the
+     button plus the link: they wrap here instead of pushing the page into a horizontal scroll. */
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
 }
