@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, EXIT } from "../src/index.js";
 import { exportSite, serveSite } from "../src/site.js";
-import { renderPage } from "../../web/src/render.js";
 
 async function seeded() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
@@ -178,6 +177,8 @@ describe("site", () => {
   // F-1 of the depth review. The 404 is served at `/a/…` as well, where a relative shell resolved one
   // level too high (`/a/catalog.html`). Seen red: with `absoluteLinks` removed from `notFoundPage`,
   // this test fails on the first assertion below, which is the measured defect, not an invented one.
+  // The no-entry document the facade once rendered was deleted with it (D-11), and `site.ts` never
+  // served it: an unknown artifact name is answered by this 404 document, which is what a reader gets.
   it("serves the 404 under /a/… with links that resolve to the site root", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);
@@ -239,18 +240,6 @@ describe("site", () => {
     expect(missingJson.status).toBe(404);
     // Locks, not reds: every one of these routes already answered.
     await close();
-  });
-
-  // The no-entry document cannot be reached over `serveSite`: an unknown artifact name is answered
-  // with the 404 document (`site.ts` imports `notFoundPage`, not `noEntryPage`), and the no-entry
-  // document is produced only by the dispatcher's `artifact` case with no entry. Tested directly for
-  // that reason, and saying so rather than wrapping it in a server that never serves it.
-  it("renders the no-entry document through the dispatcher, which is its only reachable path", () => {
-    const html = renderPage("artifact", {});
-    expect(html).toContain("No artifact was given");
-    const links = resolvedLinks(html, "https://host/a/some-name.html");
-    expect(links.length).toBeGreaterThan(0);
-    expect(links.every((l) => !l.resolved.startsWith("/a/"))).toBe(true);
   });
 
   it("refuses an export whose lock names a path, and writes nothing outside --out", async () => {

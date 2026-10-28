@@ -9,8 +9,6 @@ import {
   installedPage,
   notFoundPage,
   overviewPage,
-  PAGE_NAMES,
-  renderPage,
   stateErrorPage,
 } from "../src/render.js";
 
@@ -60,8 +58,6 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   ["artifact/served", artifactPage(entry, trust, { mode: "served", rows: [row] })],
   ["doctor/served, rows to repair", doctorPage([row], { mode: "served" })],
   ["doctor/served, nothing to repair", doctorPage([{ ...row, state: "copy" as const }], { mode: "served" })],
-  ["artifact, no entry", renderPage("artifact", { mode: "served" })],
-  ["unknown page name", renderPage("zebra", { rows: [row], mode: "served" })],
   ["404", notFoundPage("served")],
   ["state error", stateErrorPage("state.json is not readable", "served")],
 ];
@@ -197,8 +193,11 @@ describe("the documents and the page map", () => {
     expect(design).not.toContain("Each item is a task for the implementer");
   });
 
-  it("every page the dispatcher names has a rendered document and a route", () => {
-    for (const name of PAGE_NAMES) expect(renderPage(name, {})).toContain("<html");
+  // D-11 answered "delete": the five page functions are the whole surface, so the map is checked
+  // against them instead of through a dispatcher only tests could reach.
+  it("every page function renders a document, and the site serves its route", () => {
+    const pages = [overviewPage([row], "served"), installedPage([row], { mode: "served" }), catalogPage([entry], { mode: "served" }), artifactPage(entry, trust, { mode: "served" }), doctorPage([row], { mode: "served" })];
+    for (const html of pages) expect(html).toContain("<html");
     const site = readFileSync(join(root, "packages/cli/src/site.ts"), "utf8");
     expect(site).toContain('"/catalog.html"');
     expect(site).toContain('"/doctor.html"');

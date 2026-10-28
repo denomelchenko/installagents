@@ -35,33 +35,12 @@ import {
   type Trust,
 } from "./components.js";
 
-/** One entry point for both modes: `renderPage("installed", { rows, mode })`. */
-export type PageName = "overview" | "installed" | "catalog" | "artifact" | "doctor";
-
-/** The five pages the plan names, in the plan's order. */
-export const PAGE_NAMES: readonly PageName[] = ["overview", "installed", "catalog", "artifact", "doctor"];
-
 /** The applied filters of a catalog request, echoed above the rows (copy-deck CA-24, CA-25). */
 export interface CatalogFilters {
   applied?: ReadonlyArray<{ label: string; value: string }>;
   values?: Record<string, string>;
   harnesses?: readonly string[];
   nextHref?: string;
-}
-
-/** What a page needs, taken from the lock and the matrix, plus how it is delivered. */
-export interface PageData {
-  rows?: MatrixRow[];
-  entries?: LockEntry[];
-  entry?: LockEntry;
-  trust?: Record<string, { ok: boolean; evidence: string; failed?: boolean }>;
-  /** Served: the reader is on the machine the page describes. Exported: a published snapshot. */
-  mode?: Mode;
-  /** The home directory, so an exported page renders paths relative to it (DESIGN section 8.2). */
-  home?: string;
-  /** Per-entry trust for the catalog rows; the artifact page takes one entry's axes directly. */
-  trustFor?: (entry: LockEntry) => Trust;
-  filters?: CatalogFilters;
 }
 
 const MODE = (mode: Mode | undefined): Mode => mode ?? "served";
@@ -79,7 +58,6 @@ const DESCRIPTION = {
   doctor: "Rows that need repair on this machine.", // ER-12
   notFound: "This address does not match a page here.", // ER-06
   error: "The hub could not read its state. Nothing was installed, changed or removed by this render.", // ER-01, ER-02
-  noEntry: "This page needs an artifact name in its address.", // ER-10
 } as const;
 
 /**
@@ -548,58 +526,4 @@ export function stateErrorPage(message: string, mode: Mode = "served"): string {
 ${definitions([{ label: "Next command", value: COMMANDS.doctor }])}
 </div>`,
   });
-}
-
-/** The artifact renderer with no entry: it states so, and it does not render an empty card. */
-export function noEntryPage(mode: Mode = "served"): string {
-  return layout({
-    title: "Artifact - installagents",
-    description: DESCRIPTION.noEntry,
-    // The dispatcher is this document's only path, so it has no address of its own: the root is
-    // the one address it can name.
-    canonical: mode === "served" ? servedRoot("") : href("root", ""),
-    mode,
-    depth: "child",
-    body: `${pageHeader("Artifact")}
-<div class="wrap">
-${emptyState({ sentence: "No artifact was given", support: "This page needs an artifact name in its address.", link: { href: href("child", "catalog.html"), label: "Catalog" } })}
-</div>`,
-  });
-}
-
-/**
- * One entry point for both modes: `renderPage("installed", { rows, mode })`. HTML only, no
- * JavaScript. An unknown name is answered, not thrown: a page that states what it does not know,
- * echoes the name it was given, escaped, and prints the closed list of names it knows.
- */
-export function renderPage(name: string, data: PageData = {}): string {
-  const mode = MODE(data.mode);
-  switch (name) {
-    case "overview":
-      return overviewPage(data.rows ?? [], mode);
-    case "installed":
-      return installedPage(data.rows ?? [], { mode, home: data.home });
-    case "catalog":
-      return catalogPage(data.entries ?? [], { mode, trustFor: data.trustFor, filters: data.filters });
-    case "artifact":
-      return data.entry
-        ? artifactPage(data.entry, data.trust ?? {}, { mode, home: data.home, rows: data.rows })
-        : noEntryPage(mode);
-    case "doctor":
-      return doctorPage(data.rows ?? [], { mode });
-    default:
-      return layout({
-        title: `${name} - installagents`,
-        // Another form of the missing address: the document says which name was asked for instead.
-        description: DESCRIPTION.notFound,
-        canonical: mode === "served" ? servedRoot("") : href("root", ""),
-        mode,
-        depth: "root",
-        body: `${pageHeader(`No page named ${name}`)}
-<div class="wrap">
-<p>Known pages: ${PAGE_NAMES.join(", ")}.</p>
-<p><a href="${esc(href("root", "catalog.html"))}">Catalog</a></p>
-</div>`,
-      });
-  }
 }

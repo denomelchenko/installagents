@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   artifactPage,
@@ -7,14 +10,15 @@ import {
   installedPage,
   jsonLd,
   llmsTxt,
-  noEntryPage,
   notFoundPage,
   overviewPage,
-  renderPage,
   robotsTxt,
   sitemapXml,
   stateErrorPage,
 } from "../src/render.js";
+
+/** The repository root, for the absence case below: a deleted facade stays deleted. */
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "drift" as const, origin: "hub" as const };
 const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo", digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1 };
@@ -53,7 +57,7 @@ describe("render", () => {
   });
 });
 
-describe("catalogue, doctor and the dispatcher", () => {
+describe("catalogue, doctor and the page functions", () => {
   it("catalogue lists what is available to install, without scripts", () => {
     const html = catalogPage([entry]);
     expect(html).toContain("demo");
@@ -80,19 +84,12 @@ describe("catalogue, doctor and the dispatcher", () => {
     expect(doctorPage([{ ...row, name: "clean", state: "copy" }])).toContain("Nothing to repair");
   });
 
-  it("dispatcher returns the right page per name and states an unknown one", () => {
-    expect(renderPage("overview", { rows: [row] })).toContain("installagents");
-    expect(renderPage("installed", { rows: [row] })).toContain("Installed");
-    expect(renderPage("catalog", { entries: [entry] })).toContain("demo");
-    expect(renderPage("artifact", { entry, trust: { format: { ok: true, evidence: "e1" } } })).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex");
-    expect(renderPage("doctor", { rows: [row] })).toContain("Doctor");
-    expect(renderPage("artifact", {})).toContain("No artifact was given");
-    const unknown = renderPage("zebra", { rows: [row] });
-    expect(unknown).toContain("zebra");
-    expect(unknown).toContain("overview, installed, catalog, artifact, doctor");
-    for (const name of ["overview", "installed", "catalog", "artifact", "doctor", "zebra"]) {
-      expect(renderPage(name, { rows: [row], entries: [entry], entry, trust: {} })).not.toContain("<script");
-    }
+  // D-11, answered "delete": the page functions are the whole surface. The five page cases above are
+  // what it certifies, so this checks the absence instead of re-testing them through a dispatcher that
+  // existed only for tests (Phase B plan, Task 7, Step 2).
+  it("exports every page through the page functions, with no test-only dispatcher", () => {
+    const source = readFileSync(join(root, "packages/web/src/render.ts"), "utf8");
+    expect(source).not.toContain("export function renderPage(");
   });
 });
 
@@ -138,8 +135,6 @@ describe("discovery: a description, a canonical, an index with links", () => {
       notFoundPage("served"),
       notFoundPage("exported"),
       stateErrorPage("boom", "served"),
-      noEntryPage("served"),
-      renderPage("zebra", { mode: "served" }),
     ];
     for (const html of documents) {
       expect(html).toMatch(/<meta name="description" content="[^"]+">/);
@@ -212,15 +207,13 @@ describe("every document's links resolve from its own address", () => {
     });
   }
 
-  // Served addresses, including the documents reached through the dispatcher.
+  // Served addresses: one per page function, each at the address its route serves.
   const served: ReadonlyArray<readonly [string, string, string]> = [
     ["overview", "https://host/index.html", overviewPage([row], "served")],
     ["installed", "https://host/installed.html", installedPage([row], { mode: "served" })],
     ["catalog", "https://host/catalog.html", catalogPage([entry], { mode: "served" })],
     ["doctor", "https://host/doctor.html", doctorPage([row], { mode: "served" })],
     ["artifact", "https://host/a/demo.html", artifactPage(entry, {}, { mode: "served", rows: [row] })],
-    ["no entry", "https://host/a/demo.html", renderPage("artifact", {})],
-    ["unknown name", "https://host/index.html", renderPage("zebra", {})],
   ];
 
   for (const [name, address, html] of served) {

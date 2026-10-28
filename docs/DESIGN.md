@@ -343,8 +343,9 @@ One label per destination: the label `Catalog` is used for the catalog page in t
 hero's primary call to action, and in the footer. Two different verbs for one destination is a
 defect.
 
-**Page names are a closed vocabulary.** One dispatcher renders all five pages from one name and one
-data object, and the name is the unit a caller and a route share:
+**Page names are a closed vocabulary.** Each page is one function named for it — `overviewPage`,
+`installedPage`, `catalogPage`, `artifactPage`, `doctorPage` — and the name in the table below is the
+unit a caller and a route share:
 
 | Name | Page | Written by `hub export` | Served at |
 | --- | --- | --- | --- |
@@ -357,9 +358,8 @@ data object, and the name is the unit a caller and a route share:
 The doctor page is served only, and that is a rule with a reason: repair acts on the machine the page
 is read from, and a published doctor page would name the publisher's drift and offer actions a reader
 cannot take. The exported site is the four public pages plus `llms.txt` and the per-artifact JSON
-data. An unknown page name is not a crash and not a redirect: the dispatcher renders a complete
-document whose `h1` states the name it was given, escaped, and whose body prints the list of names it
-knows, in one line: `overview, installed, catalog, artifact, doctor`.
+data. An address no page matches is not a crash and not a redirect: it is answered by the 404
+document of section 10.3.4.
 
 
 ### 8.1 Overview (`index.html`, served at `/`)
@@ -736,16 +736,6 @@ There is no loading state, and this is a decision rather than an omission.
    entry is a false statement about the machine.
 4. **404 (served).** Status 404, `h1` `No such page`, one line of explanation, one link to the
    catalog.
-5. **Unknown page name (dispatcher).** A name the dispatcher does not know renders a complete
-   document with status 200 when it is asked for in process and 404 when it arrives over HTTP: the
-   `h1` states the name it was given, escaped like any other string, and the body prints the closed
-   list of names it knows in one line, `overview, installed, catalog, artifact, doctor`. Echoing the
-   name is the point: a caller that sent the wrong name can see which one it sent, and escaping is
-   mandatory because a page name arrives from outside.
-6. **Artifact asked for without an entry.** The artifact renderer given no entry states the literal
-   text `No artifact was given` at step 1, adds one line saying the page needs an artifact name, and
-   links to the catalog. It does not render an empty artifact card: a card with no name, no digest
-   and no axes reads as an artifact with nothing wrong with it.
 7. **Exported.** The exporter writes only complete pages. If any page fails to build, the export
    aborts and the directory is not published; a half-written site is never left behind.
 

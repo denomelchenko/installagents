@@ -333,8 +333,6 @@ re-punctuated and not shortened. Each carries its source.
 | Any axis, no evidence stated | `This source states nothing about this axis.` |
 | Page-level failure | `The hub could not read its state` |
 | 404 | `No such page` |
-| Artifact page with no entry | `No artifact was given` |
-| Unknown page name | the name it was given, escaped, then the closed list: `overview, installed, catalog, artifact, doctor` |
 
 Two rules about this table:
 

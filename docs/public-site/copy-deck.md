@@ -319,7 +319,7 @@ args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 | Overview | the fixed state line `OV-04`, `0 artifacts, 0 harnesses, 0 drifted`; every other section unchanged | nothing is hidden, and no section is dropped |
 | Installed matrix | the sentence `IN-10`; in served mode, the line `IN-11` and the command `IN-12` | the table is not rendered at all. A header-only table reads as a broken page |
 | Catalog | the sentence `CA-27`; in served mode, the line `CA-28` and the command `IN-12`; in exported mode, the line `CA-32` | no zero-row list; in exported mode, no filter form, because a static page cannot process a query string |
-| Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document, and a dispatcher call with no entry renders `ER-09` and `ER-10` | a blank card, a card with no name and no axes, and a redirect to the catalog |
+| Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document | a blank card, a card with no name and no axes, and a redirect to the catalog |
 
 An empty state never carries the accent colour and never carries the failure colour. Emptiness is not failure, and no page spends its alarm colour on a normal state. An error is never rendered as an empty state in the other direction either: a page that could not read the state renders the failure document of section 10, not a clean machine.
 
@@ -335,10 +335,6 @@ These are not part of the four public pages. They ship in served mode, they are 
 | `ER-04` | State-read failure, the command itself | `node dist/cli/src/bin.js doctor` | 64 | 31 | 3 |
 | `ER-05` | 404 document, h1 | `No such page` | 60 | 12 | 3 |
 | `ER-06` | 404 document, one explanation line | `This address does not match a page here.` | 90 | 40 | 8 |
-| `ER-07` | Unknown page name, h1, the given name escaped | `No page named {name}` | 60 | 20 | 4 |
-| `ER-08` | Unknown page name, body line | `Known pages: overview, installed, catalog, artifact, doctor.` | 90 | 60 | 7 |
-| `ER-09` | Artifact dispatcher given no entry, literal first line | `No artifact was given` | 60 | 21 | 4 |
-| `ER-10` | Artifact dispatcher given no entry, second line | `This page needs an artifact name in its address.` | 90 | 48 | 9 |
 | `ER-11` | Doctor page, h1, served only | `Doctor` | 60 | 6 | 1 |
 | `ER-12` | Doctor page, caption under the h1 | `Rows that need repair on this machine.` | 90 | 38 | 7 |
 | `ER-13` | Doctor page, last column header | `Next step` | 32 | 9 | 2 |
@@ -411,7 +407,6 @@ Each of these is emitted by `packages/web/src/render.ts` and none of them surviv
 | `yes` and `no` in a `reached` column of the trust table | `render.ts` `artifactPage()` | the eleven phrases in section 7, one per axis per state |
 | `Nothing is available to install: the hub knows no artifacts yet.` | `render.ts` `catalogPage()` | `CA-27` |
 | the doctor page's lead sentence, which carries an em dash | `render.ts` `doctorPage()` | `ER-12` and the `Next step` column, which names the repair per row |
-| `Unknown page` as the heading of the unknown-name document | `render.ts` `renderPage()` | `ER-07`, which echoes the name it was given |
 | `Install into your agent:` | `render.ts` `artifactPage()` | `HND-02` |
 
 ## 14. Conflicts this deck creates, and the corrections it makes
