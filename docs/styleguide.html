@@ -2017,15 +2017,6 @@ code { font-size: var(--font-size-caption); }
 <p class="sg-empty-sentence">No such page</p>
 <p class="sg-empty-support">The address does not match any page this hub serves. <a class="sg-link" href="#results">Catalog</a></p>
 </div>
-<h4>Unknown page name, dispatcher</h4>
-<p class="sg-caption" style="margin-top:0">No page named <span class="sg-mono">&lt;the name it was given, escaped&gt;</span>. Known pages: <span class="sg-mono">overview, installed, catalog, artifact, doctor</span>.</p>
-<p class="sg-caption">Echoing the name is the point: a caller that sent the wrong name can see which one it sent, and escaping is mandatory because a page name arrives from outside.</p>
-<h4>Artifact asked for without an entry</h4>
-<div class="sg-empty">
-<p class="sg-empty-sentence">No artifact was given</p>
-<p class="sg-empty-support">This page needs an artifact name. <a class="sg-link" href="#results">Catalog</a></p>
-</div>
-<p class="sg-caption">A card with no name, no digest and no axes is not rendered: it would read as an artifact with nothing wrong with it. And an error is never rendered as an empty state, nor an empty state red. An unreadable state that renders as nothing installed is the worst failure this surface can have, because it tells a reader their machine is clean when the tool simply could not look.</p>
 </div>
 
 <h3>Footer</h3>
