@@ -5,6 +5,7 @@ import { readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
+import { askDoor } from "../../core/src/authorise.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -85,9 +86,11 @@ export function createHubTools(deps: HubDeps) {
         const dir = String(args["path"] ?? "");
         if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
         const targets = String(args["target"] ?? "codex");
-        if (!confirmed) {
-          const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: destinationsFor(basename(dir), ids) } }, lines };
+        const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
+        const name = basename(dir);
+        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids), source: dir, targets: ids }, { confirmed });
+        if (!answer.allowed) {
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
         const exit = await cli(["install", dir, "--target", targets, "--confirm"]);
         return exit === EXIT.clean
@@ -96,9 +99,12 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
-        if (!confirmed) {
-          const entry = entries("user").find((e) => e.name === name);
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: entry ? destinationsFor(name, entry.targets) : [] } }, lines };
+        // The entry is read only for the refusal that names destinations, so a confirmed call keeps
+        // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
+        const entry = confirmed ? undefined : entries("user").find((e) => e.name === name);
+        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets) : [] }, { confirmed });
+        if (!answer.allowed) {
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
         const exit = await cli(["remove", name, "--confirm"]);
         return { ok: exit === EXIT.clean, exit, data: {}, lines };
@@ -116,7 +122,10 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        if (!confirmed) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
+        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets)) }, { confirmed });
+        if (!answer.allowed) {
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
+        }
         for (const p of plan) {
           if (p.to === p.from) continue;
           const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--confirm", ...(p.scope === "project" ? ["--project"] : [])]);
