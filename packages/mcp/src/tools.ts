@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta } from "../../core/src/store.js";
+import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import type { Scope } from "../../core/src/adapter.js";
@@ -58,11 +58,17 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
+  /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
+  const destinationsFor = (name: string, ids: readonly string[]): string[] =>
+    [...new Set(ids)].flatMap((id) => adapterById(id)?.targets("user", { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name)) ?? []);
 
-  async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
     const out = (l: string): void => void lines.push(l);
     const cli = async (argv: string[]): Promise<number> => runCli(argv, { home: deps.home, projectRoot: deps.projectRoot, out });
+    // D-28: refusal is the floor. Without this flag a writing tool answers a preview and writes
+    // nothing; GR-1 replaces the flag with a grant and changes no default.
+    const confirmed = args["confirm"] === true;
     switch (name) {
       case "hub_search": {
         const q = String(args["query"] ?? "").toLowerCase();
@@ -79,23 +85,44 @@ export function createHubTools(deps: HubDeps) {
         const dir = String(args["path"] ?? "");
         if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
         const targets = String(args["target"] ?? "codex");
-        const exit = await cli(["install", dir, "--target", targets]);
+        if (!confirmed) {
+          const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: destinationsFor(basename(dir), ids) } }, lines };
+        }
+        const exit = await cli(["install", dir, "--target", targets, "--confirm"]);
         return exit === EXIT.clean
           ? { ok: true, exit, data: { installed: dir, targets }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
       }
-      case "hub_remove": { const exit = await cli(["remove", String(args["name"] ?? "")]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
+      case "hub_remove": {
+        const name = String(args["name"] ?? "");
+        if (!confirmed) {
+          const entry = entries("user").find((e) => e.name === name);
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: entry ? destinationsFor(name, entry.targets) : [] } }, lines };
+        }
+        const exit = await cli(["remove", name, "--confirm"]);
+        return { ok: exit === EXIT.clean, exit, data: {}, lines };
+      }
       case "hub_update": {
         const name = String(args["name"] ?? "");
         // A name can live in both locks now; reinstall into each root that holds it, so an update
         // never writes a project artifact into the caller's home.
         const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
-        for (const { scope, entry } of found) {
-          const exit = await cli(["install", entry.ref, "--target", entry.targets.join(","), ...(scope === "project" ? ["--project"] : [])]);
+        // Decision 16: the new digest is read from the source the entry's ref points at, before
+        // anything is written, so an unchanged tree is answered rather than reinstalled.
+        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref)) }));
+        const from = plan.map((p) => p.from);
+        const to = plan.map((p) => p.to);
+        const unchanged = plan.every((p) => p.to === p.from);
+        if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
+        if (!confirmed) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
+        for (const p of plan) {
+          if (p.to === p.from) continue;
+          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--confirm", ...(p.scope === "project" ? ["--project"] : [])]);
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
-        return { ok: true, exit: EXIT.clean, data: { updated: name }, lines };
+        return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }
       case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
@@ -103,6 +130,19 @@ export function createHubTools(deps: HubDeps) {
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
   }
-  void adapterById;
+
+  /**
+   * One place where a thrown filesystem error becomes a tool result. Before this, a missing source
+   * or a blocked directory reached the client as a protocol error it could not read as data
+   * (finding 11).
+   */
+  async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
+    try {
+      return await run(name, args);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return { ok: false, exit: EXIT.needsHuman, data: { error: code ? `${code}: ${(error as Error).message}` : String(error) }, lines: [] };
+    }
+  }
   return { tools: TOOLS, call };
 }

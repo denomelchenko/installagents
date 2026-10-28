@@ -13,7 +13,7 @@ async function seeded() {
   const skill = mkdtempSync(join(tmpdir(), "demo-"));
   writeFileSync(join(skill, "SKILL.md"), "# demo");
   const lines: string[] = [];
-  await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) });
+  await runCli(["install", skill, "--target", "codex", "--confirm"], { home, projectRoot, out: (l) => lines.push(l) });
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()! };
 }
 
@@ -65,7 +65,7 @@ describe("site", () => {
     writeFileSync(join(skill, "SKILL.md"), "---\nname demo\n---\n");
     const name = skill.split("/").filter(Boolean).pop()!;
     const lines: string[] = [];
-    await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) });
+    await runCli(["install", skill, "--target", "codex", "--confirm"], { home, projectRoot, out: (l) => lines.push(l) });
     const out = mkdtempSync(join(tmpdir(), "dist-"));
     exportSite({ home, projectRoot }, out);
     const html = readFileSync(join(out, "a", `${name}.html`), "utf8");

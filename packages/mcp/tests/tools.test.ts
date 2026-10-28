@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { EXIT } from "../../cli/src/index.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
 
 function world() {
@@ -20,7 +21,7 @@ describe("mcp tools", () => {
   it("installs, searches, inspects with trust axes, lists and verifies", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    const install = await hub.call("hub_install", { path: w.skill, target: "codex,claude-code" });
+    const install = await hub.call("hub_install", { path: w.skill, target: "codex,claude-code", confirm: true });
     expect(install.exit).toBe(0);
     const search = await hub.call("hub_search", { query: w.name.slice(0, 6) });
     expect((search.data as { name: string }[]).some((r) => r.name === w.name)).toBe(true);
@@ -35,7 +36,7 @@ describe("mcp tools", () => {
   it("claims a parse only when a parse happened", async () => {
     const w = world(); // SKILL.md only, no manifest
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    await hub.call("hub_install", { path: w.skill, target: "codex" });
+    await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true });
     const trust = ((await hub.call("hub_inspect", { name: w.name })).data as { trust: Record<string, { ok: boolean; evidence: string }> }).trust;
     expect(trust["format"]!.ok).toBe(false);
     expect(trust["format"]!.evidence).toContain("no manifest");
@@ -47,7 +48,7 @@ describe("mcp tools", () => {
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(foreign, "SKILL.md"), "# not the hub's");
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    const failed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    const failed = await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true });
     expect(failed.ok).toBe(false);
     expect(failed.exit).toBe(2);
     expect(failed.data).not.toHaveProperty("installed");
@@ -58,13 +59,76 @@ describe("mcp tools", () => {
   it("reports a refused update as refused, not as if the newer bytes landed", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(0);
     rmSync(w.skill, { recursive: true, force: true }); // the source is gone: the reinstall fails before it writes
-    const failed = await hub.call("hub_update", { name: w.name });
+    const failed = await hub.call("hub_update", { name: w.name, confirm: true });
     expect(failed.ok).toBe(false);
     expect(failed.exit).toBe(5);
     expect(failed.data).not.toHaveProperty("updated");
     expect(failed.data).toHaveProperty("error");
     expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  // D-28: a writing tool refuses until the call says confirm, and answers a preview instead.
+  it("answers an unconfirmed install with the preview and no bytes", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(existsSync(join(w.home, ".agents/skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  it("answers an unconfirmed remove with the preview and no bytes", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(EXIT.clean);
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const answer = await hub.call("hub_remove", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(existsSync(skill)).toBe(true);
+  });
+
+  // Decision 16: the new digest comes from the source the entry's ref points at. An unchanged tree
+  // is a clean no-op, and this case proves no write happened by deleting the store first: a
+  // reinstall of the same tree would have rebuilt it.
+  it("treats an unchanged update as a clean no-op that writes nothing", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(EXIT.clean);
+    const state = join(w.home, ".installagents");
+    rmSync(join(state, "store"), { recursive: true, force: true });
+    const lockBefore = readFileSync(join(state, "lock.json"), "utf8");
+    const stateBefore = readFileSync(join(state, "state.json"), "utf8");
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(true);
+    const data = answer.data as { from: string[]; to: string[]; unchanged: boolean };
+    expect(data.unchanged).toBe(true);
+    expect(data.from).toEqual(data.to);
+    expect(existsSync(join(state, "store"))).toBe(false);
+    expect(readFileSync(join(state, "lock.json"), "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(state, "state.json"), "utf8")).toBe(stateBefore);
+  });
+
+  it("writes an update only after the call confirms it", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const refused = await hub.call("hub_update", { name: w.name });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.data).toMatchObject({ needsConfirmation: true });
+    expect(readFileSync(skill, "utf8")).toBe("# demo");
+    const written = await hub.call("hub_update", { name: w.name, confirm: true });
+    expect(written.ok).toBe(true);
+    const data = written.data as { from: string[]; to: string[]; unchanged: boolean };
+    expect(data.from).not.toEqual(data.to);
+    expect(data.unchanged).toBe(false);
+    expect(readFileSync(skill, "utf8")).toBe("# changed");
   });
 });

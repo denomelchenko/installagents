@@ -101,6 +101,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // question for this one, so it is asked directly.
   const bool = (name: string): boolean => rest.includes(name);
   const scope = (bool("--project") ? "project" : "user") as "user" | "project";
+  /**
+   * D-28: a writing verb acts only when the call says so. The preview below runs before any byte
+   * moves; GR-1 replaces this flag with a live grant, not with a different default.
+   */
+  const confirmed = bool("--confirm");
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
   const asked = bool("--project") ? "project" : flag("--scope");
   const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
@@ -175,6 +180,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const adapter = adapterById(id);
         if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
         planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
+      }
+      // Refusal is the floor: name the artifact, where it would land and the lock, then stop before
+      // the store, the dated state or a single byte is touched.
+      if (!confirmed) {
+        deps.out(`would install ${name} into ${planned.flatMap((p) => p.targets.map((t) => join(t.base, name))).join(", ")}`);
+        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+        return EXIT.needsHuman;
       }
       try {
         return await withWriterLock(lockFile, async () => {
@@ -285,6 +297,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           destinations.push({ adapter, target, dest });
         }
       }
+      // Same floor as install: the destinations are named, nothing is deleted until the call says so.
+      if (!confirmed) {
+        deps.out(`would remove ${name} from ${destinations.map((d) => d.dest).join(", ")}`);
+        deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+        return EXIT.needsHuman;
+      }
       for (const { adapter, target, dest } of destinations) {
         if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         forgetTarget(statePath(deps, scope), dest);
@@ -363,7 +381,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--project] | doctor [--scope ...] | repair <name> [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
+      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }

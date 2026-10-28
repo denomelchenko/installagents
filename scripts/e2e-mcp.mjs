@@ -53,7 +53,7 @@ try {
   const fresh = asJson(await client.callTool({ name: "hub_search", arguments: { query: "demo" } }));
   check("hub_search on a fresh hub returns an empty catalog (known gap, not a pass)", Array.isArray(fresh.data) && fresh.data.length === 0, `data=${JSON.stringify(fresh.data)}`);
 
-  const install = await client.callTool({ name: "hub_install", arguments: { path: skillDir, target: "claude-code,codex" } });
+  const install = await client.callTool({ name: "hub_install", arguments: { path: skillDir, target: "claude-code,codex", confirm: true } });
   check("hub_install succeeds", install.isError !== true, `exit=${asJson(install).exit}`);
 
   const landed = [
@@ -75,7 +75,7 @@ try {
   const drifted = asJson(await client.callTool({ name: "hub_verify", arguments: {} }));
   check("hub_verify reports drift after a byte changes", drifted.exit === 3, `exit=${drifted.exit}`);
 
-  const remove = await client.callTool({ name: "hub_remove", arguments: { name: "demo-skill" } });
+  const remove = await client.callTool({ name: "hub_remove", arguments: { name: "demo-skill", confirm: true } });
   check("hub_remove succeeds", remove.isError !== true);
   check("hub_remove deleted the installed bytes", !existsSync(join(home, ".claude/skills/demo-skill")));
 } catch (error) {

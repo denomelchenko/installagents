@@ -29,7 +29,7 @@ pnpm install && pnpm build
 Then, with `<path/to/your-skill>` standing for the directory that holds the skill:
 
 ```bash
-node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex
+node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex --confirm
 node dist/cli/src/bin.js list                     # matrix: artifact × harness, with state
 node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
 node dist/cli/src/bin.js doctor                   # what needs repair
@@ -51,8 +51,8 @@ that lock.
 
 `install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
 lock and the store — inside the current project instead of your home directory. It is read in
-every position after the install directory: `install <dir> --project`, `install <dir> --project
---target codex` and `install <dir> --target codex --project` all exit `0`, put both roots under the
+every position after the install directory: `install <dir> --project --confirm`, `install <dir> --project
+--target codex --confirm` and `install <dir> --target codex --project --confirm` all exit `0`, put both roots under the
 project and leave your home untouched. The one ordering the usage line does not print is refused
 rather than guessed at: `install --project <dir>`, with the flag ahead of the directory, exits `5`
 and writes nothing.
@@ -92,7 +92,7 @@ args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 ## Viewing what is installed
 
 `list` walks every harness target and prints one line per artifact, `name`, `harness`, `state`.
-This is the real output of `install <path/to/your-skill> --target claude-code,codex` followed by
+This is the real output of `install <path/to/your-skill> --target claude-code,codex --confirm` followed by
 `list`, for a skill directory named `skill`:
 
 ```text
