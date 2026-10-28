@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, readTree, treeDigest } from "../../core/src/store.js";
+import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { Journal } from "../../core/src/journal.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
@@ -75,9 +75,9 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
  * Rule 25, the one exception: a destination the state holds no record of but whose bytes the lock's
  * matching entry vouches for (same harness, same digest) is a version-1 install, reconciled here so
  * the operator can still reinstall or repair it. A destination with no record and no such entry is
- * somebody else's: exit 2 and write nothing. Drifted bytes of an owned destination stay replaceable —
- * that is "changed", the same code — because `doctor` only ever tells the operator to "reinstall to
- * repair", and refusing would leave no way to follow that advice.
+ * somebody else's: exit 2 and write nothing. Drifted bytes of an owned destination stay replaceable:
+ * that is "changed", the same code, because the destination is already the hub's and replacing it
+ * takes nothing from anybody.
  */
 function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, state: UserState | null, newDigest: string): { dest: string; id: string } | null {
   for (const { dest, id } of dests) {
@@ -298,8 +298,49 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const rows = readRows();
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
-      for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} — reinstall to repair`);
+      for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name}${r.scope === "project" ? " --project" : ""}`);
       return bad.some((r) => r.state === "drift") ? EXIT.drift : EXIT.missing;
+    }
+    case "repair": {
+      const name = rest[0];
+      if (!name) { deps.out("repair requires an artifact name"); return EXIT.needsHuman; }
+      const entry = locks[scope].entries.find((e) => e.name === name);
+      if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
+      // The store is opened only once the name and the entry are known: a refused verb still leaves
+      // no directory behind (D-10).
+      const store = new Store(join(stateRoot(deps, scope), "store"));
+      const record = store.readTreeRecord(entry.digest);
+      if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
+      const files: TreeFile[] = record.map((f) =>
+        f.mode === "symlink"
+          ? { path: f.path, mode: "symlink", target: f.target ?? "" }
+          : { path: f.path, mode: "file", content: store.get(f.digest!) ?? new Uint8Array() },
+      );
+      // The record has to reproduce the tree the lock pinned; one that does not is not a repair.
+      if (treeDigest(files) !== entry.digest) { deps.out(`the stored tree no longer matches ${name}'s digest`); return EXIT.needsHuman; }
+      const opts = { home: deps.home, projectRoot: deps.projectRoot };
+      // Every destination is validated before the first write, so a refused one cannot leave a
+      // half-repair behind.
+      const destinations: { adapter: NonNullable<ReturnType<typeof adapterById>>; target: InstallTarget; dest: string }[] = [];
+      for (const id of entry.targets) {
+        const adapter = adapterById(id);
+        if (!adapter) continue;
+        for (const target of adapter.targets(scope, opts)) {
+          const dest = join(target.base, name);
+          if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
+          destinations.push({ adapter, target, dest });
+        }
+      }
+      for (const { adapter, target, dest } of destinations) {
+        // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+        // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
+        const tmp = join(target.base, `.hub-${randomUUID()}`);
+        await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
+        rmSync(dest, { recursive: true, force: true });
+        renameSync(tmp, dest);
+      }
+      deps.out(`repaired ${name}`);
+      return EXIT.clean;
     }
     case "export": {
       const out = flag("--out") ?? "dist";
@@ -322,7 +363,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--project] | doctor [--scope ...] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
+      deps.out("usage: install <dir> --target <ids> [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--project] | doctor [--scope ...] | repair <name> [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }

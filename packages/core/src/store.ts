@@ -5,6 +5,8 @@ import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
 export type TreeFile = { path: string; mode: "file" | "symlink"; content?: Uint8Array; target?: string };
+/** The replayable record of one tree: each file's blob digest, each link's target (finding 9). */
+export type TreeRecord = { path: string; mode: "file" | "symlink"; digest?: Digest; target?: string }[];
 
 const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest("hex");
 
@@ -64,10 +66,26 @@ export class Store {
   /** Delegates to the one digest above, so an install and a verify hash the same preimage. */
   treeDigest(files: TreeFile[]): Digest { return treeDigest(files); }
   putTree(files: TreeFile[]): Digest {
-    for (const f of files) if (f.mode === "file") this.put(f.content ?? new Uint8Array());
+    const record: TreeRecord = files.map((f) =>
+      f.mode === "symlink"
+        ? { path: f.path, mode: "symlink", target: f.target ?? "" }
+        : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
+    );
     const d = this.treeDigest(files);
-    if (!existsSync(join(this.root, "trees", d))) writeFileSync(join(this.root, "trees", d), JSON.stringify(files.map((f) => ({ ...f, content: undefined }))));
+    writeFileSync(join(this.root, "trees", d), JSON.stringify(record));
     return d;
+  }
+  /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
+  readTreeRecord(d: Digest): TreeRecord | null {
+    const path = join(this.root, "trees", d);
+    if (!existsSync(path)) return null;
+    try {
+      const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
+      // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
+      return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
+    } catch {
+      return null;
+    }
   }
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {

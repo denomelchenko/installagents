@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store } from "../src/store.js";
@@ -38,5 +38,31 @@ describe("Store", () => {
     const one = [{ path: "a", mode: "file" as const, content: bytes("x") }];
     const two = [{ path: "a", mode: "file" as const, content: bytes("y") }];
     expect(s.treeDigest(one)).not.toBe(s.treeDigest(two));
+  });
+  // Finding 9: a repair replays the stored tree, so the record carries each file's blob digest and
+  // each link's target. A record that names only the paths says what the tree was, not how to
+  // produce it again.
+  it("records a tree per file so a repair can replay it", () => {
+    const s = mk();
+    const files = [
+      { path: "SKILL.md", mode: "file" as const, content: bytes("# demo") },
+      { path: "alias.md", mode: "symlink" as const, target: "SKILL.md" },
+    ];
+    const d = s.putTree(files);
+    const record = s.readTreeRecord(d);
+    expect(record?.length).toBe(2);
+    const replayed = (record ?? []).map((f) =>
+      f.mode === "symlink"
+        ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
+        : { path: f.path, mode: "file" as const, content: s.get(f.digest!) ?? new Uint8Array() },
+    );
+    expect(s.treeDigest(replayed)).toBe(d);
+    expect(s.readTreeRecord("f".repeat(64))).toBeNull();
+    // A record written before the per-file digests existed cannot be replayed, and neither can a
+    // damaged one: both read as no record so the caller can refuse with a sentence.
+    writeFileSync(join(s.root, "trees", "legacy"), JSON.stringify([{ path: "SKILL.md", mode: "file" }]));
+    writeFileSync(join(s.root, "trees", "damaged"), "{ not json");
+    expect(s.readTreeRecord("legacy")).toBeNull();
+    expect(s.readTreeRecord("damaged")).toBeNull();
   });
 });

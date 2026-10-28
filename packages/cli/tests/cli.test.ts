@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -41,6 +41,72 @@ describe("cli", () => {
     w.lines = [];
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
     expect(JSON.parse(readFileSync(stateFile, "utf8")).records.some((r: { target: string }) => r.target.endsWith(w.name))).toBe(false);
+  });
+
+  // Finding 9: `doctor` told the operator to "reinstall to repair", which needs the source the
+  // damaged destination was installed from. Once that source is gone the advice cannot be followed,
+  // so the hub replays the tree it stored instead and `doctor` names the verb that exists.
+  it("repairs a destination whose source is gone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "tampered");
+    rmSync(w.skill, { recursive: true, force: true }); // the source the reinstall would read
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain(`repair ${w.name}`);
+    w.lines = [];
+    expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+  });
+
+  // F1 of the Task 1 review: the Rule 25 shape. The lock names the destination and the dated state
+  // holds no record of it, which is how a version-1 install looks. `findBlockingDest` admits it, so
+  // the repair must admit it too; the guard refused it, and doctor's advice then could not be
+  // followed for exactly that row.
+  it("repairs a destination the lock vouches for when the state record is gone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    writeFileSync(skill, "tampered");
+    rmSync(join(w.home, ".installagents", "state.json")); // a version-1 install: the lock is the only record
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain(`repair ${w.name}`);
+    w.lines = [];
+    const code = await runCli(["repair", w.name], deps(w));
+    expect(w.lines.join("\n")).not.toContain("not ours");
+    expect(code).toBe(EXIT.clean);
+    expect(readFileSync(skill, "utf8")).toBe("# demo");
+  });
+
+  // The record format changed under installs made before it: their tree entries carry no per-file
+  // digests. `repair` must refuse those with a sentence, not throw on the missing digest.
+  it("refuses to repair a tree record the hub cannot replay", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: Array<{ digest: string }> };
+    writeFileSync(join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest), JSON.stringify([{ path: "SKILL.md", mode: "file" }]));
+    w.lines = [];
+    expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`the store cannot replay ${w.name}'s tree; reinstall from a source`);
+  });
+
+  // F2 of the Task 1 review: the digest re-check had no case, so deleting it left the suite green.
+  // With the recorded bytes replaced in the store the reconstruction cannot equal the lock's digest,
+  // and repair must refuse before it writes anything.
+  it("refuses a repair whose stored bytes no longer match the lock", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    const blobs = join(w.home, ".installagents", "store", "blobs");
+    for (const blob of readdirSync(blobs)) writeFileSync(join(blobs, blob), "different bytes");
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    writeFileSync(skill, "tampered");
+    w.lines = [];
+    expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`the stored tree no longer matches ${w.name}'s digest`);
+    expect(readFileSync(skill, "utf8")).toBe("tampered");
   });
 
   // Finding 1 of the 2026-10-25 audit, re-measured at HEAD 97da7df: install hashed a globally
@@ -130,8 +196,8 @@ describe("cli", () => {
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign, not ours\n");
 
-    // With the same name in the lock, the destination is ours to replace — including after its
-    // bytes changed, because reinstall is the only repair `doctor` offers.
+    // With the same name in the lock, the destination is ours to replace, including after its
+    // bytes changed: drift does not make an owned artifact somebody else's.
     const locked = world();
     expect(await runCli(["install", locked.skill, "--target", "codex"], deps(locked))).toBe(EXIT.clean);
     const ours = join(locked.home, ".agents", "skills", locked.name, "SKILL.md");
@@ -194,6 +260,7 @@ describe("cli", () => {
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["repair"], deps(w))).toBe(EXIT.needsHuman);
     expect(await runCli([], deps(w))).toBe(EXIT.needsHuman);
     expect(existsSync(state)).toBe(false);
 
@@ -284,6 +351,10 @@ describe("cli", () => {
     // The sentence, not only the code: the defect is that this line claims a clean hub.
     expect(lines.join("\n")).not.toContain("ok: 0 hub entries verified");
     expect(code).toBe(EXIT.drift);
+    // F3 of the Task 1 review: the printed advice carries the scope flag that makes it runnable.
+    lines.length = 0;
+    expect(await runCli(["doctor"], projectDeps)).toBe(EXIT.drift);
+    expect(lines.join("\n")).toContain(`repair ${w.name} --project`);
   });
 
   // The other half of finding 6: a row did not say which root it was found under, so two installs
