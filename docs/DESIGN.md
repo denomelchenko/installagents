@@ -736,7 +736,7 @@ There is no loading state, and this is a decision rather than an omission.
    entry is a false statement about the machine.
 4. **404 (served).** Status 404, `h1` `No such page`, one line of explanation, one link to the
    catalog.
-7. **Exported.** The exporter writes only complete pages. If any page fails to build, the export
+5. **Exported.** The exporter writes only complete pages. If any page fails to build, the export
    aborts and the directory is not published; a half-written site is never left behind.
 
 ## 11. Focus, keyboard and motion

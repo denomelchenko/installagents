@@ -73,7 +73,7 @@ const served = { mode: "served" } as const;
  * drift and offer actions a reader cannot take (docs/DESIGN.md section 8.5).
  *
  * Every page is built before anything is written, so a render that fails aborts the export and
- * leaves no half-written site behind (docs/DESIGN.md section 10.3.7).
+ * leaves no half-written site behind (docs/DESIGN.md section 10.3.5).
  *
  * A second export into the same directory replaces what the first produced and keeps everything the
  * manifest did not name, so a stale artifact page never survives a re-export. The manifest lives in
