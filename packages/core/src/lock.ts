@@ -60,13 +60,32 @@ function isDateKey(key: string): boolean {
 }
 
 /**
+ * An ISO-8601 instant: a date, a time and a zone designator, anchored. A bare `2026-10-18` is a date and
+ * not an instant, and a URL that carries one is a URL; the `Date.parse` half keeps a string that is only
+ * shaped like an instant (month 13) out of the refusal.
+ */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** A value that is an instant, wherever the guard looks. The key rule is about names; this is about data. */
+function isDateValue(value: unknown): boolean {
+  return typeof value === "string" && ISO_INSTANT.test(value) && Number.isFinite(Date.parse(value));
+}
+
+/**
  * The lock records intent, never time: dates live in user state (`design/r-sources.md` §4.2). The rule
  * is about the lock, not only about its entries — a date parked at the top level is the same defect one
- * layer up, and it was accepted silently before this.
+ * layer up, and it was accepted silently before this. A date is also a value, not only a key spelling,
+ * so every refusal below names the field path a hand edit has to fix.
  */
 export function assertNoDates(lock: Lockfile): void {
-  for (const key of Object.keys(lock))
+  for (const [key, value] of Object.entries(lock)) {
     if (isDateKey(key)) throw new Error(`lock carries a date field: ${key}`);
-  for (const e of lock.entries)
-    if (Object.keys(e).some(isDateKey)) throw new Error(`lock entry ${e.name} carries a date field`);
+    if (isDateValue(value)) throw new Error(`lock carries a date field at ${key}: ${JSON.stringify(value)}`);
+  }
+  lock.entries.forEach((e, i) => {
+    for (const [key, value] of Object.entries(e)) {
+      if (isDateKey(key)) throw new Error(`lock entry ${e.name} carries a date field`);
+      if (isDateValue(value)) throw new Error(`lock entry ${e.name} carries a date field at entries[${i}].${key}: ${JSON.stringify(value)}`);
+    }
+  });
 }

@@ -16,11 +16,28 @@ const entry = (): LockEntry => ({
 
 const clean = (): Lockfile => ({ version: 1, entries: [entry()] });
 
+/** An instant the spec names, and the eight spellings the key rule does not know. */
+const ISO = "2026-10-18T09:00:00Z";
+const FUTURE = ["date", "time", "timestamp", "created", "modified", "when", "epoch", "updated"] as const;
+
 describe("assertNoDates", () => {
-  it("accepts a clean lock, so the refusals below are not vacuous", () => {
+  it("accepts a clean lock and the strings that only look like a date", () => {
     const lock = clean();
     expect(Object.keys(lock.entries[0]!)).toHaveLength(11);
     expect(() => assertNoDates(lock)).not.toThrow();
+
+    // The false-positive control, four positions: a version, a bare year, a URL that carries an
+    // instant, and an instant-shaped string that does not parse. None is an instant, so none is a date.
+    const lookalikes: [string, string][] = [
+      ["ref", "v2026.10.18"],
+      ["ref", "2026"],
+      ["source", "https://example.com/2026-10-18T09:00:00Z"],
+      ["ref", "2026-13-45T99:99Z"],
+    ];
+    for (const [key, value] of lookalikes) {
+      const shaped = { ...clean(), entries: [{ ...entry(), [key]: value }] } as unknown as Lockfile;
+      expect(() => assertNoDates(shaped)).not.toThrow();
+    }
   });
 
   it("refuses the `...At` entry keys it has always refused", () => {
@@ -42,6 +59,22 @@ describe("assertNoDates", () => {
   it("refuses a date-shaped key at the lock's own top level", () => {
     const lock = { ...clean(), updatedAt: "2026-10-18" } as unknown as Lockfile;
     expect(() => assertNoDates(lock)).toThrow(/date field/);
+  });
+
+  // The key rule knows two spellings; a date can arrive under any name. These are the eight the spec
+  // names, at the two levels the guard already visits, and the message must carry the field path.
+  it("refuses an ISO-8601 instant in an entry field the key rule does not know", () => {
+    for (const key of FUTURE) {
+      const lock = { ...clean(), entries: [{ ...entry(), [key]: ISO }] } as unknown as Lockfile;
+      expect(() => assertNoDates(lock)).toThrow(`carries a date field at entries[0].${key}:`);
+    }
+  });
+
+  it("refuses an ISO-8601 instant at the lock's own top level, naming the field", () => {
+    for (const key of FUTURE) {
+      const lock = { ...clean(), [key]: ISO } as unknown as Lockfile;
+      expect(() => assertNoDates(lock)).toThrow(`carries a date field at ${key}:`);
+    }
   });
 });
 
