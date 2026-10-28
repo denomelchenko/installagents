@@ -59,8 +59,11 @@ function tokensIn(slice) {
     const open = before.lastIndexOf("/*", close);
     const cmt = close > -1 && open > -1 && before.slice(close + 2).trim() === "" ? before.slice(open, close) : "";
     const flat = cmt.replace(/\s*\n\s*/g, " ");
+    // The comment contract has exactly two keys. `flat` collapses the line break between them to
+    // one space, so a `\s{2,}[a-z]+:` terminator can never match; each key ends at the other one.
     const grab = (k) => {
-      const r = new RegExp(`${k}:\\s*([\\s\\S]*?)(?=\\s{2,}[a-z]+:|$)`).exec(flat);
+      const ends = ["purpose", "measure"].filter((key) => key !== k).join("|");
+      const r = new RegExp(`${k}:\\s*([\\s\\S]*?)(?=\\s+(?:${ends}):|$)`).exec(flat);
       return r ? r[1].replace(/\s+/g, " ").trim() : "";
     };
     out.push({ name: m[1], value: m[2].replace(/\s+/g, " ").trim(), purpose: grab("purpose"), measure: grab("measure") });

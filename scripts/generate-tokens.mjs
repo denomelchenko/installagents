@@ -87,6 +87,17 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     // Both artifacts, because they are two views of one stylesheet and either one can drift alone.
     reportDrift(run, JSON_PATH, json);
     reportDrift(run, "docs/styleguide.html", html);
+    // Both artifacts are rendered from the model, so a purpose that swallowed its own measure
+    // sentence agrees with itself and the drift check above stays green. The comment contract
+    // gives each sentence one key; this is the case that refuses them overlapping.
+    const leaked = ["primitive", "semantic", "component"].flatMap((layer) =>
+      TOKENS[layer].filter((t) => t.measure !== "" && t.purpose.includes(t.measure)).map((t) => t.name),
+    );
+    if (leaked.length > 0) {
+      run.problems.push(
+        `${leaked.length} token(s) carry the measure sentence inside purpose (${leaked.slice(0, 3).join(", ")}${leaked.length > 3 ? `, and ${leaked.length - 3} more` : ""}); purpose holds the purpose sentence only`,
+      );
+    }
     const counts = `${TOKENS.primitive.length} primitive, ${TOKENS.semantic.length} semantic, ${TOKENS.component.length} component`;
     run.passed.push(`the token model reads ${counts} from packages/web/src/tokens.css`);
   } else {
@@ -101,7 +112,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   for (const line of run.passed) console.log(`ok   ${line}`);
   for (const line of run.problems) console.error(`FAIL ${line}`);
   if (run.problems.length > 0) {
-    console.error(`\nthe generated artifacts have drifted from packages/web/src/tokens.css; regenerate them in the same change that moved the token`);
+    console.error(`\nthe generated artifacts have drifted from packages/web/src/tokens.css, or the token model files one sentence under two keys; regenerate them in the same change that moved the token`);
   }
   process.exit(run.problems.length === 0 ? 0 : 1);
 }
