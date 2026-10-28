@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
-import { Journal } from "../../core/src/journal.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix } from "../../core/src/matrix.js";
 import { readMetadata } from "../../core/src/manifest.js";
@@ -92,7 +91,6 @@ function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile,
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [cmd, ...rest] = argv;
-  const journal = new Journal();
   const flag = (name: string): string | undefined => {
     const i = rest.indexOf(name);
     return i >= 0 ? rest[i + 1] : undefined;
@@ -307,7 +305,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       for (const { adapter, target, dest } of destinations) {
-        if (journal.owns(dest, entry.digest) || existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+        if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         forgetTarget(statePath(deps, scope), dest);
       }
       ensureLockDir();

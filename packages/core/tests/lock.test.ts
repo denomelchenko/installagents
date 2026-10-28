@@ -92,6 +92,16 @@ describe("writeLock and readLock", () => {
     expect(() => readLock(path)).toThrow(LockError);
     expect(() => readLock(path)).toThrow(/cannot read the lock/);
   });
+
+  // Moved here when the journal module was deleted: the lock's own round trip had no case.
+  it("round-trips a clean lock and carries no dates", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");
+    const lock = clean();
+    writeLock(path, lock);
+    expect(readLock(path)).toEqual(lock);
+    expect(() => assertNoDates(lock)).not.toThrow();
+    expect(() => assertNoDates({ ...lock, entries: [{ ...lock.entries[0], installedAt: "x" } as never] })).toThrow(/date field/);
+  });
 });
 
 describe("assertArtifactName", () => {
