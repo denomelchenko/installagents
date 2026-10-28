@@ -67,6 +67,29 @@ export interface PageData {
 const MODE = (mode: Mode | undefined): Mode => mode ?? "served";
 
 /**
+ * One sentence per document, taken verbatim from the copy deck: a description is a lookup, not new
+ * prose (audit finding 17). The row id is the contract. The artifact card reuses OV-02 because the
+ * deck carries no per-artifact sentence, and the failure documents use section 10's rows.
+ */
+const DESCRIPTION = {
+  overview: "Every artifact shows four trust axes, each with the raw evidence behind it.", // OV-02
+  installed: "What is installed on this machine, where it landed, and what drifted.", // OV-13
+  catalog: "Everything the hub knows, with the four trust axes on every row.", // OV-12
+  artifact: "Every artifact shows four trust axes, each with the raw evidence behind it.", // OV-02
+  doctor: "Rows that need repair on this machine.", // ER-12
+  notFound: "This address does not match a page here.", // ER-06
+  error: "The hub could not read its state. Nothing was installed, changed or removed by this render.", // ER-01, ER-02
+  noEntry: "This page needs an artifact name in its address.", // ER-10
+} as const;
+
+/**
+ * The console is mounted at the root of its own loopback origin, so the documents it answers at any
+ * address carry root-absolute paths (see `LayoutOptions.absoluteLinks`). Every other page is
+ * relative, because the export is a directory that mounts anywhere.
+ */
+const servedRoot = (path: string): string => `/${path}`;
+
+/**
  * One count with its own two words, because English does not pluralise every noun by adding an `s`:
  * `harness` is `harnesses`, and the rule that appended an `s` printed `1 harnesses` and `5 harnesss`
  * in the hero of the first page a reader sees. The words come from docs/DESIGN.md sections 8.1 and
@@ -130,7 +153,15 @@ export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
 ${section("The four axes", `<dl class="axes axes--definitions">\n${explainer}\n</dl>`)}
 ${section("Where to go next", `<ul class="next">\n${next}\n</ul>`)}`;
 
-  return layout({ title: "Agent skills and MCP servers - installagents", mode, depth: "root", body });
+  return layout({
+    title: "Agent skills and MCP servers - installagents",
+    description: DESCRIPTION.overview,
+    // The export writes index.html; the console answers / (DESIGN section 8.1).
+    canonical: href("root", mode === "exported" ? "index.html" : ""),
+    mode,
+    depth: "root",
+    body,
+  });
 }
 
 export interface InstalledOptions {
@@ -157,7 +188,14 @@ export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): s
       : emptyState({ sentence: "No artifacts are installed in any harness root on this machine." });
 
   const head = rows.length ? pageHeader("Installed") : pageHeader("Installed", caption);
-  return layout({ title: "Installed - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${content}\n</div>` });
+  return layout({
+    title: "Installed - installagents",
+    description: DESCRIPTION.installed,
+    canonical: href("root", "installed.html"),
+    mode,
+    depth: "root",
+    body: `${head}\n<div class="wrap">\n${content}\n</div>`,
+  });
 }
 
 /** The kind select offers the manifest ids, and the words the rows use come from the same table. */
@@ -246,7 +284,14 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
             sentence: "This catalog holds no artifacts yet.",
             support: "The export carries only what the exporting machine has installed.",
           });
-    return layout({ title: "Catalog - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${empty}\n</div>` });
+    return layout({
+      title: "Catalog - installagents",
+      description: DESCRIPTION.catalog,
+      canonical: href("root", "catalog.html"),
+      mode,
+      depth: "root",
+      body: `${head}\n<div class="wrap">\n${empty}\n</div>`,
+    });
   }
 
   const count = sorted.length === 1 ? "1 artifact matches." : `${sorted.length} artifacts match.`;
@@ -262,7 +307,14 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
           .join("\n");
   const next = filters.nextHref ? `\n<p class="note"><a href="${esc(filters.nextHref)}">Next 50</a></p>` : "";
 
-  return layout({ title: "Catalog - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${countLine}\n${listing}${next}\n</div>` });
+  return layout({
+    title: "Catalog - installagents",
+    description: DESCRIPTION.catalog,
+    canonical: href("root", "catalog.html"),
+    mode,
+    depth: "root",
+    body: `${head}\n<div class="wrap">\n${countLine}\n${listing}${next}\n</div>`,
+  });
 }
 
 /**
@@ -361,6 +413,9 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
 
   return layout({
     title: `${entry.name} - installagents`,
+    description: DESCRIPTION.artifact,
+    // The card sits under a/, so its own address is the file in that directory, not `../`.
+    canonical: href("root", `${encodeURIComponent(entry.name)}.html`),
     mode,
     depth: "child",
     alternate: `${entry.name}.json`,
@@ -388,12 +443,54 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
         link: { href: href("root", "installed.html"), label: "Installed matrix" },
       });
   const head = bad.length ? pageHeader("Doctor") : pageHeader("Doctor", caption);
-  return layout({ title: "Doctor - installagents", mode, depth: "root", body: `${head}\n<div class="wrap">\n${content}\n</div>` });
+  return layout({
+    title: "Doctor - installagents",
+    description: DESCRIPTION.doctor,
+    canonical: href("root", "doctor.html"),
+    mode,
+    depth: "root",
+    body: `${head}\n<div class="wrap">\n${content}\n</div>`,
+  });
 }
 
-/** llms.txt: the machine readable index, with the handle the copy deck fixes (copy-deck LLM-03). */
+/**
+ * llms.txt: the machine readable index, with the handle the copy deck fixes (copy-deck LLM-01 to
+ * LLM-03). The deck's first line and summary are kept verbatim and the only addition is the link:
+ * an agent that reads this file can follow it to the card instead of reconstructing the address.
+ * The links are root-absolute because this file is not a page and carries no relative shell.
+ */
 export function llmsTxt(entries: LockEntry[]): string {
-  return ["# installagents", "", "Artifacts known to this hub:", ...entries.map((e) => `- ${e.name} (${e.kind}) - ${e.digest.slice(0, 12)}...`), ""].join("\n");
+  const lines = ["# installagents", "", "Artifacts known to this hub:", ""];
+  for (const e of entries) lines.push(`- [${e.name}](/a/${encodeURIComponent(e.name)}.html) (${e.kind}) - ${e.digest.slice(0, 12)}...`);
+  return `${lines.join("\n")}\n`;
+}
+
+// shortcut: the sitemap protocol expects absolute <loc> values and robots.txt an absolute Sitemap
+// URL, and the export carries no origin, so both carry site-relative paths; upgrade when the export
+// learns its own origin.
+/**
+ * sitemap.xml: every exported page, one entry each. The paths are relative like every other link
+ * this surface emits, because the export has no origin: it is a directory that is opened from disk
+ * or hosted under a project path. A publisher that knows its own origin prefixes the locations.
+ */
+export function sitemapXml(pages: readonly string[]): string {
+  const urls = pages.map((page) => `<url><loc>${esc(href("root", page))}</loc></url>`).join("\n");
+  return `<?xml version="1.0" encoding="utf-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls}\n</urlset>\n`;
+}
+
+/** robots.txt: everything here is public, and the sitemap is named where a crawler looks for it. */
+export function robotsTxt(): string {
+  return `User-agent: *\nAllow: /\n\nSitemap: ${href("root", "sitemap.xml")}\n`;
+}
+
+/**
+ * catalog.json: the lock's entries as the array `hub_search` returns, so an agent can read the
+ * catalog as data instead of scraping the page. There is no shared serialiser: `hub_search` builds
+ * the shape inline (packages/mcp/src/tools.ts), so this is its second copy, and the two move
+ * together.
+ */
+export function catalogJson(entries: LockEntry[]): string {
+  return `${JSON.stringify(entries.map((e) => ({ name: e.name, kind: e.kind, digest: e.digest, installedFor: e.targets })), null, 2)}\n`;
 }
 
 /** The per-artifact JSON-LD document, served and written on export next to the card. */
@@ -404,22 +501,26 @@ export function jsonLd(entry: LockEntry): string {
 /**
  * The 404 document: an unknown address is answered, not redirected (DESIGN section 10.3.4).
  *
- * It is served at addresses with no common depth — `site.ts` answers `/a/<name>.html` and
- * `/a/<name>.json` for an unknown name, any unmatched `/a/…`, and the switch's default for anything
- * else — so its shell links are absolute rather than relative (see `layout`'s `absoluteLinks`). A
- * relative shell was measured pointing at `/a/catalog.html` from `/a/x.html`. Absolute is what
- * resolves from every one of those addresses, and it is safe here because this document is never
- * written to the export: `exportSite` writes index.html, installed.html, catalog.html, llms.txt and
- * `a/<name>.{html,json}` only. `depth` stays "root" as the document's nominal position for readers
- * of this code; the shell ignores it while `absoluteLinks` is set.
+ * It is delivered two ways, and they need opposite link forms. The console answers it for every
+ * unmatched address (an unknown `/a/<name>.html`, any unmatched `/a/...`, and the switch's default),
+ * addresses with no common depth, so the served copy carries absolute shell links (see `layout`'s
+ * `absoluteLinks`); a relative shell was measured pointing at `/a/catalog.html` from `/a/x.html`.
+ * The export writes it as one file at the site root, so the exported copy is relative like every
+ * other exported page and still resolves under the project path a static host mounts it at.
+ * `depth` stays "root" as the document's nominal position for readers of this code.
  */
 export function notFoundPage(mode: Mode = "served"): string {
+  const served = mode === "served";
+  const catalog = served ? servedRoot("catalog.html") : href("root", "catalog.html");
   return layout({
     title: "No such page - installagents",
+    description: DESCRIPTION.notFound,
+    // The console answers the document itself at /404.html; the export writes that file.
+    canonical: served ? servedRoot("404.html") : href("root", "404.html"),
     mode,
     depth: "root",
-    absoluteLinks: true,
-    body: `${pageHeader("No such page")}\n<div class="wrap">\n<p>This address does not match a page here.</p>\n<p><a href="/catalog.html">Catalog</a></p>\n</div>`,
+    absoluteLinks: served,
+    body: `${pageHeader("No such page")}\n<div class="wrap">\n<p>This address does not match a page here.</p>\n<p><a href="${esc(catalog)}">Catalog</a></p>\n</div>`,
   });
 }
 
@@ -434,6 +535,9 @@ export function notFoundPage(mode: Mode = "served"): string {
 export function stateErrorPage(message: string, mode: Mode = "served"): string {
   return layout({
     title: "The hub could not read its state - installagents",
+    description: DESCRIPTION.error,
+    // A failure has no address of its own, so the console root is the only address it can name.
+    canonical: mode === "served" ? servedRoot("") : href("root", ""),
     mode,
     depth: "root",
     absoluteLinks: true,
@@ -450,6 +554,10 @@ ${definitions([{ label: "Next command", value: COMMANDS.doctor }])}
 export function noEntryPage(mode: Mode = "served"): string {
   return layout({
     title: "Artifact - installagents",
+    description: DESCRIPTION.noEntry,
+    // The dispatcher is this document's only path, so it has no address of its own: the root is
+    // the one address it can name.
+    canonical: mode === "served" ? servedRoot("") : href("root", ""),
     mode,
     depth: "child",
     body: `${pageHeader("Artifact")}
@@ -482,6 +590,9 @@ export function renderPage(name: string, data: PageData = {}): string {
     default:
       return layout({
         title: `${name} - installagents`,
+        // Another form of the missing address: the document says which name was asked for instead.
+        description: DESCRIPTION.notFound,
+        canonical: mode === "served" ? servedRoot("") : href("root", ""),
         mode,
         depth: "root",
         body: `${pageHeader(`No page named ${name}`)}

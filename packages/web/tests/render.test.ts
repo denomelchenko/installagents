@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   artifactPage,
+  catalogJson,
   catalogPage,
   doctorPage,
   installedPage,
   jsonLd,
   llmsTxt,
+  noEntryPage,
   notFoundPage,
   overviewPage,
   renderPage,
+  robotsTxt,
+  sitemapXml,
   stateErrorPage,
 } from "../src/render.js";
 
@@ -28,7 +32,8 @@ describe("render", () => {
   it("shows trust axes with evidence, never a single badge", () => {
     const html = artifactPage(entry, { format: { ok: true, evidence: "e1" }, scanned: { ok: false, evidence: "e2" } });
     expect(html).toContain("e1"); expect(html).toContain("e2");
-    expect(html).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex");
+    // D-28: the printed command runs as printed, so it carries the flag the CLI now requires.
+    expect(html).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex --confirm");
   });
 
   // Finding 14: a lock's `ref` is never a shell command. The Reference row still prints it, as
@@ -43,7 +48,7 @@ describe("render", () => {
     expect(command).toContain("&lt;path/to/artifact&gt;");
   });
   it("emits llms.txt and JSON-LD", () => {
-    expect(llmsTxt([entry])).toContain("demo (skill)");
+    expect(llmsTxt([entry])).toContain("[demo](/a/demo.html) (skill)");
     expect(JSON.parse(jsonLd(entry)).identifier).toBe(entry.digest);
   });
 });
@@ -91,6 +96,80 @@ describe("catalogue, doctor and the dispatcher", () => {
   });
 });
 
+// Finding 17: the export said nothing about itself to a crawler or a link preview, and llms.txt was
+// a list of bare names. Every document now states one sentence and its own address, and the index
+// links each artifact to its card (docs/agents/audits/2026-10-25-installagents-full-audit.md).
+describe("discovery: a description, a canonical, an index with links", () => {
+  it("describes every page and links the catalog from llms.txt", () => {
+    const html = catalogPage([entry], { mode: "exported" });
+    expect(html).toContain('<meta name="description"');
+    expect(html).toContain('<link rel="canonical"');
+    const txt = llmsTxt([entry]);
+    expect(txt.startsWith("# ")).toBe(true);
+    expect(txt).toContain(`(/a/${entry.name}.html)`);
+  });
+
+  it("names its own address in the form its delivery uses", () => {
+    // Exported: a file in a directory, opened from disk or hosted under a project path.
+    expect(catalogPage([entry], { mode: "exported" })).toContain('<link rel="canonical" href="./catalog.html">');
+    expect(overviewPage([], "exported")).toContain('<link rel="canonical" href="./index.html">');
+    expect(artifactPage(entry, {}, { mode: "exported" })).toContain('<link rel="canonical" href="./demo.html">');
+    // The exported 404 is a file at the site root, so its own address is relative too.
+    expect(notFoundPage("exported")).toContain('<link rel="canonical" href="./404.html">');
+    // Served: the console's own address for the same page, and the root for the overview.
+    expect(overviewPage([], "served")).toContain('<link rel="canonical" href="./">');
+    expect(installedPage([], { mode: "served" })).toContain('<link rel="canonical" href="./installed.html">');
+    // The two documents answered at whatever address was asked cannot be relative (see `absoluteLinks`).
+    expect(notFoundPage("served")).toContain('<link rel="canonical" href="/404.html">');
+    expect(stateErrorPage("boom", "served")).toContain('<link rel="canonical" href="/">');
+  });
+
+  it("gives every document a description and a canonical, in every mode it has", () => {
+    const documents = [
+      overviewPage([row], "served"),
+      overviewPage([row], "exported"),
+      installedPage([row], { mode: "served" }),
+      installedPage([row], { mode: "exported" }),
+      catalogPage([entry], { mode: "served" }),
+      catalogPage([entry], { mode: "exported" }),
+      artifactPage(entry, {}, { mode: "served" }),
+      artifactPage(entry, {}, { mode: "exported" }),
+      doctorPage([row], { mode: "served" }),
+      notFoundPage("served"),
+      notFoundPage("exported"),
+      stateErrorPage("boom", "served"),
+      noEntryPage("served"),
+      renderPage("zebra", { mode: "served" }),
+    ];
+    for (const html of documents) {
+      expect(html).toMatch(/<meta name="description" content="[^"]+">/);
+      expect(html).toMatch(/<link rel="canonical" href="[^"]*">/);
+    }
+  });
+
+  it("writes llms.txt as a heading, a summary and one link per artifact", () => {
+    const txt = llmsTxt([entry]);
+    // LLM-01 and LLM-02 are the deck's own strings; the artifact line gains the link and nothing else.
+    expect(txt.split("\n")[0]).toBe("# installagents");
+    expect(txt).toContain("Artifacts known to this hub:");
+    expect(txt).toContain("- [demo](/a/demo.html) (skill) - aaaaaaaaaaaa...");
+    expect(llmsTxt([]).startsWith("# ")).toBe(true);
+  });
+
+  it("lists every exported page in a sitemap, and names the sitemap in robots.txt", () => {
+    const xml = sitemapXml(["index.html", "catalog.html", "a/demo.html"]);
+    for (const page of ["index.html", "catalog.html", "a/demo.html"]) expect(xml).toContain(`<loc>./${page}</loc>`);
+    expect(xml.startsWith('<?xml version="1.0" encoding="utf-8"?>')).toBe(true);
+    expect(robotsTxt()).toContain("User-agent: *");
+    expect(robotsTxt()).toContain("Sitemap: ./sitemap.xml");
+  });
+
+  it("serialises the catalog in the shape hub_search returns", () => {
+    // The array `hub_search` returns: name, kind, digest and the install targets of each artifact.
+    expect(JSON.parse(catalogJson([entry]))).toEqual([{ name: "demo", kind: "skill", digest: entry.digest, installedFor: ["codex"] }]);
+  });
+});
+
 // F-3 and F-6: a document's links must resolve from the address that document is actually delivered
 // at. This is the class the delivered revision shipped — a call site passing the wrong `depth`, which
 // put the artifact card's links one directory too high, and root-absolute links in every exported
@@ -100,9 +179,9 @@ describe("every document's links resolve from its own address", () => {
   // is mounted under a project path here, which is the case a root-absolute link cannot survive.
   const MOUNT = "/repo";
   const EXPORTED = new Set(
-    ["/", "/catalog.html", "/installed.html", "/llms.txt", "/a/demo.html", "/a/demo.json"].map((p) => `${MOUNT}${p === "/" ? "/" : p}`),
+    ["/", "/index.html", "/catalog.html", "/installed.html", "/llms.txt", "/a/demo.html", "/a/demo.json", "/404.html"].map((p) => `${MOUNT}${p === "/" ? "/" : p}`),
   );
-  const SERVED = new Set(["/", "/catalog.html", "/installed.html", "/llms.txt", "/doctor.html", "/a/demo.html", "/a/demo.json"]);
+  const SERVED = new Set(["/", "/404.html", "/catalog.html", "/installed.html", "/llms.txt", "/doctor.html", "/a/demo.html", "/a/demo.json"]);
 
   const linksOf = (html: string, from: string): { raw: string; resolved: string }[] => {
     const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
@@ -117,6 +196,8 @@ describe("every document's links resolve from its own address", () => {
     ["installed.html", `https://host${MOUNT}/installed.html`, installedPage([row], { mode: "exported" })],
     ["catalog.html", `https://host${MOUNT}/catalog.html`, catalogPage([entry], { mode: "exported" })],
     ["a/demo.html", `https://host${MOUNT}/a/demo.html`, artifactPage(entry, { format: { ok: true, evidence: "e" } }, { mode: "exported" })],
+    // The 404 is a file in the export from now on (finding 17), so it obeys the same rule as a page.
+    ["404.html", `https://host${MOUNT}/404.html`, notFoundPage("exported")],
   ];
 
   for (const [name, address, html] of exported) {

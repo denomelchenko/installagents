@@ -266,4 +266,60 @@ describe("site", () => {
     expect(code).toBe(EXIT.needsHuman);
     expect(readdirSync(parent).some((f) => f.startsWith("escaped."))).toBe(false);
   });
+
+  // Finding 17: the export is not only pages. These files are what a crawler and an agent read
+  // instead of scraping the HTML, and the console answers the two that are also routes.
+  it("exports a sitemap, a robots file, a 404 and a JSON index", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    const { files } = exportSite(deps, out);
+    expect(files).toEqual(expect.arrayContaining(["sitemap.xml", "robots.txt", "404.html", "catalog.json"]));
+    expect(readFileSync(join(out, "robots.txt"), "utf8")).toContain("Sitemap:");
+  });
+
+  it("lists the exported pages in the sitemap, and the 404 is not one of them", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const xml = readFileSync(join(out, "sitemap.xml"), "utf8");
+    for (const page of ["index.html", "installed.html", "catalog.html"]) expect(xml).toContain(`<loc>./${page}</loc>`);
+    expect(xml).toContain(`<loc>./a/${deps.name}.html</loc>`);
+    expect(xml).not.toContain("404.html");
+  });
+
+  it("writes the catalog as the array hub_search returns", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const parsed = JSON.parse(readFileSync(join(out, "catalog.json"), "utf8")) as Array<Record<string, unknown>>;
+    expect(parsed.map((entry) => entry["name"])).toEqual([deps.name]);
+    expect(Object.keys(parsed[0] ?? {}).sort()).toEqual(["digest", "installedFor", "kind", "name"]);
+  });
+
+  it("exports a 404 document whose links are relative, like every exported page", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const html = readFileSync(join(out, "404.html"), "utf8");
+    expect(html).toContain("No such page");
+    const links = resolvedLinks(html, "https://host/404.html");
+    expect(links.length).toBeGreaterThan(0);
+    expect(links.every((link) => !link.raw.startsWith("/"))).toBe(true);
+  });
+
+  it("serves the 404 document and the catalog index at the addresses the export uses", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const { url, close } = await serveSite(deps, 0);
+    const notFound = await fetch(new URL("/404.html", url));
+    expect(notFound.status).toBe(200);
+    expect(await notFound.text()).toContain("No such page");
+    const index = await fetch(new URL("/catalog.json", url));
+    expect(index.status).toBe(200);
+    expect(index.headers.get("content-type")).toContain("application/json");
+    // One renderer, two deliveries: the console answers the bytes the export wrote.
+    expect(await index.text()).toBe(readFileSync(join(out, "catalog.json"), "utf8"));
+    await close();
+  });
 });

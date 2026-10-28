@@ -103,13 +103,19 @@ export const COMMANDS = {
   doctor: "node dist/cli/src/bin.js doctor",
 } as const;
 
-/** One command line, from the same data every other command comes from. */
+/**
+ * One command line, from the same data every other command comes from.
+ *
+ * The printed form carries `--confirm` because since D-28 the CLI refuses a write without it and
+ * exits 5. A command a page prints must run as printed (docs/DESIGN.md section 8.4): the flag is
+ * part of the command, not an instruction beside it.
+ */
 export function installCommand(ref: string, targets: readonly string[]): string {
   // A lock value is never shell input: `ref` is accepted and ignored, so no quoting rule can be
   // wrong later. The artifact's own reference is printed as text by its Reference row instead.
   void ref;
   const target = targets.length ? targets.join(",") : "codex";
-  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${target}`;
+  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${target} --confirm`;
 }
 
 /**
@@ -294,6 +300,17 @@ export function dataValue(value: string): string {
 export interface LayoutOptions {
   /** The page's subject, then the product name: `Catalog - installagents` (copy-deck TIT rows). */
   title: string;
+  /**
+   * One sentence the document states about itself, verbatim from a copy-deck row: what a search
+   * result or a link preview shows (audit finding 17). Required, so no page can ship without one.
+   */
+  description: string;
+  /**
+   * The document's own address, relative to itself, so it resolves wherever the site is mounted: an
+   * exported file opened from disk, or a page hosted under a project path. A document answered at
+   * whatever address was asked carries the absolute form instead (see `absoluteLinks`).
+   */
+  canonical: string;
   /** Served mode adds the Doctor nav entry; the exported site has no doctor page (DESIGN 8.5). */
   mode: Mode;
   /** Where the page sits, so every link it emits is relative to it (see `href`). */
@@ -337,6 +354,8 @@ export function layout(o: LayoutOptions): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(o.title)}</title>
+<meta name="description" content="${esc(o.description)}">
+<link rel="canonical" href="${esc(o.canonical)}">
 ${alternate}${stylesheet()}
 </head>
 <body>

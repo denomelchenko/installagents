@@ -10,6 +10,7 @@ import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
 import {
   artifactPage,
+  catalogJson,
   catalogPage,
   doctorPage,
   installedPage,
@@ -17,6 +18,8 @@ import {
   llmsTxt,
   notFoundPage,
   overviewPage,
+  robotsTxt,
+  sitemapXml,
   stateErrorPage,
   type CatalogFilters,
 } from "../../web/src/render.js";
@@ -64,7 +67,8 @@ const served = { mode: "served" } as const;
 
 /**
  * Export the static public site: the four public pages, one card and one JSON-LD document per
- * artifact, and llms.txt. The doctor page is not exported and that is a rule with a reason: repair
+ * artifact, and the documents a crawler or an agent reads: llms.txt, sitemap.xml, robots.txt,
+ * catalog.json and 404.html. The doctor page is not exported and that is a rule with a reason: repair
  * acts on the machine the page is read from, and a published doctor page would name the publisher's
  * drift and offer actions a reader cannot take (docs/DESIGN.md section 8.5).
  *
@@ -91,6 +95,14 @@ export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" 
     });
     files[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
+  // The discovery files (finding 17). The sitemap names every HTML page this export writes and never
+  // the 404, because an error document is not a page to index; the robots file names the sitemap;
+  // and the not-found document and the JSON index come from the same functions the console serves,
+  // so the two modes stay one renderer.
+  files["sitemap.xml"] = sitemapXml(Object.keys(files).filter((name) => name.endsWith(".html")));
+  files["robots.txt"] = robotsTxt();
+  files["404.html"] = notFoundPage("exported");
+  files["catalog.json"] = catalogJson(entries);
   mkdirSync(outDir, { recursive: true });
   // `JSON` in this module is the content type; the manifest needs the global one.
   const manifestPath = join(outDir, ".export-manifest.json");
@@ -114,6 +126,7 @@ interface Response { status: number; type: string; body: string }
 
 const HTML = "text/html; charset=utf-8";
 const JSON = "application/ld+json; charset=utf-8";
+const DATA = "application/json; charset=utf-8";
 const TEXT = "text/plain; charset=utf-8";
 
 /** The page size of the catalog: pagination appears only above fifty rows (copy-deck CA-26). */
@@ -179,6 +192,7 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
   const trustFor = (entry: LockEntry): Trust => trustStub(entry, metaFor(entry.digest), served);
 
   if (path === "/llms.txt") return { status: 200, type: TEXT, body: llmsTxt(entries) };
+  if (path === "/catalog.json") return { status: 200, type: DATA, body: catalogJson(entries) };
 
   const jsonRoute = /^\/a\/(.+)\.json$/.exec(path);
   if (jsonRoute) {
@@ -208,6 +222,9 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
       const { list, filters } = catalogRequest(entries, trustFor, url);
       return { status: 200, type: HTML, body: catalogPage(list, { mode: "served", trustFor, filters }) };
     }
+    // The document every unmatched address is answered with, at the address the export gives it.
+    case "/404.html":
+      return { status: 200, type: HTML, body: notFoundPage("served") };
     default:
       return { status: 404, type: HTML, body: notFoundPage("served") };
   }

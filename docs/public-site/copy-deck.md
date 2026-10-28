@@ -130,7 +130,7 @@ The page that answers what is on this machine, where it landed, and what drifted
 | `IN-09` | Region label for the table below 768px, aria-label | `Installed artifacts` | 32 | 19 | 2 |
 | `IN-10` | Empty state, sentence replacing the table | `No artifacts are installed in any harness root on this machine.` | 90 | 63 | 11 |
 | `IN-11` | Empty state, line before the command, served mode only | `To install one, run this from a checkout:` | 60 | 41 | 8 |
-| `IN-12` | Empty state, command line, served mode only | `node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex` | 120 | 80 | 6 |
+| `IN-12` | Empty state, command line, served mode only | `node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex --confirm` | 120 | 90 | 7 |
 | `IN-13` | State cell, target linked rather than copied | `symlink` | 16 | 7 | 1 |
 | `IN-14` | State cell, bytes match the recorded digest | `copy` | 16 | 4 | 1 |
 | `IN-15` | State cell, in the lock but not on disk | `missing` | 16 | 7 | 1 |
@@ -278,7 +278,7 @@ Criterion 10 of the spec is the point of this page: handing the work to the agen
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
-| `HND-01` | Handoff block, install command, template | `node dist/cli/src/bin.js install <path/to/artifact> --target <harness-ids>` | 120 | 74 | 6 |
+| `HND-01` | Handoff block, install command, template | `node dist/cli/src/bin.js install <path/to/artifact> --target <harness-ids> --confirm` | 120 | 84 | 7 |
 | `HND-02` | Handoff block, instruction line under the command | `Run this in your checkout, or hand it to your agent.` | 90 | 52 | 11 |
 | `HND-03` | Handoff block, label on the MCP line | `MCP` | 24 | 3 | 1 |
 | `HND-04` | Handoff block, MCP launch form | `installagents-mcp: node /absolute/path/to/installagents/dist/mcp/src/bin.js` | 120 | 75 | 3 |

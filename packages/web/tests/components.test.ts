@@ -17,9 +17,11 @@ import {
 import { catalogPage } from "../src/render.js";
 import type { MatrixRow } from "../../core/src/matrix.js";
 
-/** Every internal link of a document, resolved the way a browser resolves it: against its address. */
+/** Every internal navigation link of a document, resolved the way a browser resolves it: against
+ *  its address. A head `<link>` is a relationship rather than navigation (the canonical and the
+ *  alternate JSON do not appear in the nav), so it is not part of the shell's navigable set. */
 function linksOf(html: string, from: string): { raw: string; resolved: string }[] {
-  const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
+  const refs = [...html.replace(/<link\b[^>]*>/g, "").matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
   return refs
     .filter((r) => r && !r.startsWith("#") && !/^[a-z]+:/i.test(r))
     .map((raw) => ({ raw, resolved: new URL(raw, from).pathname }));
@@ -46,7 +48,7 @@ const entry = {
 };
 
 const shell = (over: Partial<LayoutOptions> = {}): string =>
-  layout({ title: "T - installagents", mode: "exported", depth: "root", body: "<p>body</p>", ...over });
+  layout({ title: "T - installagents", description: "T", canonical: "./t.html", mode: "exported", depth: "root", body: "<p>body</p>", ...over });
 
 describe("components", () => {
   // F-6: the pure helper every page depends on. A wrong depth here is the break the delivered
@@ -128,6 +130,13 @@ describe("components", () => {
     expect(emptyState({ sentence: "s" })).not.toContain("<script");
     expect(notice("drift", "s", "child")).not.toContain("<script");
     expect(installCommand("/tmp/demo", ["codex"])).not.toContain("<script");
+  });
+
+  // D-28: a writing verb acts only when the call says `--confirm` (Task 2), so the command this
+  // surface prints carries the flag. Without it the reader's command exits 5, which is the drift
+  // between the page and the CLI that the command truth rule exists to prevent (DESIGN 8.4).
+  it("prints the install command with the confirmation flag the CLI requires", () => {
+    expect(installCommand("/tmp/demo", ["codex"])).toBe("node dist/cli/src/bin.js install <path/to/artifact> --target codex --confirm");
   });
 
   // The two call sites the depth refactor touched: both take a depth, and both must honour it.
