@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   artifactPage,
@@ -7,6 +9,7 @@ import {
   installedPage,
   notFoundPage,
   overviewPage,
+  PAGE_NAMES,
   renderPage,
   stateErrorPage,
 } from "../src/render.js";
@@ -21,6 +24,9 @@ import {
  * and the report names that limit. What it does hold is every criterion that is a property of the
  * emitted bytes or of the token sheet.
  */
+
+/** The repository root, for the product documents a page claim is checked against. */
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
 const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "drift" as const, origin: "hub" as const };
 const entry = {
@@ -177,6 +183,25 @@ describe("every document", () => {
     expect(all.match(/<a\b/g)?.length ?? 0).toBeGreaterThan(100);
     expect(documents.filter(([, html]) => html.includes('class="filters"')).length).toBeGreaterThan(0);
     expect(documents.filter(([, html]) => !html.includes('class="filters"')).length).toBeGreaterThan(0);
+  });
+});
+
+// --- the documents and the page map -------------------------------------------------------------
+
+describe("the documents and the page map", () => {
+  // Finding 16: section 14 of the design document read as a live defect list against a renderer the
+  // tree no longer has. This is the regression case for the date that closed it.
+  it("dates the renderer defect list as historical", () => {
+    const design = readFileSync(join(root, "docs/DESIGN.md"), "utf8");
+    expect(design).toContain("## 14. Renderer defects, as measured 2026-10-16 (historical)");
+    expect(design).not.toContain("Each item is a task for the implementer");
+  });
+
+  it("every page the dispatcher names has a rendered document and a route", () => {
+    for (const name of PAGE_NAMES) expect(renderPage(name, {})).toContain("<html");
+    const site = readFileSync(join(root, "packages/cli/src/site.ts"), "utf8");
+    expect(site).toContain('"/catalog.html"');
+    expect(site).toContain('"/doctor.html"');
   });
 });
 

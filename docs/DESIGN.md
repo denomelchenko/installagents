@@ -515,8 +515,8 @@ about it.
      (`installagents-mcp`, `dist/mcp/src/bin.js`). The MCP surface has no network address; printing
      one would be fiction.
    - **Command truth rule.** Every command printed here must be a command the tree implements at the
-     time the page is rendered, and it is data, never copy. At HEAD `449a844` the CLI implements
-     `install <dir> --target <ids>` and `package.json` is `"private": true`, so no
+     time the page is rendered, and it is data, never copy. At HEAD `7652a0e` the CLI implements
+     `install <dir> --target <ids> [--confirm]` and `package.json` is `"private": true`, so no
      `npx installagents ...` line may be rendered, and the spec's criterion 10 wording
      (`npx <name> add <artifact>`) is the target of the publication decision Q15, not a licence to
      print a command that does not run. Divergence D-9 records the measurement.
@@ -842,40 +842,12 @@ palette, and all are checkable in the stylesheet:
    `Installed - installagents`, `Doctor - installagents`, and `<artifact name> - installagents` for
    an artifact. `llms.txt` begins with `# installagents`.
 
-## 14. Where the current renderer disagrees with this document
+## 14. Renderer defects, as measured 2026-10-16 (historical)
 
-Measured at HEAD `daacae7` and against the working tree on 2026-10-16 at 19:11. Each item is a task
-for the implementer of `packages/web`. This section is a defect list, not a specification.
-
-Two things changed under this document while it was being written, and both are recorded rather than
-assumed. `packages/web/tests/render.test.ts` now imports `catalogPage`, `doctorPage` and `renderPage`
-and passes 7 of 7 tests: those three exports exist in the working tree, and sections 8.3, 8.5 and 10.3
-were written to agree with what the tests assert they do. The tests freeze a floor, not this document.
-The last column of the table says which: a row marked "frozen" is asserted by a test and a row marked
-"not frozen" is required here and is covered by nothing, so it can regress without a red test.
-
-| # | Where | What the document requires | What the tree does today | Frozen by a test |
-| --- | --- | --- | --- | --- |
-| 1 | `render.ts` `layout()` style block | `--border-separator` `#6b7a90` at 4.09:1 / 3.35:1 | `border-bottom: 1px solid #475569`, 2.36:1 / 1.93:1, below the 3:1 non-text floor | not frozen |
-| 2 | `render.ts` `layout()` | a 3px focus ring, `--radius-container` cards, tokens as custom properties in one authored stylesheet | no focus rule (the native ring only), no cards, no tokens; a single inline style block | not frozen |
-| 3 | `render.ts` `artifactPage()` | four axes as separate elements, closed state vocabulary, evidence verbatim | four table rows, but `yes` / `no` in a `reached` column, which carries no scope and is not the closed vocabulary | evidence text frozen; the vocabulary is not |
-| 4 | `render.ts` `artifactPage()` | the command line must be a command the tree implements | prints `npx installagents add demo`; the CLI implements `install <dir> --target <ids>` and the package is private (D-9) | frozen, and the frozen string is the wrong one |
-| 5 | `render.ts` `llmsTxt()` | no em dash in any visible string; the full digest | an em dash between the name and a 12-character digest prefix | not frozen |
-| 6 | `render.ts` `installedPage()` | `Origin` as its own column, a mode caption, home-relative paths in export, a focusable scroll region | origin is folded into the state cell as `(not ours)`, no caption, absolute paths, no scroll region | two strings frozen, the rest not |
-| 7 | `render.ts` `overviewPage()` | a state line plus a hero with a call to action and the four-axis explainer | one `<p>` with three bold numbers and a two-item list | the word `drifted` only |
-| 8 | `render.ts` `catalogPage()` | section 8.3: per row the name, kind, licence, a labelled digest prefix with a visible ellipsis, and the four axes; a filter form in served mode; the complete list in export mode | exists and lists the name, kind, a bare 12-character digest prefix and the targets. The licence and the four axes are absent, the prefix carries no label and no ellipsis, there is no filter form, and the page prints `npx installagents add <name>`, which item 4 covers. `site.ts` writes no `catalog.html` and serves no `/catalog.html` | name, kind and prefix frozen; the rest not |
-| 9 | `render.ts` `doctorPage()` | section 8.5: repair rows only, a `Next step` command per row, a mode caption, and the literal `Nothing to repair` when none need repair | exists and filters to `drift` and `missing`, states `Nothing to repair`, but has no `Next step` column and no mode caption, and `site.ts` does not serve `/doctor.html` | the filter and the phrase frozen |
-| 10 | `render.ts` `renderPage()` | section 8: five names, an unknown name echoed with the closed list, and `No artifact was given` for an artifact call with no entry | matches the document on all three, and exposes `PAGE_NAMES` as the single source of the list | frozen |
-| 11 | `site.ts` | `catalog.html` and `doctor.html` served, `a/<name>.json` served on `/a/<name>.json`, a 404 document, a 500 error document | neither page is routed; the JSON file is written on export but not served; every unknown path falls through to the overview | not frozen |
-| 12 | `render.ts` `layout()` | `<main id="content">`, a skip link, a nav landmark, a footer | `<h1>` and body content directly in `<body>` | not frozen |
-| 13 | `docs/a11y.md` | this document's measured values | records `#f8fafc` on `#0f172a` as about 16.9:1 and muted as about 7.0:1; the recomputed values are 17.06:1 and 6.96:1, so the report's approximations are replaced by the exact numbers when it is next revised | not frozen |
-
-Items 8, 9 and 11 are the ones the tests cannot catch, because the tests assert a floor. Closing them
-belongs to the same work that closes items 1 to 7, and none of it is a change to the contract in this
-document.
-
-Changing item 4 changes the string asserted in `packages/web/tests/render.test.ts`; the test and the
-page change in the same commit, and the honest choice is the command that runs.
+This section recorded thirteen disagreements between this document and `packages/web`. Eleven were
+fixed by 2026-10-24, renderer row 5 is half-fixed (the em dash is gone, the twelve-character digest
+prefix remains) and row 10 never reproduced. The section is kept for the record and is not a task
+list; a new disagreement is added to `docs/agents/AGENT-DEFECTS.md`, not here.
 
 ## 15. Out of scope
 
