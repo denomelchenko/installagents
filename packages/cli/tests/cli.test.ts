@@ -87,12 +87,37 @@ describe("cli", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     for (const verb of WRITE_VERBS) {
       if (verb === "update") continue; // no CLI verb: `update` is answered by the hub_update tool
-      if (verb === "repair") continue; // routed through the door by the next change
       w.lines = [];
       const argv = verb === "install" ? ["install", w.skill, "--target", "codex"] : [verb, w.name];
       expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
       expect(w.lines.join("\n")).toContain(`would ${verb} ${w.name} `);
     }
+  });
+
+  it("refuses to repair without a confirmation and leaves the damaged copy alone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    writeFileSync(join(dest, "SKILL.md"), "# damaged");
+    w.lines = [];
+    expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`would repair ${w.name} into`);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# damaged");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("prints advice the repair verb accepts", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "# damaged");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    const advice = w.lines.find((l) => l.includes("run repair"))!;
+    const argv = advice.slice(advice.indexOf("repair")).split(" ").filter((t) => t && t !== "--project");
+    w.lines = [];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
   });
 
   // Finding 9: `doctor` told the operator to "reinstall to repair", which needs the source the
@@ -107,7 +132,7 @@ describe("cli", () => {
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     expect(w.lines.join("\n")).toContain(`repair ${w.name}`);
     w.lines = [];
-    expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
     w.lines = [];
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
@@ -127,7 +152,7 @@ describe("cli", () => {
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     expect(w.lines.join("\n")).toContain(`repair ${w.name}`);
     w.lines = [];
-    const code = await runCli(["repair", w.name], deps(w));
+    const code = await runCli(["repair", w.name, "--confirm"], deps(w));
     expect(w.lines.join("\n")).not.toContain("not ours");
     expect(code).toBe(EXIT.clean);
     expect(readFileSync(skill, "utf8")).toBe("# demo");
@@ -406,7 +431,7 @@ describe("cli", () => {
     // F3 of the Task 1 review: the printed advice carries the scope flag that makes it runnable.
     lines.length = 0;
     expect(await runCli(["doctor"], projectDeps)).toBe(EXIT.drift);
-    expect(lines.join("\n")).toContain(`repair ${w.name} --project`);
+    expect(lines.join("\n")).toContain(`repair ${w.name} --confirm --project`);
   });
 
   // The other half of finding 6: a row did not say which root it was found under, so two installs

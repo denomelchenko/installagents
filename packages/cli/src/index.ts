@@ -319,7 +319,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const rows = readRows();
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
-      for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name}${r.scope === "project" ? " --project" : ""}`);
+      for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
       return bad.some((r) => r.state === "drift") ? EXIT.drift : EXIT.missing;
     }
     case "repair": {
@@ -351,6 +351,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
           destinations.push({ adapter, target, dest });
         }
+      }
+      // Same floor as install: the destinations are named, nothing is replaced until the call says so.
+      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest) }, { confirmed });
+      if (!answer.allowed) {
+        deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
+        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+        return EXIT.needsHuman;
       }
       for (const { adapter, target, dest } of destinations) {
         // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
@@ -384,7 +391,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
+      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> --confirm [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }
