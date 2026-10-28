@@ -6,8 +6,8 @@ import { dirname } from "node:path";
  *
  * The plan's Task 6 fixes the split — `Lockfile` carries 11 fields and **no dates**, because
  * "дати живуть у стані користувача" — and names `ownership(target): "hub" | "foreign"` as the
- * answer the task must give. `Journal` cannot give that answer across invocations: its transactions
- * live in a `Map` built per call, so a later process sees nothing. This module is the durable half.
+ * answer the task must give. A transaction map built per invocation cannot give that answer: it
+ * sees nothing a later process recorded. This module is the durable half.
  *
  * The plan writes `ownership(target: InstallTarget)`; an `InstallTarget` names a harness root, not
  * an artifact, so the durable key here is the destination the adapter actually wrote —
@@ -61,8 +61,8 @@ export function recordIntent(path: string, target: string, digest: string, at: s
 
 /**
  * Commit the intent for `target`, and only when the bytes on disk hash to the digest that intent
- * recorded. A mismatch leaves the intent uncommitted — changed bytes are not ours to claim — which
- * is the durable twin of `Journal.commit`'s digest check. Returns whether ownership was granted.
+ * recorded. A mismatch leaves the intent uncommitted — changed bytes are not ours to claim — the
+ * durable form of the digest check a commit applies. Returns whether ownership was granted.
  */
 export function commitIntent(path: string, target: string, appliedDigest: string, at: string = new Date().toISOString()): boolean {
   const state = readState(path);
