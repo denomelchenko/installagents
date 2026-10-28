@@ -39,7 +39,10 @@ export class Allowed {
 
 /** The only minting site. Not exported: an exported factory would hand the brand back to every caller. */
 function mint(): Allowed {
-  return new Allowed("confirmation");
+  // A private constructor is callable only inside the class body, so the single minting site names it
+  // through one local cast; nothing outside this function can.
+  const Mint = Allowed as unknown as new (by: "confirmation") => Allowed;
+  return new Mint("confirmation");
 }
 
 export type WriteAnswer = Allowed | Refusal;
