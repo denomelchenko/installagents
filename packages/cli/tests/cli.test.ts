@@ -631,3 +631,45 @@ describe("the grant", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 });
+
+describe("authorize at a terminal", () => {
+  const grantPath = (w: World): string => join(w.home, ".installagents", "grant.json");
+  const terminal = (w: World, answer: () => string) => ({ ...deps(w), isTTY: true, ask: async () => answer() });
+
+  it("writes the grant the person confirmed, and the next write obeys it", async () => {
+    const w = world();
+    const d = terminal(w, () => w.skill);
+    const exit = await runCli([
+      "authorize", "--source", w.skill, "--targets", "codex", "--operations", "install", "--expires", "2030-01-01T00:00:00.000Z",
+    ], d);
+    expect(exit).toBe(EXIT.clean);
+    const grant = JSON.parse(readFileSync(grantPath(w), "utf8")) as { version: number; sources: string[]; targets: string[]; operations: string[]; expiresAt: string; grantedAt: string };
+    expect(grant.version).toBe(1);
+    expect(grant.sources).toEqual([canonical(w.skill)]);
+    expect(grant.targets).toEqual(["codex"]);
+    expect(grant.operations).toEqual(["install"]);
+    expect(grant.expiresAt).toBe("2030-01-01T00:00:00.000Z");
+    expect(grant.grantedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(w.lines.join("\n")).toContain("until 2030-01-01");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+  });
+
+  it("refuses a mismatched answer and writes nothing", async () => {
+    const w = world();
+    const exit = await runCli(["authorize", "--source", w.skill, "--targets", "codex"], terminal(w, () => "/somewhere/else"));
+    expect(exit).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("did not match");
+    expect(existsSync(grantPath(w))).toBe(false);
+  });
+
+  it("revokes without a terminal, and the next write refuses again", async () => {
+    const w = world();
+    mkdirSync(dirname(grantPath(w)), { recursive: true });
+    writeFileSync(grantPath(w), JSON.stringify({ version: 1, sources: [w.skill], targets: ["codex"], operations: ["install"], expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z" }));
+    expect(await runCli(["authorize", "--revoke"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(grantPath(w))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+  });
+});

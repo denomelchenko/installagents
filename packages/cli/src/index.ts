@@ -11,7 +11,18 @@ import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
-export interface CliDeps { home: string; projectRoot: string; out: (line: string) => void }
+export interface CliDeps {
+  home: string;
+  projectRoot: string;
+  out: (line: string) => void;
+  /**
+   * The terminal a person grants from. A real run reads the process; a test that cannot allocate a
+   * pty (this harness has none) injects the two facts it would have observed, so the branch that
+   * writes a permission file is exercised rather than described.
+   */
+  isTTY?: boolean;
+  ask?: (question: string) => Promise<string>;
+}
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
 
 /**
@@ -197,7 +208,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.clean;
       }
       // A grant is a person's decision: an automated call can never write one through this verb.
-      if (!process.stdin.isTTY) {
+      if (!(deps.isTTY ?? process.stdin.isTTY)) {
         deps.out("authorize requires a terminal: a grant is a person's decision, not an automated call");
         return EXIT.needsHuman;
       }
@@ -218,10 +229,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const expiresAt = flag("--expires") ?? null;
       if (expiresAt !== null && Number.isNaN(Date.parse(expiresAt))) { deps.out("--expires must be an ISO 8601 instant"); return EXIT.needsHuman; }
       const root = canonical(resolve(source));
-      const { createInterface } = await import("node:readline/promises");
-      const rl = createInterface({ input: process.stdin, output: process.stdout });
-      const reply = await rl.question(`type the source path to grant ${root}: `);
-      rl.close();
+      const question = `type the source path to grant ${root}: `;
+      let reply: string;
+      if (deps.ask) {
+        reply = await deps.ask(question);
+      } else {
+        const { createInterface } = await import("node:readline/promises");
+        const rl = createInterface({ input: process.stdin, output: process.stdout });
+        reply = await rl.question(question);
+        rl.close();
+      }
       if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
       const value: Grant = { version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt, grantedAt: new Date().toISOString() };
       writeGrant(file, value);
