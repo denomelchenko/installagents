@@ -3,9 +3,9 @@ import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } fr
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix } from "../../core/src/matrix.js";
+import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { readMetadata } from "../../core/src/manifest.js";
-import { commitIntent, forgetTarget, ownership, readState, recordIntent, type UserState } from "../../core/src/state.js";
+import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
 import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -105,6 +105,17 @@ function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile,
   return null;
 }
 
+/** The previous copy a failed install restores: the store already holds every blob it names. */
+function replay(store: Store, digest: string): TreeFile[] | null {
+  const record = store.readTreeRecord(digest);
+  if (!record) return null;
+  return record.map((f) =>
+    f.mode === "symlink"
+      ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
+      : { path: f.path, mode: "file" as const, content: store.get(f.digest!) ?? new Uint8Array() },
+  );
+}
+
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [cmd, ...rest] = argv;
   const flag = (name: string): string | undefined => {
@@ -125,13 +136,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const asked = bool("--project") ? "project" : flag("--scope");
   const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
   const lockFile = lockPath(deps, scope);
-  /**
-   * Called immediately before each write, so a read-only verb still leaves the caller's tree exactly
-   * as it found it (D-10's second half). On the install path `Store` creates this directory itself,
-   * because the store now lives under the same root; this guards the `remove` path, and any future
-   * caller of `writeLock` that does not build a store first.
-   */
-  const ensureLockDir = (): void => { mkdirSync(dirname(lockFile), { recursive: true }); };
   /**
    * Both locks are read before the verb — `install` re-reads its own behind the writer lock — so a
    * lock naming a path, or a document that is not one, is refused here rather than at each sink:
@@ -187,13 +191,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (by !== "grant") return;
     deps.out(`authorised by grant: ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
   };
+  /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
+  const stateAt = (which: Scope): UserState | null | undefined => {
+    try {
+      return readState(statePath(deps, which));
+    } catch (error) {
+      if (error instanceof RecordError) { deps.out(error.message); return undefined; }
+      throw error;
+    }
+  };
   /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
-  const readRows = () => {
+  const readRows = (): MatrixRow[] | null => {
+    const user = stateAt("user");
+    const project = stateAt("project");
+    if (user === undefined || project === undefined) return null;
     const rows = buildMatrix(adapters, {
       home: deps.home,
       projectRoot: deps.projectRoot,
       locks,
-      states: { user: readState(statePath(deps, "user")), project: readState(statePath(deps, "project")) },
+      states: { user, project },
     });
     return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
   };
@@ -311,38 +327,53 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // What the tree declares about itself, read once at install: the axes never re-parse.
           const meta = readMetadata(files);
           store.putMeta(digest, meta);
-          const applied: { dest: string; base: string; tmp: string }[] = [];
+          // The copy these bytes replace, so a failure can put it back: the store already holds its
+          // blobs, and a lock-only install has none.
+          const previousDigest = current.entries.find((e) => e.name === name)?.digest;
+          const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
+          const applied: { adapter: NonNullable<ReturnType<typeof adapterById>>; target: InstallTarget; dest: string; tmp: string }[] = [];
           try {
             for (const { adapter, targets: plannedTargets } of planned) {
               for (const target of plannedTargets) {
                 const dest = join(target.base, name);
                 const tmp = join(target.base, `.hub-${randomUUID()}`);
                 recordIntent(statePath(deps, scope), dest, digest);
+                applied.push({ adapter, target, dest, tmp });
                 await adapter.materialize({ name: basename(tmp), files, digest }, target);
                 // The adapter filled the temporary sibling; rename is what makes it visible.
                 // rename() cannot replace a non-empty directory, so a reinstall clears the old
-                // copy here — after the new one is complete, and before anything is committed.
+                // copy here — after the new one is complete.
                 rmSync(dest, { recursive: true, force: true });
                 renameSync(tmp, dest);
-                applied.push({ dest, base: target.base, tmp });
-                commitIntent(statePath(deps, scope), dest, digest);
               }
             }
-          } catch (error) {
-            for (const { dest, tmp } of applied) {
-              rmSync(dest, { recursive: true, force: true });
-              rmSync(tmp, { recursive: true, force: true });
-              forgetTarget(statePath(deps, scope), dest);
-            }
-            throw error;
-          }
           // Merged, never replaced: an install for one harness keeps the destinations an earlier
           // one recorded, so `remove` still reaches every copy the hub put down.
           const previous = current.entries.find((e) => e.name === name);
           const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
+          // The lock is the claim, and the state commits only after it: a claim whose lock failed
+          // would name bytes nothing can remove.
           writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+          for (const { dest } of applied) commitIntent(statePath(deps, scope), dest, digest);
           deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
           return EXIT.clean;
+          } catch (error) {
+            // Either the copy is restored or nothing is left: a failed write never costs the working
+            // install, and its own temporary sibling and intent records go with it. Recovery is best
+            // effort per destination, because the one that failed may be the one that cannot be written.
+            for (const { adapter, target, dest, tmp } of applied) {
+              try {
+                rmSync(tmp, { recursive: true, force: true });
+                rmSync(dest, { recursive: true, force: true });
+                if (previousFiles) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
+              } catch {
+                // this destination cannot be recovered; the others still are
+              }
+            }
+            if (state) writeState(statePath(deps, scope), state);
+            else rmSync(statePath(deps, scope), { force: true });
+            throw error;
+          }
         });
       } catch (error) {
         deps.out(error instanceof Error ? error.message : String(error));
@@ -351,6 +382,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "list": {
       const rows = readRows();
+      if (!rows) return EXIT.needsHuman;
       if (rest.includes("--json")) {
         const grant = grantAt(scope);
         if (grant === undefined) return EXIT.needsHuman;
@@ -362,6 +394,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "verify": {
       const rows = readRows();
+      if (!rows) return EXIT.needsHuman;
       const drift = rows.filter((r) => r.state === "drift");
       const missing = rows.filter((r) => r.state === "missing");
       if (drift.length) { for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`); return EXIT.drift; }
@@ -375,7 +408,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
       const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
-      const state = readState(statePath(deps, scope));
+      const state = stateAt(scope);
+      if (state === undefined) return EXIT.needsHuman;
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       // Every destination is validated before the first delete, so a refused name cannot leave a
       // half-removal behind.
@@ -389,17 +423,29 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Ownership is a destination, not a name: a same-name directory in another harness root is
           // not the hub's to delete just because the lock uses that name. Absent bytes are skipped —
           // there is nothing there to take, and `forgetTarget` still clears the record.
-          if (existsSync(dest) && ownership(state, dest) !== "hub") {
+          // Rule 25: bytes that match the lock's digest are the hub's evidence even when the dated
+          // record is gone, which is what an older, lock-only install looks like. Remove takes them
+          // back directly instead of requiring a reinstall first.
+          const matchesLock = existsSync(dest) && treeDigest(readTree(dest)) === entry.digest;
+          if (existsSync(dest) && ownership(state, dest) !== "hub" && !matchesLock) {
             deps.out(`not ours: ${dest} is not a destination the hub recorded`);
             return EXIT.needsHuman;
           }
           destinations.push({ adapter, target, dest });
         }
       }
+      // A destination the adapters no longer list keeps its record and still reads as ours. The
+      // record names it; its bytes matching the lock's digest are what makes deleting it safe, so a
+      // hand-edited record cannot point this at arbitrary files.
+      const listed = new Set(destinations.map((d) => d.dest));
+      const stale = (state?.records ?? [])
+        .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target))
+        .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target)) === entry.digest)
+        .map((r) => r.target);
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
-      const answer = askDoor({ verb: "remove", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
+      const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
         deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
         if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -411,23 +457,39 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         forgetTarget(statePath(deps, scope), dest);
       }
-      ensureLockDir();
+      for (const path of stale) {
+        rmSync(path, { recursive: true, force: true });
+        forgetTarget(statePath(deps, scope), path);
+      }
       writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }
     case "doctor": {
       const rows = readRows();
+      if (!rows) return EXIT.needsHuman;
       const grantScopes: readonly Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
       for (const which of grantScopes) {
         const value = grantAt(which);
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
       }
+      // Reconciliation on read: a committed record for a destination no row reaches is stale, and
+      // saving it is not the same as it being current. Reported here rather than written on a read.
+      const seen = new Set(rows.map((r) => r.path));
+      const stale: string[] = [];
+      for (const which of ["user", "project"] as const) {
+        const value = stateAt(which);
+        if (value === undefined) return EXIT.needsHuman;
+        for (const record of value?.records ?? []) {
+          if (record.state === "committed" && !seen.has(record.target) && existsSync(record.target)) stale.push(record.target);
+        }
+      }
+      for (const path of stale) deps.out(`stale: ${path} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
-      if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
+      if (!bad.length && !stale.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
-      return bad.some((r) => r.state === "drift") ? EXIT.drift : EXIT.missing;
+      return bad.some((r) => r.state === "drift") || stale.length ? EXIT.drift : EXIT.missing;
     }
     case "repair": {
       const name = rest[0];
@@ -489,7 +551,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
-        if (!(error instanceof LockError)) throw error;
+        if (!(error instanceof LockError) && !(error instanceof RecordError)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
       }

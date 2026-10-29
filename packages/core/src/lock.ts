@@ -1,5 +1,6 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import type { Scope } from "./adapter.js";
 
 export interface LockEntry {
   name: string; kind: "skill" | "mcp_server" | "plugin"; source: string; ref: string;
@@ -42,6 +43,23 @@ export function readLock(path: string): Lockfile | null {
   }
   return lock as Lockfile;
 }
+/**
+ * One entry per name across the scopes a reader asked for. The project record wins because it is the
+ * narrower claim: one artifact installed in both places is one artifact, and the export key follows
+ * the name, so two winners would silently overwrite one page.
+ */
+export function mergeEntries(
+  locks: { user: Lockfile | null; project: Lockfile | null },
+  scope: Scope | "all" = "all",
+): LockEntry[] {
+  const order: readonly Scope[] = scope === "all" ? ["project", "user"] : [scope];
+  const kept = new Map<string, LockEntry>();
+  for (const which of order) {
+    for (const entry of locks[which]?.entries ?? []) if (!kept.has(entry.name)) kept.set(entry.name, entry);
+  }
+  return [...kept.values()];
+}
+
 export function writeLock(path: string, lock: Lockfile): void {
   assertNoDates(lock);
   mkdirSync(dirname(path), { recursive: true });

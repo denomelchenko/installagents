@@ -2,8 +2,8 @@ import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
-import { readLock, type LockEntry } from "../../core/src/lock.js";
-import { readState } from "../../core/src/state.js";
+import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
+import { readJsonFile, readState } from "../../core/src/state.js";
 import { readMeta } from "../../core/src/store.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
@@ -37,7 +37,7 @@ function data(deps: SiteDeps, scope: Scope | "all" = "all"): { rows: MatrixRow[]
   const locks = { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) };
   const states = { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) };
   const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states }).filter((r) => scope === "all" || r.scope === scope);
-  const entries = (["user", "project"] as const).filter((s) => scope === "all" || s === scope).flatMap((s) => locks[s]?.entries ?? []);
+  const entries = mergeEntries(locks, scope);
   // The record is keyed by the content digest, so either root answers for it: an entry no longer
   // carries the store it was installed from, and the same digest is the same metadata.
   const metaFor = (digest: string): Metadata | null => {
@@ -106,7 +106,7 @@ export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" 
   mkdirSync(outDir, { recursive: true });
   // `JSON` in this module is the content type; the manifest needs the global one.
   const manifestPath = join(outDir, ".export-manifest.json");
-  const previous = existsSync(manifestPath) ? (globalThis.JSON.parse(readFileSync(manifestPath, "utf8")) as { files: string[] }).files : [];
+  const previous = readJsonFile<{ files: string[] }>(manifestPath)?.files ?? [];
   for (const [name, body] of Object.entries(files)) {
     mkdirSync(join(outDir, name.split("/").slice(0, -1).join("/") || "."), { recursive: true });
     writeFileSync(join(outDir, name), body);

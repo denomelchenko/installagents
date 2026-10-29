@@ -43,6 +43,16 @@ function withHost(target: URL, host: string): Promise<{ status: number; body: st
 }
 
 describe("site", () => {
+  it("renders the failure document when the state cannot be read", async () => {
+    const w = await seeded();
+    writeFileSync(join(w.home, ".installagents", "state.json"), "{ not json");
+    const { url, close } = await serveSite(w, 0);
+    const res = await fetch(new URL("/", url));
+    expect(res.status).toBe(500);
+    expect(await res.text()).toContain("The hub could not read its state");
+    await close();
+  });
+
   it("exports a static site with llms.txt and per-artifact pages", async () => {
     const deps = await seeded();
     const out = mkdtempSync(join(tmpdir(), "dist-"));

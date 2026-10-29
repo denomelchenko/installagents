@@ -32,8 +32,23 @@ export interface StateRecord {
 
 export interface UserState { version: 1; records: StateRecord[] }
 
+/**
+ * The record says why it cannot be read, once, for every surface. An absent file is "nothing
+ * recorded"; a damaged one is a different fact and is never reported as empty.
+ */
+export class RecordError extends Error {}
+
+export function readJsonFile<T>(path: string): T | null {
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as T;
+  } catch {
+    throw new RecordError(`cannot read the record at ${path}: it is not valid JSON`);
+  }
+}
+
 export function readState(path: string): UserState | null {
-  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as UserState) : null;
+  return readJsonFile<UserState>(path);
 }
 
 export function writeState(path: string, state: UserState): void {

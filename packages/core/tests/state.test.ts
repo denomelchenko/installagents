@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
+import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
 import { assertNoDates, type Lockfile } from "../src/lock.js";
 
 const statePath = (): string => join(mkdtempSync(join(tmpdir(), "state-")), "state.json");
@@ -55,6 +55,26 @@ describe("user state", () => {
     expect(ownership(readState(p), TARGET)).toBe("hub");
     forgetTarget(p, TARGET);
     expect(ownership(readState(p), TARGET)).toBe("foreign");
+  });
+
+  it("answers a truncated file with a sentence, and the absent one with null", () => {
+    const p = statePath();
+    expect(readState(p)).toBeNull();
+    writeFileSync(p, "{ not json");
+    expect(() => readState(p)).toThrow(RecordError);
+    expect(() => readState(p)).toThrow(/cannot read the record/);
+  });
+
+  it("forgetting one target keeps the other record", () => {
+    const p = statePath();
+    const other = "/home/u/.claude/skills/other";
+    recordIntent(p, TARGET, DIGEST, AT);
+    commitIntent(p, TARGET, DIGEST, AT);
+    recordIntent(p, other, "b".repeat(64), AT);
+    commitIntent(p, other, "b".repeat(64), AT);
+    forgetTarget(p, TARGET);
+    expect(ownership(readState(p), TARGET)).toBe("foreign");
+    expect(ownership(readState(p), other)).toBe("hub");
   });
 
   it("keeps the date out of the lock", () => {

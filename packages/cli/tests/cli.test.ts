@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -671,5 +671,115 @@ describe("authorize at a terminal", () => {
     expect(existsSync(grantPath(w))).toBe(false);
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+  });
+});
+
+describe("the durable record", () => {
+  const statePath = (w: World): string => join(w.home, ".installagents", "state.json");
+  const installed = (w: World, tail: string): string => join(w.home, ".agents", "skills", w.name, tail);
+
+  it("answers a damaged state with one sentence, and no stack trace", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(statePath(w), "{ not json");
+    for (const verb of [["list"], ["list", "--json"], ["verify"], ["doctor"]]) {
+      w.lines = [];
+      expect(await runCli(verb, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("cannot read the record");
+      expect(w.lines.join("\n")).not.toContain("SyntaxError");
+    }
+  });
+
+  it("answers a damaged export manifest with a sentence", async () => {
+    const w = world();
+    const out = mkdtempSync(join(tmpdir(), "out-"));
+    writeFileSync(join(out, ".export-manifest.json"), "{ not json");
+    w.lines = [];
+    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot read the record");
+  });
+
+  it("exports one row and one page per name when both scopes hold it", async () => {
+    const w = world();
+    const userDir = join(mkdtempSync(join(tmpdir(), "user-src-")), "demo");
+    const projDir = join(mkdtempSync(join(tmpdir(), "proj-src-")), "demo");
+    mkdirSync(userDir, { recursive: true });
+    mkdirSync(projDir, { recursive: true });
+    writeFileSync(join(userDir, "SKILL.md"), "# user copy");
+    writeFileSync(join(projDir, "SKILL.md"), "# project copy");
+    expect(await runCli(["install", userDir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", projDir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const out = mkdtempSync(join(tmpdir(), "out-"));
+    w.lines = [];
+    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.clean);
+    const catalog = JSON.parse(readFileSync(join(out, "catalog.json"), "utf8")) as { name: string; digest: string }[];
+    expect(catalog.filter((e) => e.name === "demo")).toHaveLength(1);
+    const projectLock = JSON.parse(readFileSync(join(w.projectRoot, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] };
+    expect(catalog.find((e) => e.name === "demo")?.digest).toBe(projectLock.entries.find((e) => e.name === "demo")?.digest);
+    expect(readdirSync(join(out, "a")).filter((f) => f.startsWith("demo."))).toEqual(["demo.html", "demo.json"]);
+  });
+
+  it("restores the previous copy when a reinstall fails partway", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const v1 = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    chmodSync(join(w.home, ".claude", "skills"), 0o500);
+    try {
+      w.lines = [];
+      expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    } finally {
+      chmodSync(join(w.home, ".claude", "skills"), 0o700);
+    }
+    expect(readFileSync(installed(w, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readdirSync(join(w.home, ".agents", "skills")).some((f) => f.startsWith(".hub-"))).toBe(false);
+    expect(readdirSync(join(w.home, ".claude", "skills")).some((f) => f.startsWith(".hub-"))).toBe(false);
+    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; state: string; digest: string }[] };
+    expect(state.records.some((r) => r.target.endsWith(w.name) && r.state === "intent")).toBe(false);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    expect(lock.entries[0]!.digest).toBe(v1.entries[0]!.digest);
+  });
+
+  it("commits nothing when the lock cannot be written, and restores the old copy", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    mkdirSync(`${join(w.home, ".installagents", "lock.json")}.${process.pid}.tmp`);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(readFileSync(installed(w, "SKILL.md"), "utf8")).toBe("# demo");
+    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; state: string; digest: string }[] };
+    const record = state.records.find((r) => r.target.endsWith(w.name));
+    expect(record?.state).toBe("committed");
+    expect(record?.digest).not.toBe(undefined);
+  });
+
+  it("doctor names a stale record, and remove cleans exactly it", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const stale = join(w.home, ".old-harness", "skills", w.name);
+    mkdirSync(dirname(stale), { recursive: true });
+    cpSync(dest, stale, { recursive: true });
+    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; digest: string; state: string; at: string }[] };
+    const record = state.records.find((r) => r.target === dest);
+    state.records.push({ ...record!, target: stale });
+    writeFileSync(statePath(w), JSON.stringify(state));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain("stale:");
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(stale)).toBe(false);
+    expect(existsSync(dest)).toBe(false);
+  });
+
+  it("removes a lock-only install without reinstalling it first", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    rmSync(statePath(w));
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 });

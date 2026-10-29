@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
-import { readLock, type LockEntry } from "../../core/src/lock.js";
+import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
@@ -50,7 +50,8 @@ export function createHubTools(deps: HubDeps) {
       locks: { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) },
       states: { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) },
     }).filter((r) => scope === "all" || r.scope === scope);
-  const entries = (scope: Scope | "all" = "all"): LockEntry[] => scopes(scope).flatMap((s) => readLock(join(stateDir(s), "lock.json"))?.entries ?? []);
+  const entries = (scope: Scope | "all" = "all"): LockEntry[] =>
+    mergeEntries({ user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) }, scope);
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {

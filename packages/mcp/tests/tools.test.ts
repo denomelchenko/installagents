@@ -80,6 +80,17 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents/skills", w.name, "SKILL.md"))).toBe(false);
   });
 
+  it("answers a damaged state as a data error, not a thrown protocol error", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "state.json"), "{ not json");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_list");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(String((answer.data as { error: string }).error)).toContain("cannot read the record");
+  });
+
   it("a covering grant lets the agent install without confirm", async () => {
     const w = world();
     const dir = join(w.home, ".installagents");
