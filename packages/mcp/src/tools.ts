@@ -6,6 +6,7 @@ import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
+import { canonical, readGrant } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -60,6 +61,9 @@ export function createHubTools(deps: HubDeps) {
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
   /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
+  /** The agent path writes the user scope, so it reads the user-scope grant; a damaged one throws. */
+  const grantAt = () => readGrant(join(stateDir("user"), "grant.json"));
+  /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
   const destinationsFor = (name: string, ids: readonly string[]): string[] =>
     [...new Set(ids)].flatMap((id) => adapterById(id)?.targets("user", { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name)) ?? []);
 
@@ -88,11 +92,13 @@ export function createHubTools(deps: HubDeps) {
         const targets = String(args["target"] ?? "codex");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
         const name = basename(dir);
-        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids), source: dir, targets: ids }, { confirmed });
+        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
-        const exit = await cli(["install", dir, "--target", targets, "--confirm"]);
+        // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
+        // same grant, and passing --confirm would hide which authority allowed the write.
+        const exit = await cli(["install", dir, "--target", targets, ...(confirmed ? ["--confirm"] : [])]);
         return exit === EXIT.clean
           ? { ok: true, exit, data: { installed: dir, targets }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
@@ -102,11 +108,11 @@ export function createHubTools(deps: HubDeps) {
         // The entry is read only for the refusal that names destinations, so a confirmed call keeps
         // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
         const entry = confirmed ? undefined : entries("user").find((e) => e.name === name);
-        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets) : [] }, { confirmed });
+        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets) : [], targets: entry?.targets }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
-        const exit = await cli(["remove", name, "--confirm"]);
+        const exit = await cli(["remove", name, ...(confirmed ? ["--confirm"] : [])]);
         return { ok: exit === EXIT.clean, exit, data: {}, lines };
       }
       case "hub_update": {
@@ -122,13 +128,13 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets)) }, { confirmed });
+        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
         }
         for (const p of plan) {
           if (p.to === p.from) continue;
-          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--confirm", ...(p.scope === "project" ? ["--project"] : [])]);
+          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(confirmed ? ["--confirm"] : []), ...(p.scope === "project" ? ["--project"] : [])]);
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };

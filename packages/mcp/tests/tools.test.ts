@@ -80,6 +80,20 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents/skills", w.name, "SKILL.md"))).toBe(false);
   });
 
+  it("a covering grant lets the agent install without confirm", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "grant.json"), JSON.stringify({
+      version: 1, sources: [w.skill], targets: ["codex"], operations: ["install", "update"],
+      expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z",
+    }, null, 2));
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.exit).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
   it("answers an unconfirmed remove with the preview and no bytes", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
