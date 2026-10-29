@@ -4,11 +4,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
-import { readMetadata } from "../../core/src/manifest.js";
+import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
+import { readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
 import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
-import type { InstallTarget, Scope } from "../../core/src/adapter.js";
+import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps {
@@ -214,6 +215,76 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
   };
 
+  /**
+   * An MCP artifact is a registration, not a copy: one entry per harness, in the file the vendor
+   * documents. Everything is read and validated before the first write, and a failure restores the
+   * files already written from the undo each write returns.
+   */
+  const installServer = async (name: string, dir: string, files: TreeFile[], server: McpServer, targets: string[]): Promise<number> => {
+    const opts = { home: deps.home, projectRoot: deps.projectRoot };
+    const sites: { id: string; site: ConfigTarget }[] = [];
+    for (const id of targets) {
+      const adapter = adapterById(id);
+      if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
+      const site = adapter.config?.(scope, opts);
+      if (!site) { deps.out(`${id} has no MCP config file this hub can write`); return EXIT.needsHuman; }
+      sites.push({ id, site });
+    }
+    const destinations = sites.map((s) => s.site.file);
+    const source = canonical(resolve(dir));
+    const grant = grantAt(scope);
+    if (grant === undefined) return EXIT.needsHuman;
+    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+    if (!answer.allowed) {
+      deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
+      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
+      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+      return EXIT.needsHuman;
+    }
+    grantedLine(answer.by, "install", source, targets);
+    try {
+      return await withWriterLock(lockFile, async () => {
+        const current = readLock(lockFile) ?? { version: 1, entries: [] };
+        const previous = current.entries.find((e) => e.name === name);
+        if (previous && previous.kind !== "mcp_server") {
+          deps.out(`conflict: ${name} is already installed as a ${previous.kind}`);
+          return EXIT.conflict;
+        }
+        const existing = sites.map(({ id, site }) => ({ id, site, entries: readConfigEntries(site) }));
+        for (const { id, site, entries } of existing) {
+          if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
+            deps.out(`conflict: ${site.file} already holds a server named ${name} that the hub did not write`);
+            deps.out(`conflict: refusing to install ${name} over it; move it aside or remove it yourself`);
+            return EXIT.conflict;
+          }
+        }
+        const digest = treeDigest(files);
+        const store = new Store(join(stateRoot(deps, scope), "store"));
+        store.putTree(files);
+        const meta = readMetadata(files);
+        store.putMeta(digest, meta);
+        const applied: Array<() => void> = [];
+        try {
+          for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
+        } catch (error) {
+          for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+          throw error;
+        }
+        const entry: LockEntry = {
+          name, kind: "mcp_server", source: "local", ref: dir, digest,
+          license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
+          targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
+        };
+        writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+        deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+        return EXIT.clean;
+      });
+    } catch (error) {
+      deps.out(error instanceof Error ? error.message : String(error));
+      return EXIT.needsHuman;
+    }
+  };
+
   switch (cmd) {
     case "authorize": {
       const file = grantPath(deps, scope);
@@ -278,6 +349,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      // The manifest decides the shape of this install, so it is read before any target is planned.
+      let artifact: { kind: Kind; server: McpServer | null };
+      try { artifact = readArtifact(files); }
+      catch (error) {
+        if (!(error instanceof ManifestError)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
+      }
+      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, files, artifact.server, targets);
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {
@@ -303,6 +383,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
           // has finished since, and a merge built on it would drop that writer's entry.
           const current = readLock(lockFile) ?? { version: 1, entries: [] };
+          // One name is one artifact: a name the lock holds as another kind owns the other copy,
+          // and two kinds must never share one lock entry.
+          const previousEntry = current.entries.find((e) => e.name === name);
+          if (previousEntry && previousEntry.kind !== "skill") {
+            deps.out(`conflict: ${name} is already installed as a ${previousEntry.kind}`);
+            return EXIT.conflict;
+          }
           const state = readState(statePath(deps, scope));
           // `treeDigest` is the value `putTree` returns; taken before the store exists so a refused
           // install still leaves the caller's home untouched.

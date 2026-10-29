@@ -492,6 +492,79 @@ describe("cli", () => {
   });
 });
 
+function mcpWorld() {
+  const w = world();
+  const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+  writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+    digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+    server: { command: "node", args: ["server.js"], env: { LOG: "debug" } },
+  }));
+  return { ...w, artifact, mcpName: artifact.split("/").filter(Boolean).pop()! };
+}
+
+describe("mcp install", () => {
+  it("writes one entry into each of the five documented config files", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "claude-code,codex,cursor,opencode,windsurf-devin", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const read = (p: string) => readFileSync(p, "utf8");
+    expect(JSON.parse(read(join(w.home, ".claude.json"))).mcpServers[w.mcpName]).toEqual({ command: "node", args: ["server.js"], env: { LOG: "debug" } });
+    expect(read(join(w.home, ".codex", "config.toml"))).toContain(`[mcp_servers.${w.mcpName}]`);
+    expect(JSON.parse(read(join(w.home, ".cursor", "mcp.json"))).mcpServers[w.mcpName]).toEqual({ type: "stdio", command: "node", args: ["server.js"], env: { LOG: "debug" } });
+    expect(JSON.parse(read(join(w.home, ".config", "opencode", "opencode.json"))).mcp[w.mcpName]).toEqual({ type: "local", command: ["node", "server.js"], environment: { LOG: "debug" } });
+    expect(JSON.parse(read(join(w.home, ".config", "devin", "mcp_config.json"))).mcpServers[w.mcpName]).toEqual({ command: "node", args: ["server.js"], env: { LOG: "debug" } });
+  });
+  it("records the true kind and writes no dated state for a config entry", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w));
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8"));
+    expect(lock.entries[0].kind).toBe("mcp_server");
+    expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);
+  });
+  it("keeps a server the hub did not write and refuses to overwrite it", async () => {
+    const w = mcpWorld();
+    mkdirSync(join(w.home, ".cursor"), { recursive: true });
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { [w.mcpName]: { command: "user-made" } } }));
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.join("\n")).toContain("conflict");
+  });
+  it("refuses a harness with no documented config file, and a mixed list refuses whole", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "openhands", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("openhands");
+    w.lines = [];
+    expect(await runCli(["install", w.artifact, "--target", "codex,openhands", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);
+  });
+  it("refuses a damaged config file and writes nothing", async () => {
+    const w = mcpWorld();
+    mkdirSync(join(w.home, ".cursor"), { recursive: true });
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), "{ not json");
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toBe("{ not json");
+  });
+  it("refuses an mcp artifact without a valid server block", async () => {
+    const w = mcpWorld();
+    writeFileSync(join(w.artifact, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "files", source: { kind: "local", ref: w.artifact }, digest: "a".repeat(64) }));
+    expect(await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);
+  });
+  it("refuses to install an mcp artifact over a skill of the same name", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const sameName = join(w.home, "elsewhere", w.name);
+    cpSync(w.artifact, sameName, { recursive: true });
+    expect(await runCli(["install", sameName, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+  });
+  it("refuses to install a skill over an mcp artifact of the same name", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const sameName = join(w.home, "elsewhere-skill", w.mcpName);
+    cpSync(w.skill, sameName, { recursive: true });
+    expect(await runCli(["install", sameName, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+  });
+});
+
 describe("the grant", () => {
   const grantPath = (w: World, scope: "user" | "project" = "user"): string =>
     join(scope === "user" ? w.home : w.projectRoot, ".installagents", "grant.json");
