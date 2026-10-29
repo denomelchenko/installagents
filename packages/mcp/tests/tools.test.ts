@@ -166,6 +166,16 @@ describe("mcp tools", () => {
     expect(data.unchanged).toBe(false);
     expect(readFileSync(skill, "utf8")).toBe("# changed");
   });
+  it("reports a deleted MCP entry as unchanged, so update is not the recovery path", async () => {
+    const { home, artifact, name } = mcpFixture();
+    const hub = createHubTools({ home, projectRoot: home });
+    await hub.call("hub_install", { path: artifact, target: "cursor", confirm: true });
+    writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: {} }));
+    const answer = await hub.call("hub_update", { name, confirm: true });
+    expect(answer.ok).toBe(true);
+    expect((answer.data as { unchanged: boolean }).unchanged).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeUndefined();
+  });
   it("previews the config file for an MCP artifact and installs it when confirmed", async () => {
     const { home, artifact, name } = mcpFixture();
     const hub = createHubTools({ home, projectRoot: home });

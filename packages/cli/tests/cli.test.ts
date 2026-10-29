@@ -602,6 +602,21 @@ describe("mcp install", () => {
     expect(await runCli(["repair", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toEqual({ type: "stdio", command: "node", args: ["server.js"], env: { LOG: "debug" } });
   });
+  it("asks the door over the config files, and a cover grants the write", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "cursor"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(join(w.home, ".cursor", "mcp.json"));
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+    const grant = join(w.home, ".installagents", "grant.json");
+    mkdirSync(dirname(grant), { recursive: true });
+    writeFileSync(grant, JSON.stringify({
+      version: 1, sources: [canonical(w.artifact)], targets: ["cursor"], operations: ["install"],
+      expiresAt: null, grantedAt: new Date().toISOString(),
+    }));
+    w.lines = [];
+    expect(await runCli(["install", w.artifact, "--target", "cursor"], deps(w))).toBe(EXIT.clean);
+    expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toBeTruthy();
+  });
   it("answers a damaged config file when exporting", async () => {
     const w = mcpWorld();
     await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
