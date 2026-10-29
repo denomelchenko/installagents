@@ -105,6 +105,42 @@ command = "node"
 args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 ```
 
+## Installing an MCP server
+
+An MCP server artifact is a directory whose `manifest.json` declares `kind: "mcp_server"` and names
+the command a harness will run:
+
+```json
+{
+  "kind": "mcp_server",
+  "name": "filesystem",
+  "digest": "<sha256 of the source tree>",
+  "source": { "kind": "local", "ref": "/absolute/path/to/the/artifact" },
+  "server": {
+    "command": "npx",
+    "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+  }
+}
+```
+
+`install` registers that launch in the harness's own MCP config file and copies nothing into a skills
+root:
+
+```bash
+node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --confirm
+```
+
+Five rows have a documented file: `claude-code` (`~/.claude.json`, `.mcp.json`), `codex`
+(`~/.codex/config.toml`, `.codex/config.toml`), `cursor` (`~/.cursor/mcp.json`, `.cursor/mcp.json`),
+`opencode` (`~/.config/opencode/opencode.json`, `opencode.json`), and `windsurf-devin`
+(`~/.config/devin/mcp_config.json`, `.devin/mcp_config.json`). `openhands` and `dsh` have no
+documented MCP entry file, so an install for them refuses and writes nothing.
+
+The entry is merged, never rewritten: every other key and comment in the file stays, the previous
+file is kept as `<config>.hub-backup`, and the write lands through a temporary sibling and a rename.
+That installs a registration, not the server's code: the harness runs the command with its own
+privileges, and the source root in the grant is the only boundary that means anything.
+
 ## Viewing what is installed
 
 `list` walks every harness target and prints one line per artifact, `name`, `harness`, `state`.

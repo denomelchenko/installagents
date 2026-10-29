@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "license": "Apache-2.0",
-  "description": "One MCP server that lets an agent install the skills and MCP servers it needs into its own harness directories.",
+  "description": "One MCP server that lets an agent install the skills and MCP servers it needs into its own harness.",
   "keywords": [
     "mcp",
     "model-context-protocol",
