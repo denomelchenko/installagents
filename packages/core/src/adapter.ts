@@ -1,3 +1,5 @@
+import type { ConfigFormat } from "./config.js";
+import type { McpServer } from "./manifest.js";
 import type { TreeFile } from "./store.js";
 
 export type HarnessId = string;
@@ -6,6 +8,14 @@ export type Scope = "user" | "project";
 export interface InstallTarget { harness: HarnessId; scope: Scope; base: string; kind: "dir" | "file" | "config" }
 export interface Artifact { name: string; files: TreeFile[]; digest: string }
 export interface Materialization { target: InstallTarget; dest: string; mode: "symlink" | "copy"; digest: string }
+
+export interface ConfigTarget {
+  file: string;
+  format: ConfigFormat;
+  key: string;
+  entry(server: McpServer): Record<string, unknown>;
+  sourceUrl: string;
+}
 
 /**
  * Whether a harness's own documentation names the Agent Skills standard and the roots this hub
@@ -31,6 +41,7 @@ export interface Adapter {
   readonly removalAuthority: "hub" | "vendor" | "admin";
   readonly requiresReload: boolean;
   targets(scope: Scope, opts: { home: string; projectRoot?: string }): InstallTarget[];
+  config?(scope: Scope, opts: { home: string; projectRoot?: string }): ConfigTarget | null;
   materialize(a: Artifact, t: InstallTarget): Promise<Materialization>;
   dematerialize(m: Materialization): Promise<void>;
 }

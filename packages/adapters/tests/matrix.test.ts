@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { adapters } from "../src/registry.js";
+import { adapterById, adapters } from "../src/registry.js";
+import type { McpServer } from "../../core/src/manifest.js";
 
 const CONFORMANCE = ["declared", "structurally-compatible"] as const;
 
@@ -56,5 +57,46 @@ describe("adapter matrix", () => {
     // shape, but its harness does not declare the layout the hub materializes.
     expect(adapters.filter((a) => a.conformance === "structurally-compatible").map((a) => a.id)).toEqual(["dsh"]);
     expect(adapters.filter((a) => a.conformance === "declared").length).toBe(6);
+  });
+});
+
+describe("MCP config targets", () => {
+  const server: McpServer = { command: "node", args: ["server.js"], env: { LOG: "debug" } };
+  const opts = { home: "/home/u", projectRoot: "/work/p" };
+  const five = ["claude-code", "codex", "cursor", "opencode", "windsurf-devin"];
+
+  it("declares a user and a project file on the five documented rows", () => {
+    const files = five.map((id) => {
+      const adapter = adapterById(id)!;
+      const user = adapter.config!("user", opts);
+      const project = adapter.config!("project", opts);
+      expect(user?.file.startsWith("/home/u/")).toBe(true);
+      expect(project?.file.startsWith("/work/p/")).toBe(true);
+      return [id, user!.file, project!.file];
+    });
+    expect(files).toEqual([
+      ["claude-code", "/home/u/.claude.json", "/work/p/.mcp.json"],
+      ["codex", "/home/u/.codex/config.toml", "/work/p/.codex/config.toml"],
+      ["cursor", "/home/u/.cursor/mcp.json", "/work/p/.cursor/mcp.json"],
+      ["opencode", "/home/u/.config/opencode/opencode.json", "/work/p/opencode.json"],
+      ["windsurf-devin", "/home/u/.config/devin/mcp_config.json", "/work/p/.devin/mcp_config.json"],
+    ]);
+  });
+  it("declares none on the two rows with no documented file", () => {
+    for (const id of ["openhands", "dsh"]) expect(adapterById(id)!.config!("user", opts)).toBeNull();
+  });
+  it("shapes each entry the way the vendor documents it", () => {
+    expect(adapterById("claude-code")!.config!("user", opts)!.entry(server)).toEqual(server);
+    expect(adapterById("codex")!.config!("user", opts)!.entry(server)).toEqual(server);
+    expect(adapterById("windsurf-devin")!.config!("user", opts)!.entry(server)).toEqual(server);
+    expect(adapterById("cursor")!.config!("user", opts)!.entry(server)).toEqual({ type: "stdio", ...server });
+    expect(adapterById("opencode")!.config!("user", opts)!.entry(server)).toEqual({
+      type: "local", command: ["node", "server.js"], environment: { LOG: "debug" },
+    });
+  });
+  it("cites an https primary source on every config target", () => {
+    const urls = five.map((id) => adapterById(id)!.config!("user", opts)!.sourceUrl);
+    expect(urls.every((url) => url.startsWith("https://"))).toBe(true);
+    expect(new Set(urls).size).toBe(5);
   });
 });

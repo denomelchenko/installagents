@@ -1,6 +1,17 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
+import type { ConfigFormat } from "../../core/src/config.js";
+import type { McpServer } from "../../core/src/manifest.js";
+
+export interface ConfigSpec {
+  user: string;
+  project?: string;
+  format: ConfigFormat;
+  key: string;
+  entry(server: McpServer): Record<string, unknown>;
+  sourceUrl: string;
+}
 
 export interface DirAdapterSpec {
   id: string;
@@ -11,6 +22,7 @@ export interface DirAdapterSpec {
   requiresReload?: boolean;
   sourceUrl: string;
   conformance: Conformance;
+  config?: ConfigSpec;
 }
 
 export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
@@ -26,6 +38,13 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
     targets(scope: Scope, opts): InstallTarget[] {
       const base = scope === "user" ? join(opts.home, spec.userDir) : join(opts.projectRoot ?? process.cwd(), spec.projectDir);
       return [{ harness: spec.id, scope, base, kind: "dir" }];
+    },
+    config(scope, opts) {
+      if (!spec.config) return null;
+      const rel = scope === "user" ? spec.config.user : spec.config.project;
+      if (!rel) return null;
+      const root = scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd());
+      return { file: join(root, rel), format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
     },
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {
       const dest = join(t.base, a.name);
