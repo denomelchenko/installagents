@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { buildMatrix } from "../src/matrix.js";
-import { readTree, treeDigest } from "../src/store.js";
+import { readTree, Store, treeDigest } from "../src/store.js";
 import { adapters } from "../../adapters/src/registry.js";
 
 const enc = (s: string) => s;
@@ -100,6 +100,40 @@ describe("buildMatrix", () => {
     const lock = { entries: [{ name: "foreign", digest: "a".repeat(64), targets: ["claude-code"] }] };
     const rows = buildMatrix(adapters, { home, locks: { user: lock, project: null }, states: { user: null, project: null } });
     expect(rows.find((r) => r.name === "foreign" && r.harness === "codex")!.origin).toBe("foreign");
+  });
+});
+
+const mcpSeed = (): string => seed();
+
+describe("buildMatrix over config targets", () => {
+  it("reads a foreign config entry as a foreign row with the file as its path", () => {
+    const home = mcpSeed();
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { mine: { command: "node" } } }));
+    const row = buildMatrix(adapters, { home, locks: { user: null, project: null } }).find((r) => r.name === "mine" && r.harness === "cursor")!;
+    expect(row.origin).toBe("foreign");
+    expect(row.path).toBe(join(home, ".cursor", "mcp.json"));
+    expect(row.state).toBe("copy");
+  });
+  it("reports a hub entry as copy, drift and missing from the store", () => {
+    const home = mcpSeed();
+    const files = [{ path: "manifest.json", mode: "file" as const, content: new TextEncoder().encode(JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: "/tmp/x" }, digest: "a".repeat(64),
+      targets: ["cursor"], provenance: { source: "/tmp/x" }, server: { command: "node", args: ["server.js"] },
+    })) }];
+    const digest = treeDigest(files);
+    const store = new Store(join(home, ".installagents", "store"));
+    store.putTree(files);
+    mkdirSync(join(home, ".cursor"), { recursive: true });
+    writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { files: { type: "stdio", command: "node", args: ["server.js"] } } }));
+    const lock = { entries: [{ name: "files", kind: "mcp_server" as const, digest, targets: ["cursor"] }] };
+    const at = () => buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "files" && r.harness === "cursor")!;
+    expect(at().origin).toBe("hub");
+    expect(at().state).toBe("copy");
+    writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { files: { type: "stdio", command: "node", args: ["other.js"] } } }));
+    expect(at().state).toBe("drift");
+    writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: {} }));
+    expect(at().state).toBe("missing");
   });
 });
 

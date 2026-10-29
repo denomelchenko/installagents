@@ -1,6 +1,9 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
+import { readConfigEntries, sameJson } from "./config.js";
+import type { LockEntry } from "./lock.js";
+import { readStoredServer } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
 import { readTree, treeDigest } from "./store.js";
 
@@ -21,8 +24,13 @@ export interface MatrixRow {
    * a field those rows are not displaying.
    */
   conformance?: Conformance;
+  /**
+   * What the lock holds this name as. Data beside the row like `conformance`: an MCP entry is one
+   * more artifact row, not a new column (docs/DESIGN.md 8.2).
+   */
+  kind?: LockEntry["kind"];
 }
-export interface LockLike { entries: { name: string; digest: string; targets: string[] }[] }
+export interface LockLike { entries: { name: string; digest: string; targets: string[]; kind?: LockEntry["kind"] }[] }
 
 /** Whether the dated state holds any record — intent or committed — for a destination. */
 const hasRecord = (state: UserState | null, path: string): boolean => state?.records.some((r) => r.target === path) ?? false;
@@ -67,8 +75,26 @@ export function buildMatrix(
           // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
           const link = entry ? "drift" : "symlink";
           const state: RowState = lstatSync(path).isSymbolicLink() ? link : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
-          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, conformance: adapter.conformance });
+          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: entry?.kind });
         }
+      }
+    }
+  }
+  // Config entries are rows too: the file is read, never readdir'd, and the store's copy of the
+  // manifest is the only thing that can say an entry still matches what the hub wrote.
+  for (const adapter of adapters) {
+    for (const scope of ["user", "project"] as const) {
+      const site = adapter.config?.(scope, scopeOpts);
+      if (!site) continue;
+      const lock = opts.locks[scope];
+      const storeRoot = join(scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd()), ".installagents", "store");
+      const entries = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+      for (const [name, value] of Object.entries(entries)) {
+        const owned = lock?.entries.find((e) => e.name === name && e.targets.includes(adapter.id));
+        const hub = owned?.kind === "mcp_server";
+        const server = hub ? readStoredServer(storeRoot, owned.digest) : null;
+        const state: RowState = !hub ? "copy" : server && sameJson(site.entry(server), value) ? "copy" : "drift";
+        rows.push({ name, harness: adapter.id, path: site.file, state, origin: hub ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: hub ? "mcp_server" : undefined });
       }
     }
   }
@@ -76,10 +102,11 @@ export function buildMatrix(
     for (const entry of opts.locks[scope]?.entries ?? []) {
       for (const harness of entry.targets) {
         // The scope is part of the key: a name installed in both roots is two rows, and a missing
-        // row belongs to the lock that named it, not to whichever row was seen first.
-        if (!rows.some((r) => r.name === entry.name && r.harness === harness && r.scope === scope)) {
+        // row belongs to the lock that named it, not to whichever row was seen first. The kind is
+        // part of it too: a foreign config entry cannot hide a missing skill of the same name.
+        if (!rows.some((r) => r.name === entry.name && r.harness === harness && r.scope === scope && r.kind === entry.kind)) {
           const adapter = adapters.find((a) => a.id === harness);
-          if (adapter) rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", scope, conformance: adapter.conformance });
+          if (adapter) rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", scope, conformance: adapter.conformance, kind: entry.kind });
         }
       }
     }

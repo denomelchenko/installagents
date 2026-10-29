@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { TreeFile } from "./store.js";
+import { readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
 
 export type Kind = "skill" | "mcp_server" | "plugin";
 export type SourceRef = { kind: "local" | "git" | "registry"; ref: string; subpath?: string };
@@ -80,6 +80,15 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
   const parsed = parseManifest(body);
   if (!parsed.server) throw new ManifestError("an mcp_server manifest requires server.command");
   return { kind: "mcp_server", server: parsed.server };
+}
+
+/** The launch the store's copy of an artifact declares, or null when the store cannot replay it. */
+export function readStoredServer(storeRoot: string, digest: string): McpServer | null {
+  const record = readTreeRecordAt(storeRoot, digest);
+  const manifest = record?.find((f) => f.path === "manifest.json" && f.mode === "file");
+  const bytes = manifest?.digest ? readBlobAt(storeRoot, manifest.digest) : null;
+  if (!bytes) return null;
+  try { return parseManifest(new TextDecoder().decode(bytes)).server ?? null; } catch { return null; }
 }
 
 export type MetadataFormat = "parsed" | "absent" | "failed";

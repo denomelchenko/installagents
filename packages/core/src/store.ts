@@ -47,6 +47,22 @@ export function readMeta(root: string, digest: Digest): Metadata | null {
   return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Metadata) : null;
 }
 
+/** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
+export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
+  const path = join(root, "trees", digest);
+  if (!existsSync(path)) return null;
+  try {
+    const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
+    // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
+    return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
+  } catch { return null; }
+}
+
+export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
+  const path = join(root, "blobs", digest);
+  return existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
+}
+
 export class Store {
   readonly root: string;
   constructor(root: string) {
@@ -60,7 +76,7 @@ export class Store {
     if (!existsSync(this.blobPath(d))) writeFileSync(this.blobPath(d), bytes);
     return d;
   }
-  get(d: Digest): Uint8Array | null { return existsSync(this.blobPath(d)) ? new Uint8Array(readFileSync(this.blobPath(d))) : null; }
+  get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
   has(d: Digest): boolean { return existsSync(this.blobPath(d)); }
 
   /** Delegates to the one digest above, so an install and a verify hash the same preimage. */
@@ -76,17 +92,7 @@ export class Store {
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
-  readTreeRecord(d: Digest): TreeRecord | null {
-    const path = join(this.root, "trees", d);
-    if (!existsSync(path)) return null;
-    try {
-      const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
-      // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
-      return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
-    } catch {
-      return null;
-    }
-  }
+  readTreeRecord(d: Digest): TreeRecord | null { return readTreeRecordAt(this.root, d); }
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {
     const path = join(this.root, "meta", `${digest}.json`);
