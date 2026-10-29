@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
-import { axesFor, type Metadata } from "../../core/src/manifest.js";
+import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
 import { canonical, readGrant } from "../../core/src/grant.js";
@@ -65,8 +65,16 @@ export function createHubTools(deps: HubDeps) {
   /** The agent path writes the user scope, so it reads the user-scope grant; a damaged one throws. */
   const grantAt = () => readGrant(join(stateDir("user"), "grant.json"));
   /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
-  const destinationsFor = (name: string, ids: readonly string[]): string[] =>
-    [...new Set(ids)].flatMap((id) => adapterById(id)?.targets("user", { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name)) ?? []);
+  const destinationsFor = (name: string, ids: readonly string[], kind?: LockEntry["kind"]): string[] =>
+    [...new Set(ids)].flatMap((id) => {
+      const adapter = adapterById(id);
+      if (!adapter) return [];
+      if (kind === "mcp_server") {
+        const site = adapter.config?.("user", { home: deps.home, projectRoot: deps.projectRoot });
+        return site ? [site.file] : [];
+      }
+      return adapter.targets("user", { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
+    });
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
@@ -93,7 +101,10 @@ export function createHubTools(deps: HubDeps) {
         const targets = String(args["target"] ?? "codex");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
         const name = basename(dir);
-        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt() });
+        // The manifest decides where the entry lands, so it is read before the door names the files.
+        const files = readTree(dir);
+        const artifact = readArtifact(files);
+        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids, artifact.kind), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
@@ -109,7 +120,7 @@ export function createHubTools(deps: HubDeps) {
         // The entry is read only for the refusal that names destinations, so a confirmed call keeps
         // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
         const entry = confirmed ? undefined : entries("user").find((e) => e.name === name);
-        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets) : [], targets: entry?.targets }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets, entry.kind) : [], targets: entry?.targets }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
@@ -129,7 +140,7 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets, p.entry.kind)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
         }

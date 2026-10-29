@@ -13,6 +13,16 @@ function world() {
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()! };
 }
 
+function mcpFixture() {
+  const home = mkdtempSync(join(tmpdir(), "home-"));
+  const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+  writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
+    targets: ["cursor"], provenance: { source: artifact }, server: { command: "node" },
+  }));
+  return { home, artifact, name: artifact.split("/").filter(Boolean).pop()! };
+}
+
 describe("mcp tools", () => {
   it("exposes eight router-style tools", () => {
     expect(TOOLS).toHaveLength(8);
@@ -155,5 +165,15 @@ describe("mcp tools", () => {
     expect(data.from).not.toEqual(data.to);
     expect(data.unchanged).toBe(false);
     expect(readFileSync(skill, "utf8")).toBe("# changed");
+  });
+  it("previews the config file for an MCP artifact and installs it when confirmed", async () => {
+    const { home, artifact, name } = mcpFixture();
+    const hub = createHubTools({ home, projectRoot: home });
+    const preview = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(preview.ok).toBe(false);
+    expect(JSON.stringify(preview.data)).toContain(join(home, ".cursor", "mcp.json"));
+    const done = await hub.call("hub_install", { path: artifact, target: "cursor", confirm: true });
+    expect(done.exit).toBe(0);
+    expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeTruthy();
   });
 });
