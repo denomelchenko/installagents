@@ -6,7 +6,8 @@ import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, 
 import { buildMatrix } from "../../core/src/matrix.js";
 import { readMetadata } from "../../core/src/manifest.js";
 import { commitIntent, forgetTarget, ownership, readState, recordIntent, type UserState } from "../../core/src/state.js";
-import { askDoor } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
+import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -29,6 +30,10 @@ function lockPath(deps: CliDeps, scope: Scope): string {
 
 function statePath(deps: CliDeps, scope: Scope): string {
   return join(stateRoot(deps, scope), "state.json");
+}
+
+function grantPath(deps: CliDeps, scope: Scope): string {
+  return join(stateRoot(deps, scope), "grant.json");
 }
 
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
@@ -145,6 +150,32 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const projectLock = readLockOrRefuse("project");
   if (!userLock || !projectLock) return EXIT.needsHuman;
   const locks = { user: userLock, project: projectLock };
+  /**
+   * The grant is read for the scope a verb writes, and a file the door cannot parse is refused like a
+   * malformed lock: one sentence, exit 5, never a stack trace. A read verb that does not write does
+   * not read it, so a damaged grant does not cost visibility.
+   */
+  const grantAt = (which: Scope): Grant | null | undefined => {
+    try {
+      return readGrant(grantPath(deps, which));
+    } catch (error) {
+      if (error instanceof GrantError) { deps.out(error.message); return undefined; }
+      throw error;
+    }
+  };
+  /** The grant in words, one line, for `doctor`. */
+  const grantWords = (value: Grant | null, which: Scope): string => {
+    if (!value) return `grant (${which}): none; every write needs --confirm`;
+    const until = value.expiresAt === null
+      ? "until revoked"
+      : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
+    return `grant (${which}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
+  };
+  /** What allowed a write that was not confirmed, so the record answers why it happened by itself. */
+  const grantedLine = (by: "confirmation" | "grant", verb: string, source?: string, targets?: readonly string[]): void => {
+    if (by !== "grant") return;
+    deps.out(`authorised by grant: ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
+  };
   /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
   const readRows = () => {
     const rows = buildMatrix(adapters, {
@@ -157,6 +188,47 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
 
   switch (cmd) {
+    case "authorize": {
+      const file = grantPath(deps, scope);
+      if (bool("--revoke")) {
+        if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
+        rmSync(file, { force: true });
+        deps.out(`revoked the grant at ${file}`);
+        return EXIT.clean;
+      }
+      // A grant is a person's decision: an automated call can never write one through this verb.
+      if (!process.stdin.isTTY) {
+        deps.out("authorize requires a terminal: a grant is a person's decision, not an automated call");
+        return EXIT.needsHuman;
+      }
+      const source = flag("--source");
+      if (!source || !existsSync(source) || !statSync(source).isDirectory()) {
+        deps.out("authorize requires --source <dir> naming an existing directory");
+        return EXIT.needsHuman;
+      }
+      const targets = (flag("--targets") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      const unknownTarget = targets.filter((id) => !adapterById(id));
+      if (unknownTarget.length) { deps.out(`unknown harness: ${unknownTarget.join(",")}`); return EXIT.needsHuman; }
+      const operations = (flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean);
+      const unknownOperation = operations.filter((op) => !(WRITE_VERBS as readonly string[]).includes(op));
+      if (unknownOperation.length) {
+        deps.out(`unknown operation: ${unknownOperation.join(",")}; writing verbs are ${WRITE_VERBS.join(", ")}`);
+        return EXIT.needsHuman;
+      }
+      const expiresAt = flag("--expires") ?? null;
+      if (expiresAt !== null && Number.isNaN(Date.parse(expiresAt))) { deps.out("--expires must be an ISO 8601 instant"); return EXIT.needsHuman; }
+      const root = canonical(resolve(source));
+      const { createInterface } = await import("node:readline/promises");
+      const rl = createInterface({ input: process.stdin, output: process.stdout });
+      const reply = await rl.question(`type the source path to grant ${root}: `);
+      rl.close();
+      if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
+      const value: Grant = { version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt, grantedAt: new Date().toISOString() };
+      writeGrant(file, value);
+      deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
+      deps.out("a grant on a directory covers whatever is put in it later");
+      return EXIT.clean;
+    }
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
@@ -181,13 +253,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
       }
       const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
+      const source = canonical(resolve(dir));
+      const grant = grantAt(scope);
+      if (grant === undefined) return EXIT.needsHuman;
       // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-      const answer = askDoor({ verb: "install", name, scope, destinations, source: resolve(dir), targets }, { confirmed });
+      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
       if (!answer.allowed) {
         deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
+        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
         return EXIT.needsHuman;
       }
+      grantedLine(answer.by, "install", source, targets);
       try {
         return await withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
@@ -257,7 +334,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "list": {
       const rows = readRows();
-      if (rest.includes("--json")) { deps.out(JSON.stringify(rows, null, 2)); return EXIT.clean; }
+      if (rest.includes("--json")) {
+        const grant = grantAt(scope);
+        if (grant === undefined) return EXIT.needsHuman;
+        deps.out(JSON.stringify({ grant, rows }, null, 2));
+        return EXIT.clean;
+      }
       for (const r of rows) deps.out(`${r.origin === "hub" ? "•" : " "} ${r.name}\t${r.harness}\t${r.state}`);
       return EXIT.clean;
     }
@@ -298,12 +380,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
-      const answer = askDoor({ verb: "remove", name, scope, destinations: destinations.map((d) => d.dest) }, { confirmed });
+      const grant = grantAt(scope);
+      if (grant === undefined) return EXIT.needsHuman;
+      const answer = askDoor({ verb: "remove", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
         deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
+        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
         deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
         return EXIT.needsHuman;
       }
+      grantedLine(answer.by, "remove", undefined, entry.targets);
       for (const { adapter, target, dest } of destinations) {
         if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         forgetTarget(statePath(deps, scope), dest);
@@ -315,6 +401,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "doctor": {
       const rows = readRows();
+      const grantScopes: readonly Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
+      for (const which of grantScopes) {
+        const value = grantAt(which);
+        if (value === undefined) return EXIT.needsHuman;
+        deps.out(grantWords(value, which));
+      }
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
@@ -351,12 +443,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       // Same floor as install: the destinations are named, nothing is replaced until the call says so.
-      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest) }, { confirmed });
+      const grant = grantAt(scope);
+      if (grant === undefined) return EXIT.needsHuman;
+      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
         deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
+        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
         return EXIT.needsHuman;
       }
+      grantedLine(answer.by, "repair", undefined, entry.targets);
       for (const { adapter, target, dest } of destinations) {
         // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
         // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
@@ -389,7 +485,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> --confirm [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
+      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> --confirm [--project] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }

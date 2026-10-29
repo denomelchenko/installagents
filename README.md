@@ -36,6 +36,7 @@ node dist/cli/src/bin.js doctor                   # what needs repair
 node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
 node dist/cli/src/bin.js export --out dist/site   # static site
 node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
+node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once, in a terminal
 ```
 
 `--target` takes a comma-separated list of harness ids, or a single one; without it the command
@@ -61,6 +62,21 @@ Two of these are meant to be scripted, and their exit codes are the interface. `
 when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
 when one is missing; `doctor` exits `0` when there is nothing to repair and otherwise `3` for drift
 or `1` for a missing artifact. Anything else is a CLI error rather than a health verdict.
+
+### Granting the capability
+
+A write asks for `--confirm` unless a person has granted it first. `authorize` writes that grant, and
+it runs in a terminal only: it names the sources (a root, or any path under it), the harness ids, the
+operations — `install` and `update` by default, and `remove` or `repair` only if you write them — and
+an optional expiry, `--expires 2026-11-01T00:00:00Z`. It prints the grant and asks you to type the
+source path back; with stdin not a terminal it refuses. That refusal is a barrier against an automated
+call, not a guarantee against a shell, which can always write `~/.installagents/grant.json` by hand.
+`authorize --revoke` deletes the file, and deleting it by hand is the same act. `doctor` prints the
+grant in words, so a permission given three weeks ago is not forgotten.
+
+A grant on a directory covers whatever is put in it later, and that is the honest limit: a grant to
+install a skill is a grant to run its code with the agent's privileges. The source list is the only
+boundary that means anything, which is why it is required.
 
 ## Connecting the MCP server
 
@@ -110,7 +126,7 @@ why there are three rows above for one install: `codex` and `openhands` share th
 root, so the same bytes are reported under each harness that reads it, while `claude-code` has its
 own `~/.claude/skills`.
 
-`list --json` prints the same rows as structured objects for a script or a UI. `export` produces the
+`list --json` prints the rows as structured objects for a script or a UI, together with the grant for the selected scope, as `{ "grant": …, "rows": [...] }` with `grant` null when nothing is granted. `export` produces the
 static version of the same view, and `serve` is its local host: it binds `127.0.0.1` only, on port
 `7317` unless `--port` says otherwise, and stays up until a signal stops it — Ctrl-C or `SIGTERM`,
 which a shell reports as `130` and `143`. It installs no signal handler, so it is the signal itself

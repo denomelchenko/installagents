@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
+import { canonical } from "../../core/src/grant.js";
 import { EXIT, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -32,7 +33,7 @@ describe("cli", () => {
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const rows = JSON.parse(w.lines.join("\n")) as { name: string; harness: string; origin: string }[];
+    const { rows } = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: { name: string; harness: string; origin: string }[] };
     const mine = rows.filter((r) => r.name === w.name);
     expect(mine.length).toBe(3); // claude-code + codex + openhands all read the same .agents/skills bytes
     expect(mine.every((r) => r.origin === "hub")).toBe(true);
@@ -238,7 +239,7 @@ describe("cli", () => {
     // The lock is clean too: the hub no longer knows the artifact, only sees the foreign row.
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const rows = JSON.parse(w.lines.join("\n")) as { name: string; origin: string }[];
+    const { rows } = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: { name: string; origin: string }[] };
     expect(rows.some((r) => r.name === w.name)).toBe(false);
     expect(rows.find((r) => r.name === "foreign-skill")?.origin).toBe("foreign");
 
@@ -403,7 +404,7 @@ describe("cli", () => {
 
     w.lines = [];
     expect(await runCli(["list", "--json", "--project"], deps(w))).toBe(EXIT.clean);
-    const rows = JSON.parse(w.lines.join("\n")) as { name: string; path: string }[];
+    const { rows } = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: { name: string; path: string }[] };
     expect(rows.some((r) => r.name === w.name && r.path.startsWith(w.projectRoot))).toBe(true);
 
     w.lines = [];
@@ -442,7 +443,7 @@ describe("cli", () => {
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const rows = JSON.parse(w.lines.join("\n")) as { name: string; scope: string }[];
+    const { rows } = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: { name: string; scope: string }[] };
     expect(new Set(rows.filter((r) => r.name === w.name).map((r) => r.scope))).toEqual(new Set(["user", "project"]));
   });
 
@@ -488,5 +489,145 @@ describe("cli", () => {
     writeFileSync(join(foreign, "SKILL.md"), "FOREIGN\n");
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.conflict);
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("FOREIGN\n");
+  });
+});
+
+describe("the grant", () => {
+  const grantPath = (w: World, scope: "user" | "project" = "user"): string =>
+    join(scope === "user" ? w.home : w.projectRoot, ".installagents", "grant.json");
+  const writeGrantFile = (w: World, over: Record<string, unknown> = {}, scope: "user" | "project" = "user"): string => {
+    const path = grantPath(w, scope);
+    mkdirSync(dirname(path), { recursive: true });
+    const grant = {
+      version: 1,
+      sources: [w.skill],
+      targets: ["codex"],
+      operations: ["install", "update"],
+      expiresAt: null,
+      grantedAt: "2026-10-29T00:00:00.000Z",
+      ...over,
+    };
+    writeFileSync(path, `${JSON.stringify(grant, null, 2)}\n`);
+    return path;
+  };
+  const skillIn = (dir: string): string => {
+    writeFileSync(join(dir, "SKILL.md"), "# grant demo");
+    return dir;
+  };
+
+  it("a covering grant writes without confirmation, and says the grant allowed it", async () => {
+    const w = world();
+    writeGrantFile(w);
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
+    expect(w.lines.join("\n")).toContain("authorised by grant");
+  });
+
+  it("refuses a source outside every granted root and names the axis", async () => {
+    const w = world();
+    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
+    writeGrantFile(w);
+    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("source");
+    expect(existsSync(join(w.home, ".agents", "skills", outside.split("/").pop()!))).toBe(false);
+  });
+
+  it("refuses a target the grant does not name", async () => {
+    const w = world();
+    writeGrantFile(w, { targets: ["codex"] });
+    expect(await runCli(["install", w.skill, "--target", "openhands"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("target");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("refuses an operation the grant does not name", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeGrantFile(w, { operations: ["install"] });
+    w.lines = [];
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("operation");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses an expired grant and names the instant", async () => {
+    const w = world();
+    writeGrantFile(w, { expiresAt: "2000-01-01T00:00:00.000Z" });
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("expired at 2000-01-01");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("a project grant does not authorise a user-scope write", async () => {
+    const w = world();
+    writeGrantFile(w, {}, "project");
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("confirm");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("refuses a symlink that resolves outside the granted root", async () => {
+    const w = world();
+    const root = mkdtempSync(join(tmpdir(), "granted-"));
+    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
+    symlinkSync(outside, join(root, "escape"));
+    writeGrantFile(w, { sources: [root] });
+    expect(await runCli(["install", join(root, "escape"), "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("source");
+  });
+
+  it("revocation by deleting the file stops the next write", async () => {
+    const w = world();
+    const path = writeGrantFile(w);
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    rmSync(path);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("--confirm");
+  });
+
+  it("authorize refuses without a terminal and writes nothing", async () => {
+    const w = world();
+    expect(await runCli(["authorize", "--source", w.skill], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("terminal");
+    expect(existsSync(grantPath(w))).toBe(false);
+  });
+
+  it("list --json carries the grant beside the rows", async () => {
+    const w = world();
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    const empty = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: unknown[] };
+    expect(empty.grant).toBe(null);
+    expect(Array.isArray(empty.rows)).toBe(true);
+    writeGrantFile(w);
+    w.lines = [];
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    const parsed = JSON.parse(w.lines.join("\n")) as { grant: { sources: string[]; targets: string[]; operations: string[] }; rows: unknown[] };
+    expect(parsed.grant.sources).toEqual([canonical(w.skill)]);
+    expect(parsed.grant.targets).toEqual(["codex"]);
+    expect(parsed.grant.operations).toEqual(["install", "update"]);
+  });
+
+  it("doctor shows the grant in words, and marks an expired one", async () => {
+    const w = world();
+    writeGrantFile(w);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("grant (user):");
+    expect(w.lines.join("\n")).toContain("codex");
+    writeGrantFile(w, { expiresAt: "2000-01-01T00:00:00.000Z" });
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("expired");
+  });
+
+  it("answers a damaged grant with a sentence, not a stack trace", async () => {
+    const w = world();
+    const path = grantPath(w);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, "{");
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot read the grant");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 });
