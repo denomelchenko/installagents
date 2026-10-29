@@ -5,6 +5,12 @@ export type Kind = "skill" | "mcp_server" | "plugin";
 export type SourceRef = { kind: "local" | "git" | "registry"; ref: string; subpath?: string };
 export type Provenance = { source: string; commit?: string; license?: string };
 
+export interface McpServer {
+  command: string;
+  args?: string[];
+  env?: Record<string, string>;
+}
+
 export interface Manifest {
   kind: Kind;
   name: string;
@@ -15,6 +21,7 @@ export interface Manifest {
   license?: string;
   provenance: Provenance;
   observations?: string[];
+  server?: McpServer;
 }
 
 export class ManifestError extends Error {}
@@ -30,11 +37,49 @@ export function parseManifest(text: string): Manifest {
   if (typeof m.kind !== "string" || !KINDS.includes(m.kind as Kind)) throw new ManifestError("manifest requires a valid kind");
   if (typeof m.digest !== "string" || !/^[0-9a-f]{64}$/.test(m.digest)) throw new ManifestError("manifest requires a sha256 digest");
   if (!m.source || typeof m.source.ref !== "string") throw new ManifestError("manifest requires a source.ref");
+  if (m.kind === "mcp_server") {
+    const s = m.server as Partial<McpServer> | undefined;
+    if (!s || typeof s.command !== "string" || s.command.length === 0) {
+      throw new ManifestError("an mcp_server manifest requires server.command");
+    }
+    if (s.args !== undefined && (!Array.isArray(s.args) || !s.args.every((a) => typeof a === "string"))) {
+      throw new ManifestError("manifest server.args must be an array of strings");
+    }
+    if (s.env !== undefined && (!s.env || typeof s.env !== "object" || Array.isArray(s.env) || !Object.values(s.env).every((v) => typeof v === "string"))) {
+      throw new ManifestError("manifest server.env must be an object of strings");
+    }
+    return {
+      kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
+      digest: m.digest, targets: m.targets ?? [], license: m.license,
+      provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
+      server: { command: s.command, ...(s.args ? { args: s.args } : {}), ...(s.env ? { env: s.env } : {}) },
+    };
+  }
+  if (m.server !== undefined) throw new ManifestError("only an mcp_server manifest may carry a server block");
   return {
     kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
     digest: m.digest, targets: m.targets ?? [], license: m.license,
     provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
   };
+}
+
+/**
+ * What the artifact declares: its kind, and the launch when it declares one. A manifest that exists
+ * and does not parse keeps today's meaning (`skill`); a manifest that says `mcp_server` and does not
+ * parse throws, because installing it as a skill would be the wrong artifact with the right exit code.
+ */
+export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer | null } {
+  const manifest = files.find((f) => f.path === "manifest.json" && f.mode === "file");
+  if (!manifest) return { kind: "skill", server: null };
+  const body = new TextDecoder().decode(manifest.content);
+  let raw: unknown;
+  try { raw = JSON.parse(body); } catch { return { kind: "skill", server: null }; }
+  if (!raw || typeof raw !== "object" || (raw as { kind?: unknown }).kind !== "mcp_server") {
+    try { return { kind: parseManifest(body).kind, server: null }; } catch { return { kind: "skill", server: null }; }
+  }
+  const parsed = parseManifest(body);
+  if (!parsed.server) throw new ManifestError("an mcp_server manifest requires server.command");
+  return { kind: "mcp_server", server: parsed.server };
 }
 
 export type MetadataFormat = "parsed" | "absent" | "failed";

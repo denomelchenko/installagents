@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { manifestRevision, parseManifest, readMetadata } from "../src/manifest.js";
+import { manifestRevision, parseManifest, readArtifact, readMetadata } from "../src/manifest.js";
 
 const base = {
   kind: "skill", name: "demo", source: { kind: "local", ref: "/tmp/demo" },
@@ -42,5 +42,40 @@ describe("readMetadata", () => {
   it("marks metadata failed when the frontmatter is malformed", () => {
     const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname demo\n---\n") }];
     expect(readMetadata(tree).format).toBe("failed");
+  });
+});
+
+const serverManifest = {
+  kind: "mcp_server", name: "files", source: { kind: "local", ref: "/tmp/files" },
+  digest: "a".repeat(64), targets: ["codex"], provenance: { source: "/tmp/files" },
+  server: { command: "node", args: ["server.js"], env: { LOG: "debug" } },
+};
+
+describe("parseManifest with an MCP server", () => {
+  it("reads the standard input launch", () => {
+    expect(parseManifest(JSON.stringify(serverManifest)).server).toEqual({ command: "node", args: ["server.js"], env: { LOG: "debug" } });
+  });
+  it("refuses an mcp_server without a command", () => {
+    expect(() => parseManifest(JSON.stringify({ ...serverManifest, server: { args: [] } }))).toThrow(/server\.command/);
+  });
+  it("refuses an mcp_server without a server block", () => {
+    const { server: _drop, ...rest } = serverManifest;
+    expect(() => parseManifest(JSON.stringify(rest))).toThrow(/server/);
+  });
+  it("refuses a server block on a skill", () => {
+    expect(() => parseManifest(JSON.stringify({ ...base, server: { command: "node" } }))).toThrow(/mcp_server/);
+  });
+});
+
+describe("readArtifact", () => {
+  const tree = (body: string) => [{ path: "manifest.json", mode: "file" as const, content: new TextEncoder().encode(body) }];
+  it("answers skill for an artifact with no manifest", () => {
+    expect(readArtifact([{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("# x") }]).kind).toBe("skill");
+  });
+  it("answers mcp_server with the server it carries", () => {
+    expect(readArtifact(tree(JSON.stringify(serverManifest))).server?.command).toBe("node");
+  });
+  it("refuses a manifest that says mcp_server and cannot be parsed", () => {
+    expect(() => readArtifact(tree('{"kind":"mcp_server","name":"x"}'))).toThrow(/digest|sha256/);
   });
 });
