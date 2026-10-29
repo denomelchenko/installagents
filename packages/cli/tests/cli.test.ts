@@ -602,6 +602,15 @@ describe("mcp install", () => {
     expect(await runCli(["repair", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toEqual({ type: "stdio", command: "node", args: ["server.js"], env: { LOG: "debug" } });
   });
+  it("answers a damaged config file when exporting", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), "{ not json");
+    w.lines = [];
+    const out = mkdtempSync(join(tmpdir(), "site-"));
+    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot read the config");
+  });
   it("answers a damaged config file instead of crashing", async () => {
     const w = mcpWorld();
     await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));

@@ -701,7 +701,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
-        if (!(error instanceof LockError) && !(error instanceof RecordError)) throw error;
+        if (!(error instanceof LockError) && !(error instanceof RecordError) && !(error instanceof ConfigError)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
       }
