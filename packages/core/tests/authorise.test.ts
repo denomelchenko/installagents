@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
+import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../src/grant.js";
 
 const request: WriteRequest = {
   verb: "install",
@@ -9,6 +13,25 @@ const request: WriteRequest = {
   source: "/home/u/src/alpha",
   targets: ["openhands"],
 };
+
+const tempDir = (): string => mkdtempSync(join(tmpdir(), "grant-"));
+const grantFor = (sources: string[], over: Partial<Grant> = {}): Grant => ({
+  version: 1,
+  sources,
+  targets: ["codex"],
+  operations: ["install", "update"],
+  expiresAt: null,
+  grantedAt: "2026-10-29T00:00:00.000Z",
+  ...over,
+});
+const write = (source: string, targets: string[] = ["codex"], verb: WriteRequest["verb"] = "install"): WriteRequest => ({
+  verb,
+  name: "alpha",
+  scope: "user",
+  destinations: ["/h/.codex/skills/alpha"],
+  source,
+  targets,
+});
 
 describe("askDoor", () => {
   it("refuses a write the call did not confirm, and names what would change", () => {
@@ -36,5 +59,79 @@ describe("askDoor", () => {
     // @ts-expect-error -- a private constructor cannot be called from outside the module
     const forged = (): Allowed => new Allowed();
     expect(forged).not.toBe(answer);
+  });
+});
+
+describe("askDoor with a grant", () => {
+  it("covers an unconfirmed write on all four axes", () => {
+    const source = tempDir();
+    const answer = askDoor(write(source), { confirmed: false, grant: grantFor([source]) });
+    expect(answer.allowed).toBe(true);
+    if (!answer.allowed) return;
+    expect(answer.by).toBe("grant");
+  });
+  it("names the source axis when the source is outside every granted root", () => {
+    const source = tempDir();
+    const outside = tempDir();
+    const answer = askDoor(write(outside), { confirmed: false, grant: grantFor([source]) });
+    expect(answer.allowed).toBe(false);
+    if (answer.allowed) return;
+    expect(answer.reason).toBe("grant-source");
+    expect(answer.detail).toContain(outside);
+  });
+  it("names the target axis when a harness is not granted", () => {
+    const source = tempDir();
+    const answer = askDoor(write(source, ["openhands"]), { confirmed: false, grant: grantFor([source]) });
+    expect(answer.allowed).toBe(false);
+    if (answer.allowed) return;
+    expect(answer.reason).toBe("grant-target");
+    expect(answer.detail).toContain("openhands");
+  });
+  it("names the operation axis when the verb is not granted", () => {
+    const source = tempDir();
+    const answer = askDoor(write(source, ["codex"], "remove"), { confirmed: false, grant: grantFor([source]) });
+    expect(answer.allowed).toBe(false);
+    if (answer.allowed) return;
+    expect(answer.reason).toBe("grant-operation");
+    expect(answer.detail).toContain("remove");
+  });
+  it("names the expiry axis, before it judges the bytes", () => {
+    const source = tempDir();
+    const outside = tempDir();
+    const expired = grantFor([source], { expiresAt: "2000-01-01T00:00:00.000Z" });
+    const answer = askDoor(write(outside), { confirmed: false, grant: expired });
+    expect(answer.allowed).toBe(false);
+    if (answer.allowed) return;
+    expect(answer.reason).toBe("grant-expired");
+    expect(answer.detail).toContain("2000-01-01");
+  });
+  it("a confirmation still works with an expired grant, because it is the floor", () => {
+    const source = tempDir();
+    const expired = grantFor([source], { expiresAt: "2000-01-01T00:00:00.000Z" });
+    const answer = askDoor(write(source), { confirmed: true, grant: expired });
+    expect(answer.allowed).toBe(true);
+    if (!answer.allowed) return;
+    expect(answer.by).toBe("confirmation");
+  });
+  it("refuses a grant file it cannot read, and a version or verb it does not know", () => {
+    const path = join(tempDir(), "grant.json");
+    writeFileSync(path, "{");
+    expect(() => readGrant(path)).toThrow(GrantError);
+    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
+    writeFileSync(path, JSON.stringify({ ...grantFor(["/a"]), version: 2 }));
+    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
+    writeGrant(path, grantFor(["/a"]));
+    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    writeFileSync(path, JSON.stringify({ ...raw, operations: ["fly"] }));
+    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
+  });
+  it("canonicalises a source, so a symlink cannot smuggle a write out of the granted root", () => {
+    const target = tempDir();
+    const link = join(tempDir(), "link");
+    symlinkSync(target, link);
+    expect(canonical(link)).toBe(canonical(target));
+    const path = join(tempDir(), "grant.json");
+    writeGrant(path, grantFor([link]));
+    expect(readGrant(path)?.sources).toEqual([canonical(target)]);
   });
 });
