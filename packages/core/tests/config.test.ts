@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../src/config.js";
+
+const site = (format: "json" | "jsonc" | "toml", key = "mcpServers") => {
+  const dir = mkdtempSync(join(tmpdir(), "cfg-"));
+  const file = join(dir, format === "toml" ? "config.toml" : "mcp.json");
+  return { dir, file, value: { file, format, key } as const };
+};
+const entry = { command: "node", args: ["server.js"] };
+
+describe("json config", () => {
+  it("writes a file that did not exist, with no backup", () => {
+    const s = site("json");
+    writeConfigEntry(s.value, "files", entry);
+    expect(readConfigEntries(s.value)).toEqual({ files: entry });
+    expect(existsSync(`${s.file}.hub-backup`)).toBe(false);
+  });
+  it("keeps every other key and comment", () => {
+    const s = site("jsonc");
+    writeFileSync(s.file, `{\n  // keep me\n  "other": { "command": "x" }\n}\n`);
+    writeConfigEntry(s.value, "files", entry);
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toContain("// keep me");
+    expect(body).toContain('"other"');
+    // The reader answers the entry map under the site key, not the whole document.
+    expect(readConfigEntries(s.value)).toEqual({ files: entry });
+  });
+  it("replaces only its own key and keeps the previous bytes beside the file", () => {
+    const s = site("json");
+    writeFileSync(s.file, JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+    writeConfigEntry(s.value, "files", entry);
+    writeConfigEntry(s.value, "files", { command: "deno" });
+    expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" }, files: { command: "deno" } });
+    expect(existsSync(`${s.file}.hub-backup`)).toBe(true);
+  });
+  it("refuses a damaged file and leaves it byte-identical", () => {
+    const s = site("json");
+    writeFileSync(s.file, "{ not json");
+    expect(() => writeConfigEntry(s.value, "files", entry)).toThrow(ConfigError);
+    expect(readFileSync(s.file, "utf8")).toBe("{ not json");
+  });
+  it("refuses a root that is not an object", () => {
+    const s = site("json");
+    writeFileSync(s.file, "[1,2,3]");
+    expect(() => readConfigEntries(s.value)).toThrow(/not an object/);
+  });
+  it("removes its own entry and leaves the others", () => {
+    const s = site("json");
+    writeFileSync(s.file, JSON.stringify({ mcpServers: { other: { command: "x" }, files: entry } }));
+    expect(removeConfigEntry(s.value, "files").removed).toBe(true);
+    expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" } });
+  });
+  it("keeps the previous bytes when the write fails", () => {
+    const s = site("json");
+    writeFileSync(s.file, JSON.stringify({ mcpServers: {} }));
+    const before = readFileSync(s.file, "utf8");
+    chmodSync(s.dir, 0o500);
+    expect(() => writeConfigEntry(s.value, "files", entry)).toThrow();
+    chmodSync(s.dir, 0o700);
+    expect(readFileSync(s.file, "utf8")).toBe(before);
+  });
+  it("compares semantic values", () => {
+    expect(sameJson({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true);
+    expect(sameJson({ a: 1 }, { a: 2 })).toBe(false);
+  });
+});
+
+describe("toml config", () => {
+  it("appends a server table and keeps an existing table and its comment", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `# my settings\n[other]\nkey = "value"\n`);
+    writeConfigEntry(s.value, "files", entry);
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toContain("# my settings");
+    expect(body).toContain("[other]");
+    expect(body).toContain("[mcp_servers.files]");
+    expect(readConfigEntries(s.value)).toEqual({ files: entry });
+  });
+  it("replaces its own table without touching the rest", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\ncommand = "node"\nargs = ["old.js"]\n\n[tail]\nk = 1\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["new.js"] });
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toContain("[tail]");
+    expect(readConfigEntries(s.value)).toEqual({ files: { command: "node", args: ["new.js"] } });
+  });
+  it("refuses a file that does not parse", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, "[mcp_servers.files\n");
+    expect(() => writeConfigEntry(s.value, "files", entry)).toThrow(ConfigError);
+  });
+  it("removes its own table", () => {
+    const s = site("toml", "mcp_servers");
+    writeConfigEntry(s.value, "files", entry);
+    expect(removeConfigEntry(s.value, "files").removed).toBe(true);
+    expect(readConfigEntries(s.value)).toEqual({});
+  });
+});
