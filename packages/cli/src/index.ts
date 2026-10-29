@@ -4,8 +4,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
-import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
-import { readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
+import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
+import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
 import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
@@ -206,13 +206,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const user = stateAt("user");
     const project = stateAt("project");
     if (user === undefined || project === undefined) return null;
-    const rows = buildMatrix(adapters, {
-      home: deps.home,
-      projectRoot: deps.projectRoot,
-      locks,
-      states: { user, project },
-    });
-    return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
+    try {
+      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states: { user, project } });
+      return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
+    } catch (error) {
+      if (!(error instanceof ConfigError)) throw error;
+      deps.out(error.message);
+      return null;
+    }
   };
 
   /**
@@ -283,6 +284,63 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(error instanceof Error ? error.message : String(error));
       return EXIT.needsHuman;
     }
+  };
+
+  /** The config files the lock entry's harnesses declare in this scope. Never `adapter.targets()`. */
+  const configSites = (entry: LockEntry): ConfigTarget[] =>
+    entry.targets.flatMap((id) => {
+      const site = adapterById(id)?.config?.(scope, { home: deps.home, projectRoot: deps.projectRoot });
+      return site ? [site] : [];
+    });
+
+  /** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
+  const expectedEntries = (entry: LockEntry): { site: ConfigTarget; value: Record<string, unknown> }[] | null => {
+    const server = readStoredServer(join(stateRoot(deps, scope), "store"), entry.digest);
+    if (!server) return null;
+    return configSites(entry).map((site) => ({ site, value: site.entry(server) }));
+  };
+
+  const removeServer = async (name: string, entry: LockEntry): Promise<number> => {
+    const expected = expectedEntries(entry);
+    if (!expected) { deps.out(`the store cannot replay ${name}; reinstall it from a source before removing`); return EXIT.needsHuman; }
+    const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
+    const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
+    if (drifted.length) {
+      deps.out(`not ours: ${drifted[0]!.site.file} holds a ${name} that differs from the recorded entry`);
+      deps.out(`run repair ${name} --confirm to put the recorded entry back, then remove`);
+      return EXIT.needsHuman;
+    }
+    const destinations = present.map(({ site }) => site.file);
+    const grant = grantAt(scope);
+    if (grant === undefined) return EXIT.needsHuman;
+    const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
+    if (!answer.allowed) {
+      deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
+      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
+      deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+      return EXIT.needsHuman;
+    }
+    for (const { site } of present) removeConfigEntry(site, name);
+    writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+    deps.out(`removed ${name}`);
+    return EXIT.clean;
+  };
+
+  const repairServer = async (name: string, entry: LockEntry): Promise<number> => {
+    const expected = expectedEntries(entry);
+    if (!expected) { deps.out(`the store cannot replay ${name}; reinstall from a source`); return EXIT.needsHuman; }
+    const grant = grantAt(scope);
+    if (grant === undefined) return EXIT.needsHuman;
+    const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
+    if (!answer.allowed) {
+      deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
+      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
+      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+      return EXIT.needsHuman;
+    }
+    for (const { site, value } of expected) writeConfigEntry(site, name, value);
+    deps.out(`repaired ${name}`);
+    return EXIT.clean;
   };
 
   switch (cmd) {
@@ -495,6 +553,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
       const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
+      // A config destination is the file itself, not a child of a skills root, so the directory
+      // branch below does not apply and the dated state never records it.
+      if (entry.kind === "mcp_server") return await removeServer(name, entry);
       const state = stateAt(scope);
       if (state === undefined) return EXIT.needsHuman;
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
@@ -583,6 +644,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!name) { deps.out("repair requires an artifact name"); return EXIT.needsHuman; }
       const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
+      // A config entry is repaired from the store's manifest too, but into the file the lock names.
+      if (entry.kind === "mcp_server") return await repairServer(name, entry);
       // The store is opened only once the name and the entry are known: a refused verb still leaves
       // no directory behind (D-10).
       const store = new Store(join(stateRoot(deps, scope), "store"));

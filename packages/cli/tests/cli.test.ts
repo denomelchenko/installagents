@@ -563,6 +563,55 @@ describe("mcp install", () => {
     cpSync(w.skill, sameName, { recursive: true });
     expect(await runCli(["install", sameName, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
   });
+  it("verifies clean, then drift, then missing", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+    const file = join(w.home, ".cursor", "mcp.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: { [w.mcpName]: { type: "stdio", command: "node", args: ["changed.js"] } } }));
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
+    writeFileSync(file, JSON.stringify({ mcpServers: {} }));
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.missing);
+  });
+  it("removes only its own entry and leaves the user's", async () => {
+    const w = mcpWorld();
+    mkdirSync(join(w.home, ".cursor"), { recursive: true });
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { keep: { command: "user" } } }));
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    w.lines = [];
+    expect(await runCli(["remove", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers).toEqual({ keep: { command: "user" } });
+  });
+  it("refuses to remove an entry that was edited by hand", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: { [w.mcpName]: { type: "stdio", command: "user" } } }));
+    w.lines = [];
+    expect(await runCli(["remove", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("not ours");
+  });
+  it("repairs a deleted entry from the store, with no source", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    rmSync(w.artifact, { recursive: true, force: true });
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: {} }));
+    w.lines = [];
+    expect(await runCli(["repair", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toEqual({ type: "stdio", command: "node", args: ["server.js"], env: { LOG: "debug" } });
+  });
+  it("answers a damaged config file instead of crashing", async () => {
+    const w = mcpWorld();
+    await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w));
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), "{ not json");
+    for (const verb of [["list"], ["verify"], ["doctor"]]) {
+      w.lines = [];
+      expect(await runCli(verb, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("cannot read the config");
+    }
+  });
 });
 
 describe("the grant", () => {
