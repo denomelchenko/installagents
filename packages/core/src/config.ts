@@ -6,8 +6,9 @@ import * as TOML from "@iarna/toml";
 
 /**
  * One entry inside a file the hub does not own. The hub edits the one key and leaves every other
- * byte's meaning intact; a file it cannot parse is refused, never rewritten (add-mcp's measured
- * behaviour, which is why it is not the writer: research-add-mcp.md section 3.5).
+ * byte's meaning intact; a file it cannot parse is refused, never rewritten. That is why the write
+ * lives here and not in a library: the one measured on 2026-10-29 answered success while leaving a
+ * file it could not parse holding the old text plus the new entries.
  */
 export type ConfigFormat = "json" | "jsonc" | "toml";
 export interface ConfigSite { file: string; format: ConfigFormat; key: string }
