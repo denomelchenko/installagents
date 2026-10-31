@@ -5,6 +5,8 @@ local console that shows a human what is installed, where it landed, and what ha
 
 Status: P1 in progress. Nothing is published yet.
 
+The product targets a POSIX platform, and Windows is not supported in this version.
+
 ## Why
 
 Installing skills across harnesses is already solved by other tools. What is not solved is letting
