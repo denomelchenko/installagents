@@ -655,6 +655,24 @@ describe("prune", () => {
     expect(existsSync(storeFile(w.home, "meta", `${superseded}.json`))).toBe(false);
   });
 
+  // The same rule as a damaged record: an absent one names no blobs, so pruning on the guess that
+  // it named none is how a destination ends up replayed as empty bytes.
+  it("deletes no blob when the store has lost a tree record a lock names", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const superseded = lockedDigest(w.home);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const live = lockedDigest(w.home);
+    rmSync(storeFile(w.home, "trees", live));
+    const blobs = [...storeFiles(w.home)].filter(([name]) => name.startsWith("blobs/"));
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`the store cannot read a tree a lock names (${live.slice(0, 12)}); the blobs were left alone`);
+    expect([...storeFiles(w.home)].filter(([name]) => name.startsWith("blobs/"))).toEqual(blobs);
+    expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false); // the dead records still went
+  });
+
   it("keeps a digest only the other scope's lock names", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

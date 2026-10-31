@@ -731,20 +731,24 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!user || !project) return EXIT.needsHuman;
         const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
         const records: string[] = []; // trees and meta: what no lock names
-        const blobs: string[] = []; // blobs: what no readable named tree names
-        let damaged: string | null = null;
+        const blobs: string[] = []; // blobs: what no readable tree a lock names names
+        let unreadable: string | null = null;
         for (const which of visited) {
           const root = join(stateRoot(deps, which), "store");
           const held = listStore(root);
+          const own = (which === "user" ? user : project).entries.map((e) => e.digest);
+          const readable = new Set<string>();
           const reachable = new Set<string>();
           for (const digest of named) {
             const record = readTreeRecordAt(root, digest);
-            if (record) {
-              for (const f of record) if (f.digest) reachable.add(f.digest);
-            } else if (held.trees.includes(digest)) {
-              damaged ??= digest; // named, present, unreadable
-            }
+            if (!record) continue;
+            readable.add(digest);
+            for (const f of record) if (f.digest) reachable.add(f.digest);
           }
+          // A digest this store's own lock names has to be replayable here: absent or damaged, its
+          // blobs are unknown, so the blob half would be a guess. The other lock's digests are the
+          // other store's business — it is where that entry's records live.
+          for (const digest of own) if (!readable.has(digest)) unreadable ??= digest;
           for (const digest of held.meta) if (!named.has(digest)) records.push(join(root, "meta", `${digest}.json`));
           for (const digest of held.trees) if (!named.has(digest)) records.push(join(root, "trees", digest));
           for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push(join(root, "blobs", digest));
@@ -752,7 +756,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
         // prune leaves extra bytes, never a record pointing at a blob that is gone. A named record
         // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
-        const doomed = damaged ? records : [...records, ...blobs];
+        const doomed = unreadable ? records : [...records, ...blobs];
         const bytes = doomed.reduce((sum, path) => sum + statSync(path).size, 0);
         if (!confirmed) {
           deps.out(`would delete ${doomed.length} files (${bytes} bytes); rerun with --confirm to prune`);
@@ -760,8 +764,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
         for (const path of doomed) rmSync(path, { force: true });
         deps.out(`pruned ${doomed.length} files (${bytes} bytes)`);
-        if (damaged) {
-          deps.out(`the store cannot read a tree a lock names (${damaged.slice(0, 12)}); the blobs were left alone`);
+        if (unreadable) {
+          deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);
           return EXIT.needsHuman;
         }
         return EXIT.clean;
