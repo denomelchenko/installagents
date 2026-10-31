@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
@@ -51,9 +51,33 @@ function grantPath(deps: CliDeps, scope: Scope): string {
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
 
 /**
+ * Whether the pid written into a writer file is a live process. The pid is the only field that says
+ * who holds the file — the mtime is set once at creation and never moves, so a slow holder's file
+ * ages exactly like a killed writer's. Content that names no pid answers no, and the caller's
+ * ageing rule decides that case on its own, as it always has.
+ */
+function holderAlive(path: string): boolean {
+  let pid: number;
+  try {
+    pid = Number(readFileSync(path, "utf8").trim());
+  } catch {
+    return false; // released between the attempt and the read: the caller retries the take
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM reads backwards: the pid exists under another user, so the holder is alive.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
  * One writer at a time per scope. Two installs that both plan against the same lock and both merge
  * into it is how a destination outlives the entry that made it the hub's, so the whole read-plan-
- * write half runs behind this file. A lock left by a killed writer is stale after 30s and is taken.
+ * write half runs behind this file. A lock left by a killed writer is stale after 30s — and its
+ * pid is gone, which is what keeps a live holder that has run that long from being evicted.
  */
 async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
   const path = WRITER(lockFile);
@@ -71,7 +95,7 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
       } catch {
         continue; // the holder released it between the attempt and the read: try to take it again
       }
-      if (Date.now() - held > 30_000) { rmSync(path, { force: true }); continue; } // stale from a killed writer
+      if (Date.now() - held > 30_000 && !holderAlive(path)) { rmSync(path, { force: true }); continue; } // a killed writer's file
       if (Date.now() > deadline) throw new Error("another install is running; try again in a moment");
       await new Promise((r) => setTimeout(r, 25));
     }

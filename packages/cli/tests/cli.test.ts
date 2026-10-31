@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -479,6 +480,48 @@ describe("cli", () => {
     writeFileSync(join(w.home, ".installagents", "lock.json.writer"), String(process.pid));
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("another install is running");
+  });
+
+  // D-31: the file carries the holder's pid and the mtime is set once, so a slow holder looks
+  // exactly like a dead one. The pid decides; the window only covers a pid that cannot be probed.
+  it("steals a writer file whose holder is gone, however old its mtime", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    // A child that has already exited: its pid is readable, and no process holds it any more.
+    const gone = spawnSync(process.execPath, ["-e", ""]);
+    writeFileSync(writer, String(gone.pid));
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    utimesSync(writer, old, old);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("keeps the lock of a live holder older than the stale window", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    writeFileSync(writer, String(process.pid));
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    utimesSync(writer, old, old);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("another install is running; try again in a moment");
+    expect(existsSync(writer)).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("still steals an unreadable writer file once the window has passed", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    writeFileSync(writer, "a writer that wrote no pid\n");
+    const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    utimesSync(writer, old, old);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
   it("does not overwrite a foreign directory that shares a name with one of ours", async () => {
