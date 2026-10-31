@@ -1,103 +1,103 @@
-# Хаб скілів (skill hub)
+# Skill hub
 
-Один локальний хаб, який дає будь-якому агенту одну поверхню, щоб знайти, перевірити,
-встановити, оновити й видалити скіли, плагіни та MCP-сервери. Це словник: він фіксує,
-якими словами ми називаємо речі, і не містить рішень чи деталей реалізації.
+One local hub that gives any agent one surface to find, check,
+install, update and remove skills, plugins and MCP servers. It is a dictionary: it fixes
+which words we use for things, and holds no decisions or implementation details.
 
 ## Language
 
-### Артефакти
+### Artifacts
 
-**Артефакт**:
-Будь-що з трьох видів нижче, чим керує хаб; слово вживається, коли вид не важливий.
-_Avoid_: пакет, ресурс
+**Artifact**:
+Anything of the three kinds below that the hub manages; the word is used when the kind does not matter.
+_Avoid_: package, resource
 
-**Скіл** (skill):
-Пакет `SKILL.md` плюс ресурси, що дає агенту процедуру.
-_Avoid_: промпт, інструкція, правило
+**Skill**:
+A `SKILL.md` package plus the resources that give an agent a procedure.
+_Avoid_: prompt, instruction, rule
 
-**Плагін** (plugin):
-Дистрибуційна одиниця конкретного харнеса, що може містити скіли, команди й MCP-сервери.
-_Avoid_: розширення, аддон
+**Plugin**:
+A distribution unit of one harness, which can hold skills, commands and MCP servers.
+_Avoid_: extension, add-on
 
-**MCP-сервер**:
-Процес або сервіс, підключений до агента через MCP; його встановлення означає поставити пакет і дописати клієнтський конфіг.
-_Avoid_: тул, інтеграція
+**MCP server**:
+A process or service connected to an agent over MCP; installing one means putting a package in place and adding the client config.
+_Avoid_: tool, integration
 
-### Сторони
+### Parties
 
-**Харнес** (harness):
-Програма-клієнт, що запускає агента й споживає артефакти — Claude Code, Codex, Cursor, OpenCode, DSH, Windsurf/Devin, OpenHands.
-_Avoid_: агент (агент — це модель у циклі), клієнт, IDE
+**Harness**:
+A client program that runs an agent and consumes artifacts — Claude Code, Codex, Cursor, OpenCode, DSH, Windsurf/Devin, OpenHands.
+_Avoid_: agent (an agent is the model in the loop), client, IDE
 
-**Хаб**:
-Цей продукт: модуль, що поєднує шар джерел, сховище, адаптери, верифікатор і стан та надає їх через поверхні.
-_Avoid_: сервер, маркетплейс, реєстр
+**Hub**:
+This product: the module that combines the source layer, the store, the adapters, the verifier and the state, and serves them through its surfaces.
+_Avoid_: server, marketplace, registry
 
-### Місця й дії
+### Places and actions
 
-**Ціль встановлення** (install target):
-Конкретний шлях або конфіг харнеса, куди потрапляє артефакт; буває рівня користувача і рівня проєкту.
-_Avoid_: директорія, локація
+**Install target**:
+The concrete path or harness config an artifact lands at; it can be user level or project level.
+_Avoid_: directory, location
 
-**Матеріалізація**:
-Створення артефакта в цілі встановлення — симлінком або копією. Це один крок, не весь цикл.
-_Avoid_: встановлення, деплой
+**Materialisation**:
+Creating the artifact at its install target — as a symlink or a copy. It is one step, not the whole cycle.
+_Avoid_: installation, deploy
 
-**Встановлення** (install):
-Повний цикл: знайти джерело, покласти вміст у сховище, матеріалізувати в обрані цілі, записати в стан.
-_Avoid_: матеріалізація, завантаження
+**Install**:
+The full cycle: find the source, put the content in the store, materialise it at the chosen targets, record it in the state.
+_Avoid_: materialisation, download
 
-**Активація**:
-Завантаження тіла скіла в контекст агента під час роботи; виконує харнес, не хаб.
-_Avoid_: встановлення, виклик
+**Activation**:
+Loading a skill's body into the agent's context while it works; the harness does it, not the hub.
+_Avoid_: installation, invocation
 
-**Дискавері**:
-Пошук наявних артефактів — за каталогом сесії або скануванням дисків.
-_Avoid_: індекс, пошук
+**Discovery**:
+Finding artifacts that already exist — through the session catalog, or by scanning disks.
+_Avoid_: index, search
 
-### Внутрішні поняття
+### Internal concepts
 
-**Каталог**:
-Список `name` + `description`, який харнес інжектить на старті сесії, щоб агент бачив, що взагалі є.
-_Avoid_: шар джерел (це різні речі), реєстр
+**Catalog**:
+The `name` + `description` list a harness injects at session start, so the agent can see what exists at all.
+_Avoid_: source layer (they are different things), registry
 
-**Шар джерел** (Catalog):
-Модуль, що розвʼязує «звідки взяти артефакт» — локальна тека, git, Smithery, skills.sh, OpenViking.
-_Avoid_: каталог, реєстр
+**Source layer**:
+The module that resolves where an artifact could come from — a local directory, git, Smithery, skills.sh, OpenViking.
+_Avoid_: catalog, registry
 
-**Сховище артефактів** (Store):
-Локальний незмінний кеш вмісту за digest, з якого артефакти матеріалізуються в цілі.
-_Avoid_: кеш, репозиторій
+**Store**:
+A local immutable content cache by digest, from which artifacts are materialised at their targets.
+_Avoid_: cache, repository
 
-**Адаптер**:
-Модуль, що знає вендорну специфіку одного харнеса — шляхи, пріоритет колізій, конверсію ключів, формат MCP-конфіга.
-_Avoid_: драйвер, конектор, інтеграція
+**Adapter**:
+The module that knows one harness's vendor specifics — paths, collision priority, key conversion, the MCP config format.
+_Avoid_: driver, connector, integration
 
-**Маніфест**:
-Опис одного артефакта — вид, імʼя, версія, джерело, digest, цілі, ліцензія.
-_Avoid_: метадані
+**Manifest**:
+The description of one artifact — kind, name, version, source, digest, targets, licence.
+_Avoid_: metadata
 
-**Стан**:
-Запис того, що хаб поставив, у профілі користувача; у проєкті той самий запис зветься **lock**.
-_Avoid_: база, конфіг
+**State**:
+The record of what the hub installed, in the user profile; in a project the same record is called the **lock**.
+_Avoid_: database, config
 
-**Дрейф**:
-Розбіжність між станом і тим, що реально лежить у цілях.
-_Avoid_: помилка, розсинхрон
+**Drift**:
+A disagreement between the state and what actually sits at the targets.
+_Avoid_: error, desync
 
-**Рівень довіри**:
-Сходинка перевірки артефакта — `L0` формат, `L1` provenance, `L2` скан, `L3` підпис; не бейдж і не сертифікат.
-_Avoid_: рейтинг, бал, verified
+**Trust level**:
+One step of checking an artifact — `L0` format, `L1` provenance, `L2` scan, `L3` signature; not a badge and not a certificate.
+_Avoid_: rating, score, verified
 
 **Provenance**:
-Звідки артефакт прийшов — джерело, референс, коміт, ліцензія; це не доказ безпеки.
-_Avoid_: підпис
+Where an artifact came from — source, ref, commit, licence; it is not proof of safety.
+_Avoid_: signature
 
-**Поверхня**:
-Спосіб, яким клієнт викликає хаб — MCP-сервер або CLI; обидві поверхні стоять над одним ядром.
-_Avoid_: API, інтерфейс
+**Surface**:
+The way a client calls the hub — the MCP server or the CLI; both surfaces stand over one core.
+_Avoid_: API, interface
 
-**Рантайм**:
-Середовище виконання хаба — сьогодні Node/npm, за потреби single-file бінарник.
-_Avoid_: платформа, стек
+**Runtime**:
+The environment the hub runs in — today Node/npm, a single-file binary if needed.
+_Avoid_: platform, stack
