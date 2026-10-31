@@ -159,6 +159,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const confirmed = bool("--confirm");
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
   const asked = bool("--project") ? "project" : flag("--scope");
+  // A value this does not know is refused, never read as "all": on a verb that deletes, a typo
+  // would widen the blast radius across both roots in silence.
+  if (asked !== undefined && asked !== "user" && asked !== "project" && asked !== "all") {
+    deps.out(`unknown scope: ${asked}; the scopes are user, project and all`);
+    return EXIT.needsHuman;
+  }
   const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
   const lockFile = lockPath(deps, scope);
   /**

@@ -581,6 +581,23 @@ describe("prune", () => {
   });
 
   // A preview promises to write nothing, and the state root is a write: the lock file lives in it.
+  // On a verb that deletes, a typo must not widen the blast radius to both roots in silence.
+  it("refuses a scope it does not know instead of reading it as both", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(storeFiles(w.home).size).toBe(7);
+    expect(storeFiles(w.projectRoot).size).toBe(7);
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm", "--scope", "projet"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toBe("unknown scope: projet; the scopes are user, project and all");
+    expect(storeFiles(w.home).size).toBe(7);
+    expect(storeFiles(w.projectRoot).size).toBe(7);
+  });
+
   it("creates nothing when there is no store to prune", async () => {
     const w = world();
     expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
