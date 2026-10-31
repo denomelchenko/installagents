@@ -567,6 +567,19 @@ function treeFiles(dir: string): Map<string, string> {
 // The store keeps every version it was ever built from, and nothing removes one: the superseded
 // bytes stay until a person confirms a prune. What a prune may not touch is the whole design.
 describe("prune", () => {
+  // Every other writing verb answers a held lock with one sentence and exit 5 (index.ts:167); a
+  // throw out of `runCli` is a stack trace to the person and exit 1, which is not an answer.
+  it("answers a held writer lock with one sentence, not a stack trace", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".installagents", "lock.json.writer"), String(process.pid));
+    for (const argv of [["prune"], ["prune", "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines).toEqual(["another install is running; try again in a moment"]);
+    }
+  });
+
   it("deletes nothing without --confirm and says what it would take", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

@@ -767,10 +767,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.clean;
       };
       // The race this has is with the writers that build a store, so it takes their lock — one per
-      // store it visits, in the order the CLI reads the two roots.
-      return visited.length === 2
-        ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
-        : await withWriterLock(lockPath(deps, visited[0]!), run);
+      // store it visits, in the order the CLI reads the two roots. A lock someone else holds is the
+      // answer every other writing verb gives: one sentence and exit 5, never a thrown stack.
+      try {
+        return visited.length === 2
+          ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
+          : await withWriterLock(lockPath(deps, visited[0]!), run);
+      } catch (error) {
+        deps.out(error instanceof Error ? error.message : String(error));
+        return EXIT.needsHuman;
+      }
     }
     case "export": {
       const out = flag("--out") ?? "dist";
