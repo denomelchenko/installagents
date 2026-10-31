@@ -53,14 +53,18 @@ Loading a skill's body into the agent's context while it works; the harness does
 _Avoid_: installation, invocation
 
 **Discovery**:
-Finding artifacts that already exist — through the session catalog, or by scanning disks.
+Finding artifacts that already exist — through the session skill list, or by scanning disks.
 _Avoid_: index, search
 
 ### Internal concepts
 
+**Skill list**:
+The `name` + `description` list of what an agent has available to load, which it sees before it loads anything.
+_Avoid_: catalog, source layer (they are different things), registry
+
 **Catalog**:
-The `name` + `description` list a harness injects at session start, so the agent can see what exists at all.
-_Avoid_: source layer (they are different things), registry
+The page that lists what this machine's install lock holds. It renders no injected list and resolves no source; its caption says it is read from the install lock.
+_Avoid_: skill list, source layer
 
 **Source layer**:
 The module that resolves where an artifact could come from — a local directory, git, Smithery, skills.sh, OpenViking.
