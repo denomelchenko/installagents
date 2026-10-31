@@ -580,6 +580,20 @@ describe("prune", () => {
     }
   });
 
+  // A preview promises to write nothing, and the state root is a write: the lock file lives in it.
+  it("creates nothing when there is no store to prune", async () => {
+    const w = world();
+    expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toBe("would delete 0 files (0 bytes); rerun with --confirm to prune");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toBe("pruned 0 files (0 bytes)");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
+  });
+
   it("deletes nothing without --confirm and says what it would take", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

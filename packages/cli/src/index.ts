@@ -723,6 +723,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // names is reachable from the other root's readers (`meta` is read in both), so the reference
       // set is both locks even when only one store is visited.
       const visited: Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
+      // A store that does not exist holds nothing and its lock file lives under the state root, so
+      // taking that lock would write a directory into a home a preview promised to leave alone.
+      const stores = visited.filter((which) => existsSync(join(stateRoot(deps, which), "store")));
       const run = async (): Promise<number> => {
         // Re-read behind the lock: an install that finished since the top of the verb has named a
         // digest this prune would otherwise delete.
@@ -733,7 +736,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const records: string[] = []; // trees and meta: what no lock names
         const blobs: string[] = []; // blobs: what no readable tree a lock names names
         let unreadable: string | null = null;
-        for (const which of visited) {
+        for (const which of stores) {
           const root = join(stateRoot(deps, which), "store");
           const held = listStore(root);
           const own = (which === "user" ? user : project).entries.map((e) => e.digest);
@@ -773,10 +776,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // The race this has is with the writers that build a store, so it takes their lock — one per
       // store it visits, in the order the CLI reads the two roots. A lock someone else holds is the
       // answer every other writing verb gives: one sentence and exit 5, never a thrown stack.
+      if (!stores.length) return await run();
       try {
-        return visited.length === 2
+        return stores.length === 2
           ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
-          : await withWriterLock(lockPath(deps, visited[0]!), run);
+          : await withWriterLock(lockPath(deps, stores[0]!), run);
       } catch (error) {
         deps.out(error instanceof Error ? error.message : String(error));
         return EXIT.needsHuman;
