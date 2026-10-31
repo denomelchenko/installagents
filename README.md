@@ -54,10 +54,11 @@ that lock.
 
 An install has a measured cost: with `/usr/bin/time -l` on this machine, an install peaks at
 1.99-2.02x the artifact's size and a reinstall at 2.98x, while `list`, `verify` and `doctor` peak at
-4.01-4.03x the largest tree when that tree is 64 MiB and at 2.98-3.01x when it is 256 MiB. Disk use
-is 2x the artifact, the store blob plus the materialised copy, and every `list`, `verify`, `doctor`
-and console request re-reads and re-hashes every installed copy. No size limit is enforced: nothing
-in the code refuses a large artifact.
+4.01-4.03x the largest tree when that tree is 64 MiB and at 2.98-3.01x when it is 256 MiB. A skill
+takes 2x its size on disk, the store blob plus the copy in the harness root; an `mcp_server` artifact
+is stored once and only wired into a config file. Every `list`, `verify`, `doctor` and console request
+re-reads and re-hashes every installed copy. No size limit is enforced: nothing in the code refuses a
+large artifact.
 
 `install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
 lock and the store — inside the current project instead of your home directory. It is read in
