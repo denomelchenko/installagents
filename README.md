@@ -36,6 +36,7 @@ node dist/cli/src/bin.js list                     # matrix: artifact × harness,
 node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
 node dist/cli/src/bin.js doctor                   # what needs repair
 node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
+node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes no lock can reach; previews unless --confirm
 node dist/cli/src/bin.js export --out dist/site   # static site
 node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
 node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once, in a terminal
