@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, readTree, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
@@ -717,6 +717,61 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`repaired ${name}`);
       return EXIT.clean;
     }
+    case "prune": {
+      // The store keeps a version nothing names any more, and no read path will ever ask for it:
+      // `repair` and `replay` resolve a digest only out of a lock. A digest one scope's lock still
+      // names is reachable from the other root's readers (`meta` is read in both), so the reference
+      // set is both locks even when only one store is visited.
+      const visited: Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
+      const run = async (): Promise<number> => {
+        // Re-read behind the lock: an install that finished since the top of the verb has named a
+        // digest this prune would otherwise delete.
+        const user = readLockOrRefuse("user");
+        const project = readLockOrRefuse("project");
+        if (!user || !project) return EXIT.needsHuman;
+        const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
+        const records: string[] = []; // trees and meta: what no lock names
+        const blobs: string[] = []; // blobs: what no readable named tree names
+        let damaged: string | null = null;
+        for (const which of visited) {
+          const root = join(stateRoot(deps, which), "store");
+          const held = listStore(root);
+          const reachable = new Set<string>();
+          for (const digest of named) {
+            const record = readTreeRecordAt(root, digest);
+            if (record) {
+              for (const f of record) if (f.digest) reachable.add(f.digest);
+            } else if (held.trees.includes(digest)) {
+              damaged ??= digest; // named, present, unreadable
+            }
+          }
+          for (const digest of held.meta) if (!named.has(digest)) records.push(join(root, "meta", `${digest}.json`));
+          for (const digest of held.trees) if (!named.has(digest)) records.push(join(root, "trees", digest));
+          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push(join(root, "blobs", digest));
+        }
+        // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
+        // prune leaves extra bytes, never a record pointing at a blob that is gone. A named record
+        // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
+        const doomed = damaged ? records : [...records, ...blobs];
+        const bytes = doomed.reduce((sum, path) => sum + statSync(path).size, 0);
+        if (!confirmed) {
+          deps.out(`would delete ${doomed.length} files (${bytes} bytes); rerun with --confirm to prune`);
+          return EXIT.needsHuman;
+        }
+        for (const path of doomed) rmSync(path, { force: true });
+        deps.out(`pruned ${doomed.length} files (${bytes} bytes)`);
+        if (damaged) {
+          deps.out(`the store cannot read a tree a lock names (${damaged.slice(0, 12)}); the blobs were left alone`);
+          return EXIT.needsHuman;
+        }
+        return EXIT.clean;
+      };
+      // The race this has is with the writers that build a store, so it takes their lock — one per
+      // store it visits, in the order the CLI reads the two roots.
+      return visited.length === 2
+        ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
+        : await withWriterLock(lockPath(deps, visited[0]!), run);
+    }
     case "export": {
       const out = flag("--out") ?? "dist";
       const { exportSite } = await import("./site.js");
@@ -738,7 +793,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> --confirm [--project] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
+      deps.out("usage: install <dir> --target <ids> --confirm [--project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project] | doctor [--scope ...] | repair <name> --confirm [--project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...]");
       return EXIT.needsHuman;
   }
 }

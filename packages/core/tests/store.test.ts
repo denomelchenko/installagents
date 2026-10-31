@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store } from "../src/store.js";
+import { Store, listStore } from "../src/store.js";
 
 const mk = () => new Store(mkdtempSync(join(tmpdir(), "store-")));
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -64,5 +64,18 @@ describe("Store", () => {
     writeFileSync(join(s.root, "trees", "damaged"), "{ not json");
     expect(s.readTreeRecord("legacy")).toBeNull();
     expect(s.readTreeRecord("damaged")).toBeNull();
+  });
+  // A store nothing prunes holds every version it was built from: the listing, not a lock, is
+  // what says which records exist.
+  it("lists every record it holds, whether or not a lock names it", () => {
+    const s = mk();
+    const d = s.putTree([{ path: "SKILL.md", mode: "file" as const, content: bytes("# demo") }]);
+    s.putMeta(d, { format: "absent", evidence: "none" });
+    writeFileSync(join(s.root, "trees", "unreferenced"), "[]");
+    const held = listStore(s.root);
+    expect(held.trees).toEqual([d, "unreferenced"].sort());
+    expect(held.meta).toEqual([d]);
+    expect(held.blobs.length).toBe(1);
+    expect(listStore(mkdtempSync(join(tmpdir(), "empty-")))).toEqual({ trees: [], blobs: [], meta: [] });
   });
 });

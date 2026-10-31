@@ -63,6 +63,18 @@ export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
   return existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
 }
 
+/** What one store holds, by subdirectory. No file indexes the store: the listing is the index. */
+export type StoreContents = { trees: Digest[]; blobs: Digest[]; meta: Digest[] };
+
+/** Every record a store holds, whether or not a lock still names it. A missing store is empty. */
+export function listStore(root: string): StoreContents {
+  const names = (sub: string): string[] => {
+    const dir = join(root, sub);
+    return existsSync(dir) ? readdirSync(dir).sort() : [];
+  };
+  return { trees: names("trees"), blobs: names("blobs"), meta: names("meta").map((name) => name.replace(/\.json$/, "")) };
+}
+
 export class Store {
   readonly root: string;
   constructor(root: string) {

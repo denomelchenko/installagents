@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
+import { recordIntent } from "../../core/src/state.js";
 import { EXIT, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -532,6 +533,139 @@ describe("cli", () => {
     writeFileSync(join(foreign, "SKILL.md"), "FOREIGN\n");
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.conflict);
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("FOREIGN\n");
+  });
+});
+
+/** Every file under a scope's store, by `sub/name` and size: the set a prune is allowed to change. */
+function storeFiles(root: string): Map<string, number> {
+  const files = new Map<string, number>();
+  for (const sub of ["blobs", "trees", "meta"]) {
+    const dir = join(root, ".installagents", "store", sub);
+    if (!existsSync(dir)) continue;
+    for (const name of readdirSync(dir).sort()) files.set(`${sub}/${name}`, statSync(join(dir, name)).size);
+  }
+  return files;
+}
+const storeFile = (root: string, sub: string, name: string): string => join(root, ".installagents", "store", sub, name);
+const lockedDigest = (root: string): string =>
+  (JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] }).entries[0]!.digest;
+
+/** Every file's bytes under a directory, keyed by its relative path. */
+function treeFiles(dir: string): Map<string, string> {
+  const files = new Map<string, string>();
+  const walk = (current: string): void => {
+    for (const entry of readdirSync(current, { withFileTypes: true })) {
+      const path = join(current, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else files.set(relative(dir, path), readFileSync(path, "utf8"));
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+// The store keeps every version it was ever built from, and nothing removes one: the superseded
+// bytes stay until a person confirms a prune. What a prune may not touch is the whole design.
+describe("prune", () => {
+  it("deletes nothing without --confirm and says what it would take", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const before = storeFiles(w.home);
+    w.lines = [];
+    expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/^would delete 3 files \(\d+ bytes\); rerun with --confirm to prune$/);
+    expect(storeFiles(w.home)).toEqual(before);
+  });
+
+  it("deletes the superseded version and still lets repair replay", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const superseded = lockedDigest(w.home);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false);
+    expect(existsSync(storeFile(w.home, "meta", `${superseded}.json`))).toBe(false);
+    expect(storeFiles(w.home).size).toBe(4);
+    // The case that proves the prune did not eat a read path: the live version still replays.
+    rmSync(join(w.home, ".agents", "skills", w.name), { recursive: true, force: true });
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "scripts", "run.sh"), "utf8")).toBe("echo hi");
+  });
+
+  it("empties the store once every artifact is removed", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(storeFiles(w.home).size).toBe(7); // remove reclaims nothing; the bytes stay until a prune
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned 7 files \(\d+ bytes\)$/);
+    expect(storeFiles(w.home).size).toBe(0);
+  });
+
+  it("deletes no blob when a lock names a tree record it cannot read", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const superseded = lockedDigest(w.home);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const live = lockedDigest(w.home);
+    writeFileSync(storeFile(w.home, "trees", live), "{ not json");
+    const blobs = [...storeFiles(w.home)].filter(([name]) => name.startsWith("blobs/"));
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`the store cannot read a tree a lock names (${live.slice(0, 12)}); the blobs were left alone`);
+    expect([...storeFiles(w.home)].filter(([name]) => name.startsWith("blobs/"))).toEqual(blobs);
+    expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false);
+    expect(existsSync(storeFile(w.home, "meta", `${superseded}.json`))).toBe(false);
+  });
+
+  it("keeps a digest only the other scope's lock names", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const user = storeFiles(w.home);
+    const project = storeFiles(w.projectRoot);
+    w.lines = [];
+    // The user lock no longer names the first version, the project lock still does: the reference
+    // set is both locks, so that version's user-store records survive.
+    expect(await runCli(["prune", "--confirm", "--scope", "user"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toBe("pruned 0 files (0 bytes)");
+    expect(storeFiles(w.home)).toEqual(user);
+    expect(storeFiles(w.projectRoot)).toEqual(project);
+  });
+
+  it("touches nothing outside the store", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const skills = join(w.home, ".agents", "skills");
+    mkdirSync(join(skills, ".hub-00000000-0000-0000-0000-000000000000"), { recursive: true });
+    writeFileSync(join(skills, ".hub-00000000-0000-0000-0000-000000000000", "SKILL.md"), "# leftover\n");
+    recordIntent(join(w.home, ".installagents", "state.json"), join(skills, w.name), lockedDigest(w.home));
+    const before = {
+      skills: treeFiles(skills),
+      lock: readFileSync(join(w.home, ".installagents", "lock.json"), "utf8"),
+      state: readFileSync(join(w.home, ".installagents", "state.json"), "utf8"),
+    };
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(treeFiles(skills)).toEqual(before.skills);
+    expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(before.lock);
+    expect(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")).toBe(before.state);
   });
 });
 
