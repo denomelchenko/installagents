@@ -72,7 +72,13 @@ export function listStore(root: string): StoreContents {
     const dir = join(root, sub);
     return existsSync(dir) ? readdirSync(dir).sort() : [];
   };
-  return { trees: names("trees"), blobs: names("blobs"), meta: names("meta").map((name) => name.replace(/\.json$/, "")) };
+  // Only `meta/<digest>.json` is a record: a directory a person opened holds their own files too,
+  // and this listing feeds a deletion, so anything else is left out rather than guessed at.
+  return {
+    trees: names("trees"),
+    blobs: names("blobs"),
+    meta: names("meta").filter((name) => name.endsWith(".json")).map((name) => name.slice(0, -".json".length)),
+  };
 }
 
 export class Store {

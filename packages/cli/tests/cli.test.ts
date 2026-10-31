@@ -592,6 +592,19 @@ describe("prune", () => {
     expect(storeFiles(w.home)).toEqual(before);
   });
 
+  it("runs in a store a stray file was dropped into", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    // What Finder leaves behind when a person opens the store to look at it.
+    writeFileSync(join(w.home, ".installagents", "store", "meta", ".DS_Store"), "");
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(existsSync(storeFile(w.home, "meta", ".DS_Store"))).toBe(true); // not a record of ours
+  });
+
   it("deletes the superseded version and still lets repair replay", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

@@ -72,6 +72,7 @@ describe("Store", () => {
     const d = s.putTree([{ path: "SKILL.md", mode: "file" as const, content: bytes("# demo") }]);
     s.putMeta(d, { format: "absent", evidence: "none" });
     writeFileSync(join(s.root, "trees", "unreferenced"), "[]");
+    writeFileSync(join(s.root, "meta", ".DS_Store"), "");
     const held = listStore(s.root);
     expect(held.trees).toEqual([d, "unreferenced"].sort());
     expect(held.meta).toEqual([d]);
