@@ -117,7 +117,7 @@ export class Store {
     mkdirSync(join(root, "trees"), { recursive: true });
   }
   private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
-  /** Existence stays the cheap answer `has` gives; `put` is where a torn file is noticed and rewritten. */
+  /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
   put(bytes: Uint8Array): Digest {
     const d = sha256(bytes);
     const path = this.blobPath(d);
@@ -126,7 +126,6 @@ export class Store {
     return d;
   }
   get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
-  has(d: Digest): boolean { return existsSync(this.blobPath(d)); }
 
   /** Delegates to the one digest above, so an install and a verify hash the same preimage. */
   treeDigest(files: TreeFile[]): Digest { return treeDigest(files); }
@@ -148,5 +147,4 @@ export class Store {
     mkdirSync(dirname(path), { recursive: true });
     writeAtomic(path, JSON.stringify(meta));
   }
-  getMeta(digest: Digest): Metadata | null { return readMeta(this.root, digest); }
 }
