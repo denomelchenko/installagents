@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeAtomic } from "./store.js";
 import { dirname } from "node:path";
 
 /**
@@ -53,7 +54,7 @@ export function readState(path: string): UserState | null {
 
 export function writeState(path: string, state: UserState): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(state, null, 2)}\n`);
+  writeAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
 }
 
 /** Drop the record for a destination: the hub removed what it put there. */

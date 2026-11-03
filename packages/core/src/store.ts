@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, renameSync, rmSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Metadata } from "./manifest.js";
 
@@ -81,6 +81,22 @@ export function listStore(root: string): StoreContents {
   };
 }
 
+/**
+ * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final
+ * path leaves a short file under a name that claims a hash it no longer holds, and every later reader
+ * believes it — the store's whole indexing scheme is "the name is the digest".
+ */
+export function writeAtomic(path: string, data: string | Uint8Array): void {
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, data);
+    renameSync(tmp, path);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
+
 export class Store {
   readonly root: string;
   constructor(root: string) {
@@ -89,9 +105,12 @@ export class Store {
     mkdirSync(join(root, "trees"), { recursive: true });
   }
   private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
+  /** Existence stays the cheap answer `has` gives; `put` is where a torn file is noticed and rewritten. */
   put(bytes: Uint8Array): Digest {
     const d = sha256(bytes);
-    if (!existsSync(this.blobPath(d))) writeFileSync(this.blobPath(d), bytes);
+    const path = this.blobPath(d);
+    const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
+    if (held === null || sha256(held) !== d) writeAtomic(path, bytes);
     return d;
   }
   get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
@@ -106,7 +125,7 @@ export class Store {
         : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
     );
     const d = this.treeDigest(files);
-    writeFileSync(join(this.root, "trees", d), JSON.stringify(record));
+    writeAtomic(join(this.root, "trees", d), JSON.stringify(record));
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
@@ -115,7 +134,7 @@ export class Store {
   putMeta(digest: Digest, meta: Metadata): void {
     const path = join(this.root, "meta", `${digest}.json`);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, JSON.stringify(meta));
+    writeAtomic(path, JSON.stringify(meta));
   }
   getMeta(digest: Digest): Metadata | null { return readMeta(this.root, digest); }
 }
