@@ -525,6 +525,17 @@ describe("cli", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  it("answers a damaged metadata record with a sentence, not a stack", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const meta = join(w.home, ".installagents", "store", "meta");
+    const first = readdirSync(meta)[0];
+    if (first === undefined) throw new Error("the install wrote no meta record");
+    writeFileSync(join(meta, first), "{");
+    expect(await runCli(["export", "--out", join(w.home, "out")], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("not valid JSON");
+  });
+
   it("does not overwrite a foreign directory that shares a name with one of ours", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
