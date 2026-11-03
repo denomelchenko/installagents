@@ -11,6 +11,13 @@ export type TreeRecord = { path: string; mode: "file" | "symlink"; digest?: Dige
 const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest("hex");
 
 /**
+ * A store file that exists but cannot be trusted. Every other damaged-record path in the tree answers with a
+ * named error (`RecordError` in `state.ts`, `LockError` in `lock.ts`, `ManifestError` in `manifest.ts`); a raw
+ * `SyntaxError` out of a public verb is the one shape that leaves a person with nothing to act on.
+ */
+export class StoreError extends Error {}
+
+/**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
  */
@@ -44,7 +51,12 @@ export function treeDigest(files: TreeFile[]): Digest {
  */
 export function readMeta(root: string, digest: Digest): Metadata | null {
   const path = join(root, "meta", `${digest}.json`);
-  return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Metadata) : null;
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as Metadata;
+  } catch {
+    throw new StoreError(`cannot read the metadata record at ${path}: it is not valid JSON`);
+  }
 }
 
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store, listStore } from "../src/store.js";
+import { Store, listStore, readMeta, StoreError } from "../src/store.js";
 
 const mk = () => new Store(mkdtempSync(join(tmpdir(), "store-")));
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -94,5 +94,14 @@ describe("Store", () => {
     expect(held.meta).toEqual([d]);
     expect(held.blobs.length).toBe(1);
     expect(listStore(mkdtempSync(join(tmpdir(), "empty-")))).toEqual({ trees: [], blobs: [], meta: [] });
+  });
+
+  it("names the file when a meta record cannot be read", () => {
+    const root = mkdtempSync(join(tmpdir(), "meta-"));
+    mkdirSync(join(root, "meta"), { recursive: true });
+    const path = join(root, "meta", "abc.json");
+    writeFileSync(path, '{"license":');           // half a record: what a torn write used to leave
+    expect(() => readMeta(root, "abc")).toThrow(StoreError);
+    expect(() => readMeta(root, "abc")).toThrow(path);
   });
 });
