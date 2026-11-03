@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, listStore } from "../src/store.js";
@@ -8,6 +8,22 @@ const mk = () => new Store(mkdtempSync(join(tmpdir(), "store-")));
 const bytes = (s: string) => new TextEncoder().encode(s);
 
 describe("Store", () => {
+  it("repairs a blob whose bytes do not hash to its name", () => {
+    const s = mk();
+    const data = new TextEncoder().encode("# demo\n");
+    const d = s.put(data);
+    truncateSync(join(s.root, "blobs", d), 2);   // what a crash mid-write leaves
+    expect(s.put(data)).toBe(d);                  // the second put must notice and rewrite
+    expect(new TextDecoder().decode(s.get(d)!)).toBe("# demo\n");
+  });
+
+  it("leaves no temporary sibling behind in the store", () => {
+    const s = mk();
+    const d = s.put(new TextEncoder().encode("x"));
+    expect(readdirSync(join(s.root, "blobs")).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+    expect(readdirSync(join(s.root, "blobs"))).toContain(d);
+  });
+
   it("stores identical bytes once", () => {
     const s = mk();
     const a = s.put(bytes("hello"));
