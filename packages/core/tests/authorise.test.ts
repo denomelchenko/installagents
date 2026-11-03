@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
@@ -124,6 +124,13 @@ describe("askDoor with a grant", () => {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
     writeFileSync(path, JSON.stringify({ ...raw, operations: ["fly"] }));
     expect(() => readGrant(path)).toThrow(/cannot read the grant/);
+  });
+  it("writes the grant whole, and leaves no temporary sibling", () => {
+    const dir = tempDir();
+    const path = join(dir, "grant.json");
+    writeGrant(path, grantFor(["/work/skills"]));
+    expect(JSON.parse(readFileSync(path, "utf8")).sources).toEqual(["/work/skills"]);
+    expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
   it("canonicalises a source, so a symlink cannot smuggle a write out of the granted root", () => {
     const target = tempDir();

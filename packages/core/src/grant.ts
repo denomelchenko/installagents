@@ -1,6 +1,7 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { WRITE_VERBS, type WriteVerb } from "./authorise.js";
+import { writeAtomic } from "./store.js";
 
 /**
  * The capability a person grants once, deliberately. One file per scope, beside the lock and the
@@ -81,5 +82,5 @@ export function readGrant(path: string): Grant | null {
 
 export function writeGrant(path: string, grant: Grant): void {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(grant, null, 2)}\n`);
+  writeAtomic(path, `${JSON.stringify(grant, null, 2)}\n`);
 }
