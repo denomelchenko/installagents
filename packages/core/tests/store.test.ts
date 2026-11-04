@@ -1,8 +1,22 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Store, listStore, readMeta, StoreError, writeAtomic } from "../src/store.js";
+
+// A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
+// factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
+const fsControl = vi.hoisted(() => ({ failRename: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      if (fsControl.failRename) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      return actual.renameSync(...args);
+    },
+  };
+});
 
 const mk = () => new Store(mkdtempSync(join(tmpdir(), "store-")));
 const bytes = (s: string) => new TextEncoder().encode(s);
@@ -27,11 +41,22 @@ it("keeps the mode of the file it replaces", () => {
     expect(new TextDecoder().decode(s.get(d)!)).toBe("# demo\n");
   });
 
-  it("leaves no temporary sibling behind in the store", () => {
+  // `writeAtomic` promises "lands whole or leaves the previous file alone". That promise is untested
+  // unless the rename can fail, so this file wraps exactly one `node:fs` export and delegates the rest.
+  it("leaves the previous record alone when the rename fails", () => {
     const s = mk();
-    const d = s.put(new TextEncoder().encode("x"));
-    expect(readdirSync(join(s.root, "blobs")).filter((n) => n.endsWith(".tmp"))).toEqual([]);
-    expect(readdirSync(join(s.root, "blobs"))).toContain(d);
+    const digest = "a".repeat(64);
+    const dest = join(s.root, "meta", `${digest}.json`);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, "previous");            // the bytes a reader gets before the write is attempted
+    fsControl.failRename = true;
+    try {
+      expect(() => s.putMeta(digest, { format: "absent", evidence: "test" })).toThrow(/EPERM/);
+    } finally {
+      fsControl.failRename = false;             // one flag for the whole file: never leave it set
+    }
+    expect(readFileSync(dest, "utf8")).toBe("previous");
+    expect(readdirSync(dirname(dest)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
 
   it("stores identical bytes once", () => {
