@@ -1,5 +1,6 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { writeAtomic } from "./store.js";
 import type { Scope } from "./adapter.js";
 
 export interface LockEntry {
@@ -62,10 +63,8 @@ export function mergeEntries(
 
 export function writeLock(path: string, lock: Lockfile): void {
   assertNoDates(lock);
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(lock, null, 2)}\n`);
-  renameSync(tmp, path);
+  mkdirSync(dirname(path), { recursive: true });   // writeAtomic does not create the parent
+  writeAtomic(path, `${JSON.stringify(lock, null, 2)}\n`);
 }
 /**
  * A key that reads as a date. `...At` is the shape a JavaScript date field usually takes, and the
