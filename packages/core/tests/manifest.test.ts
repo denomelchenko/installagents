@@ -43,6 +43,16 @@ describe("readMetadata", () => {
     const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname demo\n---\n") }];
     expect(readMetadata(tree).format).toBe("failed");
   });
+
+  // A SKILL.md published from Windows, or checked out with `core.autocrlf=true`, ends its lines in
+  // CRLF. The frontmatter is the same document; only the line ending differs.
+  it("reads a frontmatter block whose lines end in CRLF", () => {
+    const body = "---\r\nname: demo\r\ndescription: does a thing\r\n---\r\n# demo\r\n";
+    const meta = readMetadata([{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode(body) }]);
+    expect(meta.format).toBe("parsed");
+    expect(meta.name).toBe("demo");
+    expect(meta.description).toBe("does a thing");
+  });
 });
 
 const serverManifest = {
