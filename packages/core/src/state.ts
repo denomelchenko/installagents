@@ -43,8 +43,9 @@ export function readJsonFile<T>(path: string): T | null {
   if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as T;
-  } catch {
-    throw new RecordError(`cannot read the record at ${path}: it is not valid JSON`);
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    throw new RecordError(`cannot read the record at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
 }
 

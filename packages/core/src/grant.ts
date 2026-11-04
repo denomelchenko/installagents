@@ -47,8 +47,9 @@ export function readGrant(path: string): Grant | null {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    throw new GrantError(`cannot read the grant at ${path}: it is not valid JSON`);
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    throw new GrantError(`cannot read the grant at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
   const grant = raw as Partial<Grant>;
   const fail = (why: string): never => {

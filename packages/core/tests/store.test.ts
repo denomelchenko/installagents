@@ -126,4 +126,15 @@ it("keeps the mode of the file it replaces", () => {
     expect(readFileSync(target, "utf8")).toBe("new");             // the bytes land where it points
     expect(readFileSync(path, "utf8")).toBe("new");               // and read back through it
   });
+
+  it("reports a record it cannot read as that, not as bad JSON", () => {
+    const root = mkdtempSync(join(tmpdir(), "unreadable-"));
+    mkdirSync(join(root, "meta"), { recursive: true });
+    const path = join(root, "meta", "abc.json");
+    writeFileSync(path, "{}");
+    chmodSync(path, 0o000);
+    expect(() => readMeta(root, "abc")).toThrow(StoreError);
+    expect(() => readMeta(root, "abc")).toThrow(/EACCES/);
+    chmodSync(path, 0o600);                       // leave the fixture removable
+  });
 });

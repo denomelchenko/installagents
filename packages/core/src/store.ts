@@ -54,8 +54,9 @@ export function readMeta(root: string, digest: Digest): Metadata | null {
   if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as Metadata;
-  } catch {
-    throw new StoreError(`cannot read the metadata record at ${path}: it is not valid JSON`);
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    throw new StoreError(`cannot read the metadata record at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
 }
 
