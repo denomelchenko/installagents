@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
@@ -99,14 +99,22 @@ export function listStore(root: string): StoreContents {
  * believes it — the store's whole indexing scheme is "the name is the digest".
  */
 export function writeAtomic(path: string, data: string | Uint8Array): void {
-  const tmp = `${path}.${process.pid}.tmp`;
+  // A rename replaces the directory entry it is given, so a symlink has to be resolved first or the link is
+  // destroyed and the file it pointed at never receives the bytes. `realpathSync` follows the whole chain: one hop
+  // would replace the middle link of `state.json -> a -> b` and leave b stale for good. On a dangling link it throws,
+  // and the one-hop form keeps that case working — the bytes land at the name the link gives, and the link survives.
+  const dest = (() => {
+    try { return realpathSync(path); } catch { /* not a link, or a dangling one */ }
+    try { return resolve(dirname(path), readlinkSync(path)); } catch { return path; }
+  })();
+  const tmp = `${dest}.${process.pid}.tmp`;
   // A rename puts the temporary's inode at the path, so the destination's mode has to travel with it: without
   // this, a grant.json a person tightened to 0600 comes back 0644 on the next write, silently.
-  const kept = statSync(path, { throwIfNoEntry: false })?.mode ?? null; // one syscall, and a vanished file cannot throw
+  const kept = statSync(dest, { throwIfNoEntry: false })?.mode ?? null; // one syscall, and a vanished file cannot throw
   try {
     writeFileSync(tmp, data);
     if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
-    renameSync(tmp, path);
+    renameSync(tmp, dest);
   } catch (error) {
     rmSync(tmp, { force: true });
     throw error;
