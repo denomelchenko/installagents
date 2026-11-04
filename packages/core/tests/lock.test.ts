@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LockError, assertArtifactName, assertNoDates, readLock, writeLock, type LockEntry, type Lockfile } from "../src/lock.js";
@@ -101,6 +101,16 @@ describe("writeLock and readLock", () => {
     expect(readLock(path)).toEqual(lock);
     expect(() => assertNoDates(lock)).not.toThrow();
     expect(() => assertNoDates({ ...lock, entries: [{ ...lock.entries[0], installedAt: "x" } as never] })).toThrow(/date field/);
+  });
+
+  // 0o700, not 0o644: `0o666 & ~umask` produces no execute bit under any umask, so a default write can
+  // never reach this mode. The same reason `store.test.ts`'s mode case uses it.
+  it("keeps the mode of the lock it replaces", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");
+    writeFileSync(path, "{}");
+    chmodSync(path, 0o700);
+    writeLock(path, clean());
+    expect(statSync(path).mode & 0o777).toBe(0o700);
   });
 });
 

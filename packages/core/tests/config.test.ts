@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../src/config.js";
@@ -17,6 +17,14 @@ describe("json config", () => {
     writeConfigEntry(s.value, "files", entry);
     expect(readConfigEntries(s.value)).toEqual({ files: entry });
     expect(existsSync(`${s.file}.hub-backup`)).toBe(false);
+  });
+  // Same reasoning as the lock case: a default write can never produce an execute bit.
+  it("keeps the mode of the config file it rewrites", () => {
+    const s = site("json");
+    writeFileSync(s.file, JSON.stringify({}));
+    chmodSync(s.file, 0o700);
+    writeConfigEntry(s.value, "files", entry);
+    expect(statSync(s.file).mode & 0o777).toBe(0o700);
   });
   it("keeps every other key and comment", () => {
     const s = site("jsonc");
