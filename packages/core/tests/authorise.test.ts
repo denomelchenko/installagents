@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
@@ -140,5 +140,14 @@ describe("askDoor with a grant", () => {
     const path = join(tempDir(), "grant.json");
     writeGrant(path, grantFor([link]));
     expect(readGrant(path)?.sources).toEqual([canonical(target)]);
+  });
+
+  it("reports a grant it cannot read as that, not as bad JSON", () => {
+    const path = join(tempDir(), "grant.json");
+    writeGrant(path, grantFor(["/work/skills"]));
+    chmodSync(path, 0o000);
+    expect(() => readGrant(path)).toThrow(GrantError);
+    expect(() => readGrant(path)).toThrow(/EACCES/);
+    chmodSync(path, 0o600);
   });
 });

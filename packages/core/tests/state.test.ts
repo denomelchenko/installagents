@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
@@ -84,5 +84,14 @@ describe("user state", () => {
     };
     expect(() => assertNoDates(lock)).not.toThrow();
     expect(() => assertNoDates({ ...lock, entries: [{ ...lock.entries[0], committedAt: AT } as never] })).toThrow(/date field/);
+  });
+
+  it("reports a record it cannot read as that, not as bad JSON", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "unreadable-state-")), "state.json");
+    writeFileSync(path, "{}");
+    chmodSync(path, 0o000);
+    expect(() => readState(path)).toThrow(RecordError);
+    expect(() => readState(path)).toThrow(/EACCES/);
+    chmodSync(path, 0o600);
   });
 });
