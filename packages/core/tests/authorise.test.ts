@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
@@ -125,12 +125,14 @@ describe("askDoor with a grant", () => {
     writeFileSync(path, JSON.stringify({ ...raw, operations: ["fly"] }));
     expect(() => readGrant(path)).toThrow(/cannot read the grant/);
   });
-  it("writes the grant whole, and leaves no temporary sibling", () => {
+  // The old `.tmp` assertion is gone: the pre-change code never created a `.tmp` name, so the filter
+  // answered `[]` whatever the writer did. `store.test.ts` now carries that property as a case that can
+  // fail; what is left here is the one thing this case really checks.
+  it("writes the grant whole", () => {
     const dir = tempDir();
     const path = join(dir, "grant.json");
     writeGrant(path, grantFor(["/work/skills"]));
     expect(JSON.parse(readFileSync(path, "utf8")).sources).toEqual(["/work/skills"]);
-    expect(readdirSync(dir).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
   it("canonicalises a source, so a symlink cannot smuggle a write out of the granted root", () => {
     const target = tempDir();
