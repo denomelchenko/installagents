@@ -1,13 +1,23 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readdirSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Store, listStore, readMeta, StoreError } from "../src/store.js";
+import { Store, listStore, readMeta, StoreError, writeAtomic } from "../src/store.js";
 
 const mk = () => new Store(mkdtempSync(join(tmpdir(), "store-")));
 const bytes = (s: string) => new TextEncoder().encode(s);
 
 describe("Store", () => {
+it("keeps the mode of the file it replaces", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mode-"));
+    const path = join(dir, "grant.json");
+    writeFileSync(path, "old");
+    chmodSync(path, 0o700);          // an x bit: 0o666 & ~umask can never produce one, so this is umask-independent
+    writeAtomic(path, "new");
+    expect(statSync(path).mode & 0o777).toBe(0o700);
+    expect(readFileSync(path, "utf8")).toBe("new");
+  });
+
   it("repairs a blob whose bytes do not hash to its name", () => {
     const s = mk();
     const data = new TextEncoder().encode("# demo\n");
