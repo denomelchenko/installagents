@@ -95,6 +95,17 @@ describe("toml config", () => {
     expect(body).toContain("[tail]");
     expect(readConfigEntries(s.value)).toEqual({ files: { command: "node", args: ["new.js"] } });
   });
+  // A config written on Windows, or checked out with `core.autocrlf=true`, ends its lines in CRLF.
+  // The splice must not turn the file into a mix of both.
+  it("keeps a CRLF file's line endings when it replaces its own table", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\r\ncommand = "node"\r\n\r\n[tail]\r\nk = 1\r\n`);
+    writeConfigEntry(s.value, "files", { command: "deno" });
+    const body = readFileSync(s.file, "utf8");
+    expect(body).not.toMatch(/(?<!\r)\n/);          // no bare LF anywhere
+    expect(body).toContain("[tail]");
+    expect(readConfigEntries(s.value)).toEqual({ files: { command: "deno" } });   // only the site's table; `tail` is pinned by toContain above
+  });
   it("refuses a file that does not parse", () => {
     const s = site("toml", "mcp_servers");
     writeFileSync(s.file, "[mcp_servers.files\n");

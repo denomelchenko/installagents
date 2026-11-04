@@ -72,17 +72,23 @@ const tomlBlock = (site: ConfigSite, name: string, value: unknown): string =>
   String(TOML.stringify({ [site.key]: { [name]: value } } as unknown as Parameters<typeof TOML.stringify>[0])).trimEnd();
 
 function tomlBody(before: string, site: ConfigSite, name: string, value: unknown, remove: boolean): string {
-  const lines = before.split("\n");
+  // A CRLF file stays CRLF: the block arrives from TOML.stringify with `\n` lines, so both halves of
+  // the splice are joined with the separator the file already uses. A file mixing both is written all
+  // CRLF, which is the only choice that leaves no line ambiguous.
+  const eol = before.includes("\r\n") ? "\r\n" : "\n";
+  const lines = before.split(/\r?\n/);
+  const kept = lines.join(eol);   // identical to `before` for a file with one ending; normalises a mixed one
+  const block = (): string[] => tomlBlock(site, name, value).split("\n");
   const start = lines.findIndex((line) => line.trim() === header(site.key, name));
   if (start === -1) {
     if (remove) return before;
-    const block = tomlBlock(site, name, value);
-    return `${before}${before === "" || before.endsWith("\n") ? "" : "\n"}\n${block}\n`;
+    const lead = before === "" || before.endsWith("\n") ? "" : eol;
+    return `${kept}${lead}${eol}${block().join(eol)}${eol}`;
   }
   let end = start + 1;
   while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
-  const replacement = remove ? [] : tomlBlock(site, name, value).split("\n");
-  return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join("\n");
+  const replacement = remove ? [] : block();
+  return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join(eol);
 }
 
 function verified<T>(site: ConfigSite, before: string | null, next: string, after: (doc: Record<string, unknown>) => T): T {
