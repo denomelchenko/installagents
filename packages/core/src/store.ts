@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import type { Metadata } from "./manifest.js";
 
@@ -100,8 +100,12 @@ export function listStore(root: string): StoreContents {
  */
 export function writeAtomic(path: string, data: string | Uint8Array): void {
   const tmp = `${path}.${process.pid}.tmp`;
+  // A rename puts the temporary's inode at the path, so the destination's mode has to travel with it: without
+  // this, a grant.json a person tightened to 0600 comes back 0644 on the next write, silently.
+  const kept = statSync(path, { throwIfNoEntry: false })?.mode ?? null; // one syscall, and a vanished file cannot throw
   try {
     writeFileSync(tmp, data);
+    if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
     renameSync(tmp, path);
   } catch (error) {
     rmSync(tmp, { force: true });
