@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Store, listStore, readMeta, StoreError, writeAtomic } from "../src/store.js";
@@ -113,5 +113,17 @@ it("keeps the mode of the file it replaces", () => {
     writeFileSync(path, '{"license":');           // half a record: what a torn write used to leave
     expect(() => readMeta(root, "abc")).toThrow(StoreError);
     expect(() => readMeta(root, "abc")).toThrow(path);
+  });
+
+  it("writes through a file-level symlink and leaves the link in place", () => {
+    const dir = mkdtempSync(join(tmpdir(), "link-"));
+    const target = join(dir, "dotfiles-state.json");
+    const path = join(dir, "state.json");
+    writeFileSync(target, "old");
+    symlinkSync(target, path);      // no `type` argument: it is Windows-only and ignored on POSIX
+    writeAtomic(path, "new");
+    expect(lstatSync(path).isSymbolicLink()).toBe(true);          // the link survives
+    expect(readFileSync(target, "utf8")).toBe("new");             // the bytes land where it points
+    expect(readFileSync(path, "utf8")).toBe("new");               // and read back through it
   });
 });
