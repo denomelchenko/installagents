@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { dirname, join } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { writeAtomic } from "./store.js";
 import * as jsonc from "jsonc-parser";
 import * as TOML from "@iarna/toml";
 
@@ -42,12 +42,6 @@ function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string,
     throw new ConfigError(`cannot read the config at ${site.file}: ${site.key} is not an object`);
   }
   return table as Record<string, unknown>;
-}
-
-function atomicWrite(file: string, body: string): void {
-  const tmp = join(dirname(file), `.hub-${randomUUID()}.tmp`);
-  writeFileSync(tmp, body);
-  renameSync(tmp, file);
 }
 
 function backup(file: string, before: string | null): void {
@@ -114,8 +108,8 @@ export function writeConfigEntry(site: ConfigSite, name: string, value: Record<s
   });
   mkdirSync(dirname(site.file), { recursive: true });
   backup(site.file, before);
-  atomicWrite(site.file, next);
-  return () => { if (before === null) rmSync(site.file, { force: true }); else atomicWrite(site.file, before); };
+  writeAtomic(site.file, next);
+  return () => { if (before === null) rmSync(site.file, { force: true }); else writeAtomic(site.file, before); };
 }
 
 export function removeConfigEntry(site: ConfigSite, name: string): { removed: boolean; undo: () => void } {
@@ -131,8 +125,8 @@ export function removeConfigEntry(site: ConfigSite, name: string): { removed: bo
     if (name in tableOf(parsed, site)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not leave`);
   });
   backup(site.file, before);
-  atomicWrite(site.file, next);
-  return { removed: true, undo: () => atomicWrite(site.file, before) };
+  writeAtomic(site.file, next);
+  return { removed: true, undo: () => writeAtomic(site.file, before) };
 }
 
 function stable(value: unknown): string {
