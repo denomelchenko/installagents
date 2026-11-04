@@ -117,7 +117,9 @@ export function writeAtomic(path: string, data: string | Uint8Array): void {
     if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
     renameSync(tmp, dest);
   } catch (error) {
-    rmSync(tmp, { force: true });
+    // The removal is the last thing that can throw; when it does, the write's error is still the one a
+    // person needs, so the cleanup is not allowed to replace it.
+    try { rmSync(tmp, { force: true }); } catch { /* nothing to add: the write already failed */ }
     throw error;
   }
 }
