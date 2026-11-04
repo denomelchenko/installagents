@@ -107,7 +107,7 @@ export function readMetadata(files: TreeFile[]): Metadata {
   }
   const skill = files.find((f) => f.path === "SKILL.md" && f.mode === "file");
   if (!skill) return { format: "absent", evidence: "directory read; no manifest and no SKILL.md" };
-  const text = new TextDecoder().decode(skill.content);
+  const text = new TextDecoder().decode(skill.content).replace(/\r\n/g, "\n");   // CRLF frontmatter is the same document
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!match) return { format: "absent", evidence: "directory read; no manifest, no SKILL.md frontmatter" };
   const fields: Record<string, string> = {};
