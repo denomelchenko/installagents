@@ -59,6 +59,22 @@ it("keeps the mode of the file it replaces", () => {
     expect(readdirSync(dirname(dest)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
   });
 
+  // A directory sitting where the temporary goes stops `writeFileSync` before it writes a byte. The
+  // cleanup then tries to remove that directory, which fails too — and the person must be told about
+  // the write, not about the removal.
+  it("reports the write's own failure, not its cleanup's", () => {
+    const dir = mkdtempSync(join(tmpdir(), "cleanup-error-"));
+    const dest = join(dir, "record.json");
+    writeFileSync(dest, "previous");
+    mkdirSync(`${dest}.${process.pid}.tmp`);
+    let thrown: NodeJS.ErrnoException | null = null;
+    try { writeAtomic(dest, "next"); } catch (error) { thrown = error as NodeJS.ErrnoException; }
+    expect(thrown).not.toBeNull();
+    expect(thrown!.code).toBe("EISDIR");
+    expect(thrown!.syscall).toBe("open");   // the write failed at open; the cleanup would report syscall "rm"
+    expect(readFileSync(dest, "utf8")).toBe("previous");
+  });
+
   it("stores identical bytes once", () => {
     const s = mk();
     const a = s.put(bytes("hello"));
