@@ -79,7 +79,13 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
 
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
   const path = join(root, "blobs", digest);
-  return existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
+  if (!existsSync(path)) return null;
+  try {
+    return new Uint8Array(readFileSync(path));
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a missing file
+    throw new StoreError(`cannot read the blob at ${path}: ${cause ?? "the read failed"}`);
+  }
 }
 
 /** What one store holds, by subdirectory. No file indexes the store: the listing is the index. */

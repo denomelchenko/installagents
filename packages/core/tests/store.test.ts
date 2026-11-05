@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, listStore, readMeta, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
+import { Store, listStore, readBlobAt, readMeta, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
 // factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
@@ -55,6 +55,25 @@ it("keeps the mode of the file it replaces", () => {
       expect(() => readTreeRecordAt(root, digest)).toThrow(/EACCES/);
     } finally {
       chmodSync(path, 0o644);   // so the temp directory can be removed on any platform
+    }
+  });
+
+  // The blob reader is the last one in this file that answered an unreadable file with an unnamed
+  // error: its sibling `readMeta` has always named the cause, and `readTreeRecordAt` now does too.
+  it("reports an unreadable blob as a StoreError carrying its reason", () => {
+    const root = mkdtempSync(join(tmpdir(), "blob-"));
+    mkdirSync(join(root, "blobs"), { recursive: true });
+    const digest = "a".repeat(64);
+    const path = join(root, "blobs", digest);
+    writeFileSync(path, "hello");
+    expect(new TextDecoder().decode(readBlobAt(root, digest)!)).toBe("hello");
+    expect(readBlobAt(root, "b".repeat(64))).toBeNull();   // absent is still null, not an error
+    chmodSync(path, 0o000);
+    try {
+      expect(() => readBlobAt(root, digest)).toThrow(StoreError);
+      expect(() => readBlobAt(root, digest)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(path, 0o644);
     }
   });
 
