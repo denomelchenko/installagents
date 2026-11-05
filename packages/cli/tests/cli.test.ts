@@ -66,6 +66,49 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     });
   }
 
+  // The lock is what `list` and `verify` read. A config entry deleted while the lock still names it
+  // makes those two verbs report a server that is not there, and nothing tells the person which half
+  // of the removal happened.
+  it("a failed lock write leaves the removed mcp_server in the config", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "h17-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const configFile = join(w.home, ".codex", "config.toml");
+    const before = readFileSync(configFile, "utf8");
+    const stateDir = join(w.home, ".installagents");
+    chmodSync(stateDir, 0o500);
+    try {
+      await expect(runCli(["remove", name, "--confirm"], deps(w))).rejects.toThrow();
+    } finally {
+      chmodSync(stateDir, 0o700);
+    }
+    expect(readFileSync(configFile, "utf8")).toBe(before);
+    const lock = JSON.parse(readFileSync(join(stateDir, "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.some((e) => e.name === name)).toBe(true);
+  });
+
+  it("removes an mcp_server from both the config and the lock when nothing fails", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "h17-ok-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toMatch(new RegExp(name));
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.some((e) => e.name === name)).toBe(false);
+  });
+
   it("answers an unreadable tree record with one sentence, not a stack", async () => {
     const w = world();
     const digest = "e".repeat(64);

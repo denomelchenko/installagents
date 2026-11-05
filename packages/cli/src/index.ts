@@ -363,8 +363,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
       return EXIT.needsHuman;
     }
-    for (const { site } of present) removeConfigEntry(site, name);
-    writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+    // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names
+    // it is a state that disagrees with itself. Each removal hands back its undo, so a failed lock
+    // write puts the config back rather than leaving half a removal behind.
+    const undone: Array<() => void> = [];
+    try {
+      for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
+      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+    } catch (error) {
+      for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+      throw error;
+    }
     deps.out(`removed ${name}`);
     return EXIT.clean;
   };
