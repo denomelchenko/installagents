@@ -109,6 +109,29 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(lock.entries.some((e) => e.name === name)).toBe(false);
   });
 
+  // A skill whose stored blob cannot be read is the state `repair` exists to describe. The tree
+  // record reads fine, so the failure comes from the blob — which used to leave `repair` with no
+  // output at all, only a stack from bin.ts.
+  it("repair answers an unreadable blob with a sentence, not a stack", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    const blobs = readdirSync(join(store, "blobs"));
+    expect(blobs.length).toBeGreaterThan(0);
+    const victim = join(store, "blobs", blobs[0]!);
+    chmodSync(victim, 0o000);
+    try {
+      w.lines = [];
+      const code = await runCli(["repair", w.name, "--confirm"], deps(w));
+      const out = w.lines.join("\n");
+      expect(code).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/cannot be read|cannot replay/);
+      expect(out).not.toMatch(/\n\s+at /);
+    } finally {
+      chmodSync(victim, 0o644);
+    }
+  });
+
   it("answers an unreadable tree record with one sentence, not a stack", async () => {
     const w = world();
     const digest = "e".repeat(64);

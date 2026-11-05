@@ -725,11 +725,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         record = null;
       }
       if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
-      const files: TreeFile[] = record.map((f) =>
-        f.mode === "symlink"
-          ? { path: f.path, mode: "symlink", target: f.target ?? "" }
-          : { path: f.path, mode: "file", content: store.get(f.digest!) ?? new Uint8Array() },
-      );
+      // A blob that exists and cannot be read is not a missing blob: `store.get` names the cause now,
+      // so it is answered here with the same sentence a damaged record gets.
+      let files: TreeFile[];
+      try {
+        files = record.map((f) =>
+          f.mode === "symlink"
+            ? { path: f.path, mode: "symlink", target: f.target ?? "" }
+            : { path: f.path, mode: "file", content: store.get(f.digest!) ?? new Uint8Array() },
+        );
+      } catch (error) {
+        if (!(error instanceof StoreError)) throw error;
+        deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`);
+        return EXIT.needsHuman;
+      }
       // The record has to reproduce the tree the lock pinned; one that does not is not a repair.
       if (treeDigest(files) !== entry.digest) { deps.out(`the stored tree no longer matches ${name}'s digest`); return EXIT.needsHuman; }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
