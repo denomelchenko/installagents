@@ -82,7 +82,7 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
   return { kind: "mcp_server", server: parsed.server };
 }
 
-/** The launch the store's copy of an artifact declares, or null when the store cannot replay it. */
+/** The launch the store's copy declares, or null when the record is absent or damaged; an unreadable record throws `StoreError`. */
 export function readStoredServer(storeRoot: string, digest: string): McpServer | null {
   const record = readTreeRecordAt(storeRoot, digest);
   const manifest = record?.find((f) => f.path === "manifest.json" && f.mode === "file");

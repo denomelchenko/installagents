@@ -240,7 +240,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states: { user, project } });
       return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
     } catch (error) {
-      if (!(error instanceof ConfigError)) throw error;
+      if (!(error instanceof ConfigError) && !(error instanceof StoreError)) throw error;
       deps.out(error.message);
       return null;
     }
@@ -325,7 +325,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   /** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
   const expectedEntries = (entry: LockEntry): { site: ConfigTarget; value: Record<string, unknown> }[] | null => {
-    const server = readStoredServer(join(stateRoot(deps, scope), "store"), entry.digest);
+    let server: McpServer | null;
+    try {
+      server = readStoredServer(join(stateRoot(deps, scope), "store"), entry.digest);
+    } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      server = null;   // an unreadable record cannot be replayed either, and `remove` already says so
+    }
     if (!server) return null;
     return configSites(entry).map((site) => ({ site, value: site.entry(server) }));
   };
@@ -679,7 +685,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // The store is opened only once the name and the entry are known: a refused verb still leaves
       // no directory behind (D-10).
       const store = new Store(join(stateRoot(deps, scope), "store"));
-      const record = store.readTreeRecord(entry.digest);
+      let record: ReturnType<Store["readTreeRecord"]>;
+      try {
+        record = store.readTreeRecord(entry.digest);
+      } catch (error) {
+        if (!(error instanceof StoreError)) throw error;
+        record = null;
+      }
       if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
       const files: TreeFile[] = record.map((f) =>
         f.mode === "symlink"
