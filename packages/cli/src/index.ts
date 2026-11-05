@@ -151,12 +151,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // in the usage line below, has nothing after it, and read as absent until now. Presence is the
   // question for this one, so it is asked directly.
   const bool = (name: string): boolean => rest.includes(name);
-  const scope = (bool("--project") ? "project" : "user") as "user" | "project";
-  /**
-   * D-28: a writing verb acts only when the call says so. The preview below runs before any byte
-   * moves; GR-1 replaces this flag with a live grant, not with a different default.
-   */
-  const confirmed = bool("--confirm");
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
   const asked = bool("--project") ? "project" : flag("--scope");
   // A value this does not know is refused, never read as "all": on a verb that deletes, a typo
@@ -165,6 +159,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.out(`unknown scope: ${asked}; the scopes are user, project and all`);
     return EXIT.needsHuman;
   }
+  /**
+   * D-28: a writing verb acts only when the call says so. The preview below runs before any byte
+   * moves; GR-1 replaces this flag with a live grant, not with a different default.
+   */
+  const confirmed = bool("--confirm");
+  // A writing verb touches one root, so `--scope` answers it exactly as `--project` does. `--scope
+  // all` names two roots and a write has one, so it is refused rather than narrowed in silence.
+  const writes = cmd === "install" || cmd === "remove" || cmd === "repair" || cmd === "authorize";
+  if (writes && asked === "all") {
+    deps.out(`a writing verb touches one root: name it with --project or --scope project`);
+    return EXIT.needsHuman;
+  }
+  const scope = (asked === "project" ? "project" : "user") as "user" | "project";
   const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
   const lockFile = lockPath(deps, scope);
   /**
