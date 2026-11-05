@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { EXIT } from "../../cli/src/index.js";
+import { EXIT, runCli } from "../../cli/src/index.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
 
 function world() {
@@ -41,6 +41,41 @@ describe("mcp tools", () => {
     expect(trust["scanned"]!.ok).toBe(false);
     expect((await hub.call("hub_list")).exit).toBe(0);
     expect((await hub.call("hub_verify")).exit).toBe(0);
+  });
+
+  // An artifact installed into the project root is listed by `hub_list`, so `hub_remove` has to be
+  // able to act on it. It reads only the user lock and never passes `--project`, so it answers
+  // "not ours" about an entry the same tool just showed the caller.
+  it("removes an artifact that lives in the project root", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], cliDeps)).toBe(EXIT.clean);
+    const listed = await hub.call("hub_list");
+    expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
+    const removed = await hub.call("hub_remove", { name: w.name, confirm: true });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(0);
+    const after = await hub.call("hub_list");
+    expect((after.data as { name: string }[]).some((r) => r.name === w.name)).toBe(false);
+  });
+
+  // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
+  // they fail, so a caller can branch on it. `hub_verify` and `hub_doctor` returned `data: {}` and
+  // left the sentence in `lines` only, which a client that does not render prose cannot act on.
+  it("puts a reason in data when verify fails", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    // The install is what creates `.installagents` and a real lock: a bare write into that path
+    // throws ENOENT, because `world()` mkdtemps only home and project.
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(0);
+    writeFileSync(join(w.home, ".installagents", "lock.json"), "{ not json");
+    const verified = await hub.call("hub_verify", {});
+    expect(verified.ok).toBe(false);
+    expect((verified.data as { error?: string }).error).toMatch(/lock/);
+    const doctor = await hub.call("hub_doctor", {});
+    expect(doctor.ok).toBe(false);
+    expect((doctor.data as { error?: string }).error).toMatch(/lock/);
   });
 
   it("claims a parse only when a parse happened", async () => {
