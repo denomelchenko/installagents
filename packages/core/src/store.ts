@@ -68,7 +68,13 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
     return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
-  } catch { return null; }
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;
+    // A record that will not parse cannot be replayed, which is this function's answer. A record that
+    // could not be opened is a different fact, and the caller has to be able to tell them apart.
+    if (cause === undefined || cause === "ENOENT") return null;
+    throw new StoreError(`cannot read the tree record at ${path}: ${cause}`);
+  }
 }
 
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {

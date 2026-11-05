@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, listStore, readMeta, StoreError, writeAtomic } from "../src/store.js";
+import { Store, listStore, readMeta, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
 // factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
@@ -39,6 +39,32 @@ it("keeps the mode of the file it replaces", () => {
     truncateSync(join(s.root, "blobs", d), 2);   // what a crash mid-write leaves
     expect(s.put(data)).toBe(d);                  // the second put must notice and rewrite
     expect(new TextDecoder().decode(s.get(d)!)).toBe("# demo\n");
+  });
+
+  // "No record" and "a record I cannot open" are different answers: the matrix renders the first as
+  // absent and the second as drift, so collapsing them makes the page claim something it never saw.
+  it("reports an unreadable tree record as unreadable, not as absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "record-"));
+    mkdirSync(join(root, "trees"), { recursive: true });
+    const digest = "b".repeat(64);
+    const path = join(root, "trees", digest);
+    writeFileSync(path, JSON.stringify([{ path: "a", mode: "file", digest: "c".repeat(64) }]));
+    chmodSync(path, 0o000);
+    try {
+      expect(() => readTreeRecordAt(root, digest)).toThrow(StoreError);
+      expect(() => readTreeRecordAt(root, digest)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(path, 0o644);   // so the temp directory can be removed on any platform
+    }
+  });
+
+  it("still answers a tree record that will not parse with null", () => {
+    const root = mkdtempSync(join(tmpdir(), "record-damaged-"));
+    mkdirSync(join(root, "trees"), { recursive: true });
+    const digest = "b".repeat(64);
+    writeFileSync(join(root, "trees", digest), "{ not json");
+    expect(readTreeRecordAt(root, digest)).toBeNull();            // it cannot be replayed, which is this function's answer
+    expect(readTreeRecordAt(root, "d".repeat(64))).toBeNull();    // and an absent one is still absent
   });
 
   // `writeAtomic` promises "lands whole or leaves the previous file alone". That promise is untested
