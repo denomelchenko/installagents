@@ -21,6 +21,31 @@ function world(): World {
 }
 const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l) });
 
+  it("answers an unreadable tree record with one sentence, not a stack", async () => {
+    const w = world();
+    const digest = "e".repeat(64);
+    const tree = join(w.home, ".installagents", "store", "trees", digest);
+    mkdirSync(dirname(tree), { recursive: true });
+    writeFileSync(tree, JSON.stringify([{ path: "manifest.json", mode: "file", digest: "f".repeat(64) }]));
+    // The matrix reads the store only for an mcp_server entry, and only once the harness config exists.
+    mkdirSync(join(w.home, ".codex"), { recursive: true });
+    writeFileSync(join(w.home, ".codex", "config.toml"), '[mcp_servers.x]\ncommand = "node"\n');
+    writeFileSync(join(w.home, ".installagents", "lock.json"), JSON.stringify({
+      version: 1,
+      entries: [{ name: "x", kind: "mcp_server", source: "local", ref: "/tmp/x", targets: ["codex"], digest }],
+    }));
+    chmodSync(tree, 0o000);
+    try {
+      const code = await runCli(["list"], deps(w));
+      const out = w.lines.join("\n");
+      expect(code).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/cannot read the tree record/);
+      expect(out).not.toMatch(/\n\s+at /);   // a sentence, not a stack
+    } finally {
+      chmodSync(tree, 0o644);
+    }
+  });
+
 describe("cli", () => {
   it("installs, verifies, lists, detects drift and removes", async () => {
     const w = world();
