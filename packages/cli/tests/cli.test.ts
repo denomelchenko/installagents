@@ -21,6 +21,27 @@ function world(): World {
 }
 const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l) });
 
+  // `--scope` is the flag every read verb accepts, so a person carries it to a write verb. A write
+  // verb that accepts it and then writes the user root deletes the wrong copy and says it succeeded.
+  it("remove --scope project removes the project copy, not the user one", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm", "--scope", "project"], deps(w))).toBe(EXIT.clean);
+    const project = JSON.parse(readFileSync(join(w.projectRoot, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    const user = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(project.entries.some((e) => e.name === w.name)).toBe(false);   // the named root lost it
+    expect(user.entries.some((e) => e.name === w.name)).toBe(true);       // the other root kept it
+  });
+
+  it("a writing verb refuses --scope all instead of guessing a root", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--scope", "all"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/one root/);
+    expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);   // nothing moved
+  });
+
   it("answers an unreadable tree record with one sentence, not a stack", async () => {
     const w = world();
     const digest = "e".repeat(64);
