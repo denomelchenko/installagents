@@ -117,15 +117,22 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
+        // A name can live in either lock — `hub_update` already searches both — so a remove that
+        // read only the user root answered "not ours" about an entry `hub_list` had just shown.
+        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
         // The entry is read only for the refusal that names destinations, so a confirmed call keeps
         // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
-        const entry = confirmed ? undefined : entries("user").find((e) => e.name === name);
-        const answer = askDoor({ verb: "remove", name, scope: "user", destinations: entry ? destinationsFor(name, entry.targets, entry.kind) : [], targets: entry?.targets }, { confirmed, grant: grantAt() });
+        const first = found[0]!;
+        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: confirmed ? [] : destinationsFor(name, first.entry.targets, first.entry.kind), targets: first.entry.targets }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
-        const exit = await cli(["remove", name, ...(confirmed ? ["--confirm"] : [])]);
-        return { ok: exit === EXIT.clean, exit, data: {}, lines };
+        for (const { scope } of found) {
+          const exit = await cli(["remove", name, ...(confirmed ? ["--confirm"] : []), ...(scope === "project" ? ["--project"] : [])]);
+          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
+        }
+        return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
@@ -151,9 +158,9 @@ export function createHubTools(deps: HubDeps) {
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }
-      case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
+      case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `verify exited ${exit}` }, lines }; }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
-      case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: {}, lines }; }
+      case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${exit}` }, lines }; }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
   }
