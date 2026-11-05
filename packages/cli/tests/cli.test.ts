@@ -42,6 +42,30 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);   // nothing moved
   });
 
+  // `remove` and `repair` exist to repair a state the person cannot edit by hand. A config that is
+  // not parseable is exactly that state, so answering it with a stack is the one answer that helps
+  // nobody — and `install` already answers it with a sentence.
+  for (const verb of ["remove", "repair"] as const) {
+    it(`${verb} of an mcp_server answers a damaged config with a sentence, not a stack`, async () => {
+      const w = world();
+      const artifact = mkdtempSync(join(tmpdir(), "h16-"));
+      writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+        kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+        digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+        server: { command: "node", args: ["server.js"] },
+      }));
+      const name = artifact.split("/").filter(Boolean).pop()!;
+      expect(await runCli(["install", artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+      writeFileSync(join(w.home, ".codex", "config.toml"), "not toml {{{ = =");
+      w.lines = [];
+      const code = await runCli([verb, name, "--confirm"], deps(w));
+      const out = w.lines.join("\n");
+      expect(code).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/cannot read the config/);
+      expect(out).not.toMatch(/\n\s+at /);
+    });
+  }
+
   it("answers an unreadable tree record with one sentence, not a stack", async () => {
     const w = world();
     const digest = "e".repeat(64);

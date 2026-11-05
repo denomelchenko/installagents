@@ -598,7 +598,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       // A config destination is the file itself, not a child of a skills root, so the directory
       // branch below does not apply and the dated state never records it.
-      if (entry.kind === "mcp_server") return await removeServer(name, entry);
+      // A config the person cannot parse is the state `remove` exists to get them out of, so it is
+      // answered with the sentence rather than thrown into `bin.ts`, which has no `catch`.
+      if (entry.kind === "mcp_server") {
+        try { return await removeServer(name, entry); }
+        catch (error) {
+          if (!(error instanceof ConfigError)) throw error;
+          deps.out(error.message);
+          return EXIT.needsHuman;
+        }
+      }
       const state = stateAt(scope);
       if (state === undefined) return EXIT.needsHuman;
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
@@ -688,7 +697,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       // A config entry is repaired from the store's manifest too, but into the file the lock names.
-      if (entry.kind === "mcp_server") return await repairServer(name, entry);
+      if (entry.kind === "mcp_server") {
+        try { return await repairServer(name, entry); }
+        catch (error) {
+          if (!(error instanceof ConfigError)) throw error;
+          deps.out(error.message);
+          return EXIT.needsHuman;
+        }
+      }
       // The store is opened only once the name and the entry are known: a refused verb still leaves
       // no directory behind (D-10).
       const store = new Store(join(stateRoot(deps, scope), "store"));
