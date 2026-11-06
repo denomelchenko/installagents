@@ -148,8 +148,12 @@ function decodeName(raw: string): string {
 function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Trust, url: URL): { list: LockEntry[]; filters: CatalogFilters; total: number } {
   const q = url.searchParams;
   const name = (q.get("name") ?? "").trim();
-  const kind = q.get("kind") ?? "";
-  const harness = q.get("harness") ?? "";
+  // A value the product does not have is not a filter: keeping it emptied the list while the form
+  // re-rendered with "Any" selected, so the page disagreed with itself about what was asked.
+  const kindAsked = q.get("kind") ?? "";
+  const kind = KINDS.some((k) => k.id === kindAsked) ? kindAsked : "";
+  const harnessAsked = q.get("harness") ?? "";
+  const harness = adapters.some((a) => a.id === harnessAsked) ? harnessAsked : "";
   const axisWanted = AXES.map((spec) => ({ spec, want: q.get(spec.key) ?? "" })).filter((a) => a.want !== "");
 
   const matched = entries.filter((entry) => {

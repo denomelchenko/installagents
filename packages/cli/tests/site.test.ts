@@ -43,6 +43,38 @@ function withHost(target: URL, host: string): Promise<{ status: number; body: st
 }
 
 describe("site", () => {
+  // A stale or hand-edited URL is not a filter the product can honour: `kind` has three ids and
+  // `harness` has seven, so an unknown value filtered everything out and the page then disagreed
+  // with its own form — which re-renders with "Any" selected.
+  it("ignores a facet value the product does not have", async () => {
+    const w = await seeded();
+    const { url, close } = await serveSite(w, 0);
+    try {
+      for (const query of ["kind=bogus", "harness=codexx"]) {
+        const body = await (await fetch(new URL(`/catalog.html?${query}`, url))).text();
+        expect(body, query).toContain(w.name);
+        expect(body, query).not.toMatch(/No artifacts match/);
+        expect(body, query).not.toMatch(/This catalog holds no artifacts yet/);
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it("still filters on a facet value the product has", async () => {
+    const w = await seeded();
+    const { url, close } = await serveSite(w, 0);
+    try {
+      const match = await (await fetch(new URL("/catalog.html?kind=skill", url))).text();
+      expect(match).toContain(w.name);
+      const miss = await (await fetch(new URL("/catalog.html?kind=mcp_server", url))).text();
+      expect(miss).not.toContain(w.name);
+      expect(miss).toMatch(/No artifacts match/);
+    } finally {
+      close();
+    }
+  });
+
   it("renders the failure document when the state cannot be read", async () => {
     const w = await seeded();
     writeFileSync(join(w.home, ".installagents", "state.json"), "{ not json");
