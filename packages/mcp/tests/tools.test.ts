@@ -28,6 +28,22 @@ describe("mcp tools", () => {
     expect(TOOLS).toHaveLength(8);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
+  // D-20: one name lives in one root. A second entry with the same name would be deleted by the
+  // same `hub_remove` call that deletes the first, so the install is refused and the root is named.
+  it("refuses a second root for a name it already holds, and names the root", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const first = await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true });
+    expect(first.exit).toBe(EXIT.clean);
+
+    const second = await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true, project: true });
+    expect(second.ok).toBe(false);
+    expect(second.exit).toBe(EXIT.needsHuman);
+    expect((second.data as { error: string }).error).toContain("user root");
+
+    const listed = await hub.call("hub_list", {});
+    expect((listed.data as { scope: string }[]).some((r) => r.scope === "project")).toBe(false);
+  });
   it("installs, searches, inspects with trust axes, lists and verifies", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });

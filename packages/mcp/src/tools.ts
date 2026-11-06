@@ -107,6 +107,12 @@ export function createHubTools(deps: HubDeps) {
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
+        // D-20: one name lives in one root. A second entry with the same name is deleted by the same
+        // `hub_remove` call as the first, so an install into the other root is refused and named.
+        const elsewhere = scopes("all").find((s) => s !== scope && entries(s).some((e) => e.name === name));
+        if (elsewhere) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `already installed in the ${elsewhere} root`, name, scope: elsewhere }, lines };
+        }
         // The manifest decides where the entry lands, so it is read before the door names the files.
         const files = readTree(dir);
         const artifact = readArtifact(files);
