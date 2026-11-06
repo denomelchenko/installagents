@@ -21,6 +21,23 @@ function world(): World {
 }
 const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l) });
 
+  // A flag that works but is undocumented is a flag nobody uses, and the refusal that guards the
+  // other value is invisible too: `--scope all` on a writing verb is refused, and the usage line
+  // said only `[--project]` about the four verbs that accept `--scope user|project`.
+  it("documents the scope flag on every writing verb", async () => {
+    const w = world();
+    expect(await runCli(["nonsense"], deps(w))).toBe(EXIT.needsHuman);
+    const usage = w.lines.join("\n").replace(/^usage: /, "");
+    for (const verb of ["install", "remove", "repair", "authorize"]) {
+      // ` | ` with spaces is the separator between verb segments; a bare `|` also splits the flag
+      // value `--project|--scope user|project`, which would cut the segment before `--scope`.
+      const segment = usage.split(" | ").find((s) => s.trim().startsWith(verb));
+      expect(segment, verb).toBeDefined();
+      expect(segment, verb).toMatch(/--scope user\|project/);
+    }
+    expect(usage).toMatch(/--scope all is refused/);
+  });
+
   // `--scope` is the flag every read verb accepts, so a person carries it to a write verb. A write
   // verb that accepts it and then writes the user root deletes the wrong copy and says it succeeded.
   it("remove --scope project removes the project copy, not the user one", async () => {
