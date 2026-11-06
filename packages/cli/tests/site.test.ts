@@ -57,7 +57,9 @@ describe("site", () => {
         expect(body, query).not.toMatch(/This catalog holds no artifacts yet/);
       }
     } finally {
-      close();
+      // `close` returns a promise: not awaiting it leaves the listener closing while the next test
+      // starts, which is the shape of a suite-level flake that names no test.
+      await close();
     }
   });
 
@@ -71,7 +73,9 @@ describe("site", () => {
       expect(miss).not.toContain(w.name);
       expect(miss).toMatch(/No artifacts match/);
     } finally {
-      close();
+      // `close` returns a promise: not awaiting it leaves the listener closing while the next test
+      // starts, which is the shape of a suite-level flake that names no test.
+      await close();
     }
   });
 
