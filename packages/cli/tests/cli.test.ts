@@ -774,7 +774,9 @@ function treeFiles(dir: string): Map<string, string> {
 describe("prune", () => {
   // Every other writing verb answers a held lock with one sentence and exit 5 (index.ts:167); a
   // throw out of `runCli` is a stack trace to the person and exit 1, which is not an answer.
-  it("answers a held writer lock with one sentence, not a stack trace", async () => {
+  // The case waits out the writer deadline twice by design (`withWriterLock` polls 2000ms per call,
+  // index.ts:86), so it needs a budget above vitest's 5000ms default rather than 96% of it.
+  it("answers a held writer lock with one sentence, not a stack trace", { timeout: 15_000 }, async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     writeFileSync(join(w.home, ".installagents", "lock.json.writer"), String(process.pid));
