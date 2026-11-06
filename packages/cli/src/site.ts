@@ -145,7 +145,7 @@ function decodeName(raw: string): string {
  * form works with no script, and the facet vocabularies are the axes' own closed sets
  * (docs/DESIGN.md section 8.3).
  */
-function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Trust, url: URL): { list: LockEntry[]; filters: CatalogFilters } {
+function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Trust, url: URL): { list: LockEntry[]; filters: CatalogFilters; total: number } {
   const q = url.searchParams;
   const name = (q.get("name") ?? "").trim();
   const kind = q.get("kind") ?? "";
@@ -182,7 +182,7 @@ function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Tr
     harnesses: adapters.map((a) => a.id),
     ...(matched.length > offset + PAGE_SIZE ? { nextHref: `/catalog.html?${next.toString()}` } : {}),
   };
-  return { list, filters };
+  return { list, filters, total: matched.length };
 }
 
 /** One request, one page. The caller turns a thrown error into the failure document. */
@@ -219,8 +219,8 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
     case "/doctor.html":
       return { status: 200, type: HTML, body: doctorPage(rows, { mode: "served" }) };
     case "/catalog.html": {
-      const { list, filters } = catalogRequest(entries, trustFor, url);
-      return { status: 200, type: HTML, body: catalogPage(list, { mode: "served", trustFor, filters }) };
+      const { list, filters, total } = catalogRequest(entries, trustFor, url);
+      return { status: 200, type: HTML, body: catalogPage(list, { mode: "served", trustFor, filters, total }) };
     }
     // The document every unmatched address is answered with, at the address the export gives it.
     case "/404.html":

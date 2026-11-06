@@ -227,6 +227,8 @@ ${fields}
 
 export interface CatalogOptions {
   mode?: Mode;
+  /** How many artifacts matched before paging. Defaults to the list's own length. */
+  total?: number;
   /** The axes of one row, from the same trust data the artifact page renders. */
   trustFor?: (entry: LockEntry) => Trust;
   filters?: CatalogFilters;
@@ -243,6 +245,7 @@ export function catalogPage(entries: LockEntry[], opts: CatalogOptions = {}): st
   const trustFor = opts.trustFor ?? ((): Trust => ({}));
   const filters = opts.filters ?? {};
   const sorted = [...entries].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+  const total = opts.total ?? sorted.length;
 
   const caption =
     mode === "served"
@@ -255,8 +258,18 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
 </div>`;
 
   if (!sorted.length) {
-    const empty =
-      mode === "served"
+    // A filter that matched nothing is a different page from a catalog that holds nothing: the
+    // second offers an install command, the first must not — and it needs a way back.
+    // "Nothing to show" is not the same as "nothing exists": a filter that matched nothing, or a
+    // page offset past the end of a non-empty match set, both land here with `total > 0`.
+    const filtered = (filters.applied?.length ?? 0) > 0 || total > 0;
+    const empty = filtered
+      ? emptyState({
+          sentence: "No artifacts match these filters.",
+          support: "Clear a filter or widen the search.",
+          link: { href: "/catalog.html", label: "Show every artifact" },
+        })
+      : mode === "served"
         ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets) })
         : emptyState({
             sentence: "This catalog holds no artifacts yet.",

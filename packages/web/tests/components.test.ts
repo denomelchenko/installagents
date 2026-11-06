@@ -53,6 +53,20 @@ const shell = (over: Partial<LayoutOptions> = {}): string =>
 describe("components", () => {
   // F-6: the pure helper every page depends on. A wrong depth here is the break the delivered
   // revision shipped — links one directory too high on the artifact card.
+  it("says nothing matched when a filter excluded everything", () => {
+    const html = catalogPage([], { mode: "served", total: 0, filters: { applied: [{ label: "Search by name", value: "zzz" }], values: { name: "zzz" }, harnesses: ["codex"] } });
+    expect(html).toMatch(/No artifacts match/);
+    expect(html).not.toMatch(/This catalog holds no artifacts yet/);
+    expect(html).not.toMatch(/class="command"/);
+    expect(html).toMatch(/href="\/catalog\.html"/);
+  });
+
+  it("still says the catalog is empty when nothing is installed", () => {
+    const html = catalogPage([], { mode: "served" });
+    expect(html).toMatch(/This catalog holds no artifacts yet/);
+    expect(html).not.toMatch(/No artifacts match/);
+  });
+
   it("href is relative at both depths, and never absolute", () => {
     expect(href("root", "catalog.html")).toBe("./catalog.html");
     expect(href("child", "catalog.html")).toBe("../catalog.html");
