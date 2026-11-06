@@ -15,7 +15,7 @@ export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
   | "hub_update" | "hub_verify" | "hub_list" | "hub_doctor";
 
-export interface ToolSpec { name: ToolName; description: string; input: Record<string, string> }
+export interface ToolSpec { name: ToolName; description: string }
 export interface ToolResult { ok: boolean; exit: number; data: unknown; lines: string[] }
 export interface HubDeps { home: string; projectRoot: string }
 
@@ -28,14 +28,14 @@ export interface TrustAxes {
 }
 
 export const TOOLS: ToolSpec[] = [
-  { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask.", input: { query: "string" } },
-  { name: "hub_inspect", description: "Call this before installing anything: it returns an artifact's manifest and its four trust axes with evidence, so you can decide whether it is safe to use.", input: { name: "string" } },
-  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root.", input: { path: "string", target: "string", project: "boolean" } },
-  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record.", input: { name: "string" } },
-  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes.", input: { name: "string" } },
-  { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files.", input: {} },
-  { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted.", input: {} },
-  { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply.", input: {} },
+  { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask." },
+  { name: "hub_inspect", description: "Call this before installing anything: it returns an artifact's manifest and its four trust axes with evidence, so you can decide whether it is safe to use." },
+  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root." },
+  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record." },
+  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes." },
+  { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files." },
+  { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted." },
+  { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply." },
 ];
 
 export function createHubTools(deps: HubDeps) {

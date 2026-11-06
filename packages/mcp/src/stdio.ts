@@ -12,7 +12,7 @@ export interface McpDeps { home: string; projectRoot: string }
 const SCHEMAS = {
   hub_search: { query: z.string() },
   hub_inspect: { name: z.string() },
-  // `project` is declared here and not only in `TOOLS[].input`, which no transport reads: the SDK
+  // `project` must be declared here: this object is the only schema a client reads, and the SDK
   // strips an undeclared key, so a client asking for the project root would silently get home.
   hub_install: { path: z.string(), target: z.string().optional(), confirm: z.boolean().optional(), project: z.boolean().optional() },
   hub_remove: { name: z.string(), confirm: z.boolean().optional() },
