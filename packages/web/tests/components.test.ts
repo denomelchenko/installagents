@@ -53,6 +53,21 @@ const shell = (over: Partial<LayoutOptions> = {}): string =>
 describe("components", () => {
   // F-6: the pure helper every page depends on. A wrong depth here is the break the delivered
   // revision shipped — links one directory too high on the artifact card.
+  // The copy deck (CA-22) defines the number as the number of matches. A page holds at most 50, so
+  // reading the page tells a reader with 60 artifacts that 50 match — beside a "Next 50" link that
+  // contradicts it.
+  it("counts matches, not the page", () => {
+    const page = catalogPage([entry], { mode: "served", total: 60, filters: { nextHref: "/catalog.html?offset=50" } });
+    expect(page).toMatch(/60 artifacts match\./);
+    expect(page).not.toMatch(/1 artifact matches\./);
+    expect(page).toMatch(/Next 50/);
+  });
+
+  it("still says one artifact when exactly one matched", () => {
+    const page = catalogPage([entry], { mode: "served", total: 1 });
+    expect(page).toMatch(/1 artifact matches\./);
+  });
+
   it("says nothing matched when a filter excluded everything", () => {
     const html = catalogPage([], { mode: "served", total: 0, filters: { applied: [{ label: "Search by name", value: "zzz" }], values: { name: "zzz" }, harnesses: ["codex"] } });
     expect(html).toMatch(/No artifacts match/);

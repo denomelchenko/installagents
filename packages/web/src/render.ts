@@ -285,7 +285,8 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
     });
   }
 
-  const count = sorted.length === 1 ? "1 artifact matches." : `${sorted.length} artifacts match.`;
+  // CA-22: the number is the matches, not the page. `total` is the pre-paging count.
+  const count = total === 1 ? "1 artifact matches." : `${total} artifacts match.`;
   const echo = filters.applied?.length ? ` Filters: ${filters.applied.map((f) => `${f.label}: ${f.value}`).join(", ")}.` : "";
   const countLine = `<p class="note">${esc(count)}${esc(echo)}</p>`;
 
