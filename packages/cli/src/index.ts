@@ -390,7 +390,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
       return EXIT.needsHuman;
     }
-    for (const { site, value } of expected) writeConfigEntry(site, name, value);
+    // A repair touches one site per harness, and each write hands back its undo. Without this, a
+    // failure on the second site left the first written — a config that half agrees with the lock,
+    // which is the same disagreement `removeServer` guards against from the other direction.
+    const undone: Array<() => void> = [];
+    try {
+      for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
+    } catch (error) {
+      for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
+      throw error;
+    }
     deps.out(`repaired ${name}`);
     return EXIT.clean;
   };
