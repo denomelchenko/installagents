@@ -30,7 +30,7 @@ export interface TrustAxes {
 export const TOOLS: ToolSpec[] = [
   { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask.", input: { query: "string" } },
   { name: "hub_inspect", description: "Call this before installing anything: it returns an artifact's manifest and its four trust axes with evidence, so you can decide whether it is safe to use.", input: { name: "string" } },
-  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry.", input: { path: "string", target: "string" } },
+  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root.", input: { path: "string", target: "string", project: "boolean" } },
   { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record.", input: { name: "string" } },
   { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes.", input: { name: "string" } },
   { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files.", input: {} },
@@ -61,19 +61,23 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
-  /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
-  /** The agent path writes the user scope, so it reads the user-scope grant; a damaged one throws. */
-  const grantAt = () => readGrant(join(stateDir("user"), "grant.json"));
-  /** The destinations a write would touch in the user scope, which is what an unconfirmed preview names. */
-  const destinationsFor = (name: string, ids: readonly string[], kind?: LockEntry["kind"]): string[] =>
+  /** The grant that authorises a write, read from the root the write lands in; a damaged one throws. */
+  const grantAt = (scope: Scope = "user") => readGrant(join(stateDir(scope), "grant.json"));
+  /**
+   * The destinations a write would touch in one root, which is what an unconfirmed preview names.
+   * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
+   * but a project write must pass it: a preview that named home for a project install would certify
+   * a change in a different tree from the one the write lands in.
+   */
+  const destinationsFor = (name: string, ids: readonly string[], kind?: LockEntry["kind"], scope: Scope = "user"): string[] =>
     [...new Set(ids)].flatMap((id) => {
       const adapter = adapterById(id);
       if (!adapter) return [];
       if (kind === "mcp_server") {
-        const site = adapter.config?.("user", { home: deps.home, projectRoot: deps.projectRoot });
+        const site = adapter.config?.(scope, { home: deps.home, projectRoot: deps.projectRoot });
         return site ? [site.file] : [];
       }
-      return adapter.targets("user", { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
+      return adapter.targets(scope, { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
     });
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
@@ -101,18 +105,20 @@ export function createHubTools(deps: HubDeps) {
         const targets = String(args["target"] ?? "codex");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
         const name = basename(dir);
+        // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
+        const scope: Scope = args["project"] === true ? "project" : "user";
         // The manifest decides where the entry lands, so it is read before the door names the files.
         const files = readTree(dir);
         const artifact = readArtifact(files);
-        const answer = askDoor({ verb: "install", name, scope: "user", destinations: destinationsFor(name, ids, artifact.kind), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt(scope) });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await cli(["install", dir, "--target", targets, ...(confirmed ? ["--confirm"] : [])]);
+        const exit = await cli(["install", dir, "--target", targets, ...(confirmed ? ["--confirm"] : []), ...(scope === "project" ? ["--project"] : [])]);
         return exit === EXIT.clean
-          ? { ok: true, exit, data: { installed: dir, targets }, lines }
+          ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
       }
       case "hub_remove": {
@@ -124,7 +130,7 @@ export function createHubTools(deps: HubDeps) {
         // The entry is read only for the refusal that names destinations, so a confirmed call keeps
         // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
         const first = found[0]!;
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: confirmed ? [] : destinationsFor(name, first.entry.targets, first.entry.kind), targets: first.entry.targets }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: confirmed ? [] : destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
@@ -147,7 +153,7 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets, p.entry.kind)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets, p.entry.kind, p.scope)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
         }
