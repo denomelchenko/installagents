@@ -46,6 +46,33 @@ describe("mcp stdio server", () => {
     await client.close();
   });
 
+  // `TOOLS[].input` in tools.ts is read by nothing — the schema a client sees is `SCHEMAS` in
+  // stdio.ts, and the SDK strips a key it does not declare. So an argument declared only in
+  // `TOOLS[].input` is unreachable from every real client, and a unit case that calls `hub.call`
+  // directly cannot notice, because it never traverses the schema.
+  it("advertises the project argument and honours it over the wire", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const server = createMcpServer({ home, projectRoot });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+
+    const listed = await client.listTools();
+    const installTool = listed.tools.find((t) => t.name === "hub_install")!;
+    expect(Object.keys((installTool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {})).toContain("project");
+
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", confirm: true, project: true } });
+    expect(install.isError).toBeFalsy();
+    const listedRows = await client.callTool({ name: "hub_list", arguments: {} });
+    const payload = JSON.parse((listedRows.content as { type: string; text: string }[])[0]!.text) as { data: { scope: string }[] };
+    expect(payload.data.some((r) => r.scope === "project")).toBe(true);
+    await client.close();
+  });
+
   // Finding 11: the tools advertised no schema and no hints, so a client could not tell what a call
   // requires or whether it writes. Both are read back over the wire, from the server the client sees.
   it("declares what a tool requires and whether it writes", async () => {
