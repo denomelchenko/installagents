@@ -78,6 +78,32 @@ describe("mcp tools", () => {
     expect((doctor.data as { error?: string }).error).toMatch(/lock/);
   });
 
+  // `hub_install` hard-coded the user root, so no MCP tool could create the project-scope artifact
+  // that `hub_list` shows and `hub_remove` can already remove.
+  it("installs into the project root when asked", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true, project: true })).exit).toBe(0);
+    const listed = await hub.call("hub_list");
+    expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+  });
+
+  // The preview is what a person reads before saying yes. If the scope reaches the write but not
+  // the preview, the door names the wrong files and the guard certifies the wrong change.
+  it("previews a project destination for a project install", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const preview = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(preview.ok).toBe(false);
+    expect(preview.exit).toBe(EXIT.needsHuman);
+    const destinations = (preview.data as { preview: { destinations: string[] } }).preview.destinations;
+    expect(destinations.length).toBeGreaterThan(0);
+    expect(destinations.every((d) => d.startsWith(w.projectRoot))).toBe(true);
+    expect(destinations.some((d) => d.startsWith(w.home))).toBe(false);
+  });
+
   it("claims a parse only when a parse happened", async () => {
     const w = world(); // SKILL.md only, no manifest
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
