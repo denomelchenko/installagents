@@ -28,6 +28,16 @@ describe("mcp tools", () => {
     expect(TOOLS).toHaveLength(8);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
+  // The same directory can be both roots (`projectRoot: process.cwd()` with `home` set to it), and
+  // then one lock backs both scopes: reinstalling there is the same-root path, not a second root.
+  it("allows a project install when both roots are one directory", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.home });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true })).exit).toBe(EXIT.clean);
+    const second = await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true, project: true });
+    expect(second.ok).toBe(true);
+    expect(second.exit).toBe(EXIT.clean);
+  });
   // D-20: one name lives in one root. A second entry with the same name would be deleted by the
   // same `hub_remove` call that deletes the first, so the install is refused and the root is named.
   it("refuses a second root for a name it already holds, and names the root", async () => {
@@ -39,7 +49,11 @@ describe("mcp tools", () => {
     const second = await hub.call("hub_install", { path: w.skill, target: "codex", confirm: true, project: true });
     expect(second.ok).toBe(false);
     expect(second.exit).toBe(EXIT.needsHuman);
-    expect((second.data as { error: string }).error).toContain("user root");
+    const error = (second.data as { error: string }).error;
+    expect(error).toContain("user root");
+    // D-20 asks for the two ways forward, not only the name of the root that holds it.
+    expect(error).toContain("different name");
+    expect(error).toContain("hub_remove");
 
     const listed = await hub.call("hub_list", {});
     expect((listed.data as { scope: string }[]).some((r) => r.scope === "project")).toBe(false);
