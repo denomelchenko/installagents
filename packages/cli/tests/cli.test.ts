@@ -86,6 +86,47 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
   // The lock is what `list` and `verify` read. A config entry deleted while the lock still names it
   // makes those two verbs report a server that is not there, and nothing tells the person which half
   // of the removal happened.
+  // `codex` writes `.codex/config.toml` and `cursor` writes `.cursor/mcp.json`, so a repair touches
+  // two sites. A bare loop writes the first and throws on the second, leaving a config that half
+  // agrees with the lock; each write hands back its undo, so the first can be put back.
+  it("a repair that fails on the second site puts the first back", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "h24-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex", "cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex,cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const first = join(w.home, ".codex", "config.toml");
+    const before = readFileSync(first, "utf8");
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), "{ not json");
+    w.lines = [];
+    expect(await runCli(["repair", name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).not.toMatch(/repaired/);
+    expect(readFileSync(first, "utf8")).toBe(before);
+  });
+
+  it("a healthy repair still writes every site", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "h24b-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex", "cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex,cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    rmSync(join(w.home, ".codex", "config.toml"));
+    rmSync(join(w.home, ".cursor", "mcp.json"));
+    w.lines = [];
+    expect(await runCli(["repair", name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/repaired/);
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain(name);
+    expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toContain(name);
+  });
+
   it("a failed lock write leaves the removed mcp_server in the config", async () => {
     const w = world();
     const artifact = mkdtempSync(join(tmpdir(), "h17-"));
