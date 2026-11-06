@@ -46,10 +46,9 @@ describe("mcp stdio server", () => {
     await client.close();
   });
 
-  // `TOOLS[].input` in tools.ts is read by nothing — the schema a client sees is `SCHEMAS` in
-  // stdio.ts, and the SDK strips a key it does not declare. So an argument declared only in
-  // `TOOLS[].input` is unreachable from every real client, and a unit case that calls `hub.call`
-  // directly cannot notice, because it never traverses the schema.
+  // The schema a client sees is `SCHEMAS` in stdio.ts, and the SDK strips a key it does not
+  // declare. So an argument declared anywhere else is unreachable from every real client, and a
+  // unit case that calls `hub.call` directly cannot notice, because it never traverses the schema.
   it("advertises the project argument and honours it over the wire", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
