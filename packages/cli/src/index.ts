@@ -408,10 +408,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
-  // D-37: a `.hub-*` sibling older than the writer window is a killed install, not one running now.
-  // The window is the only signal a temp carries — a running install holds the writer lock, and this
-  // verb cannot see that lock from here — so a live install longer than 30 s would be swept. That is
-  // the limit stated in the journal, not a fact this code hides.
+  // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
+  // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
+  // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
+  // lock, which two installs cannot hold at once.
   const interruptedTemps = (scopes: readonly Scope[]): string[] => {
     const found: string[] = [];
     const scopeOpts = { home: deps.home, projectRoot: deps.projectRoot };
@@ -441,7 +441,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
     }
-    return found;
+    return [...new Set(found)];
   };
 
   switch (cmd) {
@@ -494,9 +494,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "install": {
       const dir = rest[0];
-      // The writer lock makes two installs impossible at once, so an old temp in a base this verb
-      // is about to write is nobody's work in progress.
-      for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
@@ -568,6 +565,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
             return EXIT.conflict;
           }
+          // The sweep waits until here on purpose: a refused or previewed install must not delete a
+          // temp that is the only evidence of what a killed install left, and the writer lock is
+          // what makes a temp older than the window nobody's work in progress. A temp's mtime does
+          // not advance while bytes go into an existing file, so a slow install looks killed — the
+          // lock, not the timestamp, is the guarantee.
+          for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
           // Bytes are written from here on: the store is built on the first write, not by
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
@@ -750,7 +753,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so
       // nothing else in this verb can reach it: `ownership` calls those bytes foreign.
       const interrupted = interruptedTemps(["user", "project"]);
-      for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; run remove <name> --confirm where the artifact landed, or delete the directory`);
+      for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
       if (!bad.length && !stale.length && !interrupted.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
