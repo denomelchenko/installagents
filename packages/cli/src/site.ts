@@ -270,8 +270,12 @@ export function serveSite(deps: SiteDeps, port = 7317, scope: Scope | "all" = "a
     res.writeHead(response.status, { ...HEADERS, "content-type": response.type });
     res.end(response.body);
   });
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    // A bind failure emits 'error' on the server, and a rejection is the only way `await serveSite` can
+    // report it: without this listener the process dies with a stack and the promise never settles.
+    server.once("error", reject);
     server.listen(port, "127.0.0.1", () => {
+      server.removeListener("error", reject);
       const address = server.address();
       const bound = typeof address === "object" && address ? address.port : port;
       resolve({ url: `http://127.0.0.1:${bound}/`, close: () => new Promise<void>((done) => server.close(() => done())) });

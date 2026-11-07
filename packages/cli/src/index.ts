@@ -870,9 +870,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "serve": {
       const { serveSite } = await import("./site.js");
       const port = Number(flag("--port") ?? 7317);
-      const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port, readScope);
-      deps.out(`listening on ${url}`);
-      return EXIT.clean;
+      try {
+        const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port, readScope);
+        deps.out(`listening on ${url}`);
+        return EXIT.clean;
+      } catch (error) {
+        // A port that cannot be bound is a fact about the machine, not a defect in the hub: one
+        // sentence, and the exit a person can act on.
+        const cause = (error as NodeJS.ErrnoException).code;
+        deps.out(cause === "EADDRINUSE" ? `port ${port} is already in use: stop the process holding it, or pass --port` : `serve could not start on port ${port}: ${cause ?? String(error)}`);
+        return EXIT.needsHuman;
+      }
     }
     default:
       deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
