@@ -22,8 +22,9 @@ export class StoreError extends Error {}
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
  */
-export function readTree(dir: string): TreeFile[] {
+export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
   const files: TreeFile[] = [];
+  let total = 0;
   const fail = (path: string, error: unknown): never => {
     const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
     throw new StoreError(`cannot read ${path} in the tree at ${dir}: ${cause}`);
@@ -40,7 +41,13 @@ export function readTree(dir: string): TreeFile[] {
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
       } else {
-        try { files.push({ path, mode: "file", content: new Uint8Array(readFileSync(p)) }); } catch (error) { fail(path, error); }
+        let content: Uint8Array;
+        try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }
+        total += content.length;
+        // The ceiling is an install-input rule: an artifact larger than this is refused before the
+        // rest of it is read, so a wrong path costs the ceiling rather than the tree.
+        if (total > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
+        files.push({ path, mode: "file", content });
       }
     }
   };

@@ -43,6 +43,14 @@ it("keeps the mode of the file it replaces", () => {
 
   // "No record" and "a record I cannot open" are different answers: the matrix renders the first as
   // absent and the second as drift, so collapsing them makes the page claim something it never saw.
+  // D-38: the ceiling is what a wrong path costs instead of the whole tree.
+  it("refuses a tree larger than the ceiling instead of reading it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-"));
+    writeFileSync(join(dir, "big.bin"), Buffer.alloc(1024 * 1024));
+    expect(() => readTree(dir, 1024)).toThrow(StoreError);
+    expect(() => readTree(dir, 1024)).toThrow(/larger than/);
+  });
+
   // D-34: a shared base holds directories other tools wrote, so one unreadable directory is a fact
   // about that directory, not a crash for every verb that builds the matrix.
   it("reports an unreadable directory inside a tree as a store error naming the path", () => {
