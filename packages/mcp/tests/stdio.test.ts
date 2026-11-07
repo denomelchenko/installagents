@@ -1,11 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/stdio.js";
 import { createHubTools } from "../src/tools.js";
+
+// D-33: a wire call has no confirmation of its own, so a write needs a grant a person wrote. These
+// cases are about the transport, not the authority, so each grants what it is about to install.
+function grantAt(home: string, sources: string[]) {
+  const dir = join(home, ".installagents");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "grant.json"), JSON.stringify({
+    version: 1, sources, targets: ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"],
+    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+  }, null, 2));
+}
 
 /** The list half of a real client connection, which is the only way to read the registered schemas. */
 async function listToolsOf(server: ReturnType<typeof createMcpServer>) {
@@ -25,6 +36,7 @@ describe("mcp stdio server", () => {
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
 
+    grantAt(home, [skill]);
     const server = createMcpServer({ home, projectRoot });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
@@ -36,7 +48,7 @@ describe("mcp stdio server", () => {
     expect(listed.tools).toHaveLength(8);
     expect(listed.tools.every((t) => t.description?.startsWith("Call this"))).toBe(true);
 
-    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", confirm: true } });
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
     expect(install.isError).toBeFalsy();
     const list = await client.callTool({ name: "hub_list", arguments: {} });
     const payload = JSON.parse((list.content as { type: string; text: string }[])[0]!.text) as { data: { name: string; origin: string }[] };
@@ -49,7 +61,9 @@ describe("mcp stdio server", () => {
   // The schema a client sees is `SCHEMAS` in stdio.ts, and the SDK strips a key it does not
   // declare. So an argument declared anywhere else is unreachable from every real client, and a
   // unit case that calls `hub.call` directly cannot notice, because it never traverses the schema.
-  it("advertises the project argument and honours it over the wire", async () => {
+  // D-33: the caller is the agent, so a `confirm` it sends cannot be the authority. The schema
+  // must not advertise the argument at all, and a call that sends it anyway must not write.
+  it("does not advertise a confirm argument on the writing tools", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
@@ -61,10 +75,36 @@ describe("mcp stdio server", () => {
     await client.connect(clientTransport);
 
     const listed = await client.listTools();
+    for (const name of ["hub_install", "hub_remove", "hub_update"]) {
+      const tool = listed.tools.find((t) => t.name === name)!;
+      const props = Object.keys((tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {});
+      expect(props).not.toContain("confirm");
+    }
+
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
+    const payload = JSON.parse((install.content as { type: string; text: string }[])[0]!.text) as { ok: boolean };
+    expect(payload.ok).toBe(false);
+    expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(false);
+    await client.close();
+  });
+
+  it("advertises the project argument and honours it over the wire", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    grantAt(projectRoot, [skill]);
+    const server = createMcpServer({ home, projectRoot });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+
+    const listed = await client.listTools();
     const installTool = listed.tools.find((t) => t.name === "hub_install")!;
     expect(Object.keys((installTool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {})).toContain("project");
 
-    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", confirm: true, project: true } });
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", project: true } });
     expect(install.isError).toBeFalsy();
     const listedRows = await client.callTool({ name: "hub_list", arguments: {} });
     const payload = JSON.parse((listedRows.content as { type: string; text: string }[])[0]!.text) as { data: { scope: string }[] };
@@ -92,8 +132,9 @@ describe("mcp stdio server", () => {
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
     writeFileSync(join(home, ".agents"), "blocking file\n"); // ENOTDIR under .agents/skills
+    grantAt(home, [skill]);
     const hub = createHubTools({ home, projectRoot });
-    const failed = await hub.call("hub_install", { path: skill, target: "codex", confirm: true });
+    const failed = await hub.call("hub_install", { path: skill, target: "codex" });
     expect(failed.ok).toBe(false);
     expect(failed.data).toHaveProperty("error");
   });

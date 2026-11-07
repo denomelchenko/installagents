@@ -14,9 +14,9 @@ const SCHEMAS = {
   hub_inspect: { name: z.string() },
   // `project` must be declared here: this object is the only schema a client reads, and the SDK
   // strips an undeclared key, so a client asking for the project root would silently get home.
-  hub_install: { path: z.string(), target: z.string().optional(), confirm: z.boolean().optional(), project: z.boolean().optional() },
-  hub_remove: { name: z.string(), confirm: z.boolean().optional() },
-  hub_update: { name: z.string(), confirm: z.boolean().optional() },
+  hub_install: { path: z.string(), target: z.string().optional(), project: z.boolean().optional() },
+  hub_remove: { name: z.string() },
+  hub_update: { name: z.string() },
   hub_verify: {}, hub_list: {}, hub_doctor: {},
 } as const;
 const ANNOTATIONS = {

@@ -53,7 +53,18 @@ try {
   const fresh = asJson(await client.callTool({ name: "hub_search", arguments: { query: "demo" } }));
   check("hub_search on a fresh hub returns an empty catalog (known gap, not a pass)", Array.isArray(fresh.data) && fresh.data.length === 0, `data=${JSON.stringify(fresh.data)}`);
 
-  const install = await client.callTool({ name: "hub_install", arguments: { path: skillDir, target: "claude-code,codex", confirm: true } });
+  // D-33: the agent has no confirmation of its own, so the run proves the grant is what authorises a
+  // write: a call with no grant answers a preview, and the same call writes once a person granted it.
+  const bare = asJson(await client.callTool({ name: "hub_install", arguments: { path: skillDir, target: "claude-code,codex" } }));
+  check("hub_install without a grant answers a preview", bare.ok === false && bare.data?.needsConfirmation === true, `exit=${bare.exit} reason=${bare.data?.reason}`);
+
+  mkdirSync(join(home, ".installagents"), { recursive: true });
+  writeFileSync(join(home, ".installagents", "grant.json"), JSON.stringify({
+    version: 1, sources: [skillDir], targets: ["claude-code", "codex"],
+    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+  }, null, 2));
+
+  const install = await client.callTool({ name: "hub_install", arguments: { path: skillDir, target: "claude-code,codex" } });
   check("hub_install succeeds", install.isError !== true, `exit=${asJson(install).exit}`);
 
   const landed = [
@@ -75,7 +86,7 @@ try {
   const drifted = asJson(await client.callTool({ name: "hub_verify", arguments: {} }));
   check("hub_verify reports drift after a byte changes", drifted.exit === 3, `exit=${drifted.exit}`);
 
-  const remove = await client.callTool({ name: "hub_remove", arguments: { name: "demo-skill", confirm: true } });
+  const remove = await client.callTool({ name: "hub_remove", arguments: { name: "demo-skill" } });
   check("hub_remove succeeds", remove.isError !== true);
   check("hub_remove deleted the installed bytes", !existsSync(join(home, ".claude/skills/demo-skill")));
 } catch (error) {
