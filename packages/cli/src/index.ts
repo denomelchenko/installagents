@@ -882,7 +882,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // A port that cannot be bound is a fact about the machine, not a defect in the hub: one
         // sentence, and the exit a person can act on.
         const cause = (error as NodeJS.ErrnoException).code;
-        deps.out(cause === "EADDRINUSE" ? `port ${port} is already in use: stop the process holding it, or pass --port` : `serve could not start on port ${port}: ${cause ?? String(error)}`);
+        // A refused bind is ours to answer; anything else is not ours to swallow (index.ts:191).
+        if (!cause) throw error;
+        deps.out(cause === "EADDRINUSE" ? `port ${port} is already in use: stop the process holding it, or pass --port` : `serve could not start on port ${port}: ${cause}`);
         return EXIT.needsHuman;
       }
     }
