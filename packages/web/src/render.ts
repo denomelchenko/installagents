@@ -93,7 +93,10 @@ function matrixCaption(mode: Mode): string {
 export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
   const artifacts = new Set(rows.map((r) => r.name)).size;
   const harnesses = new Set(rows.map((r) => r.harness)).size;
-  const drifted = rows.filter((r) => r.state === "drift").length;
+  // D-39: the third number is rows, not artifacts — copy-deck OV-11 fixes that noun — and it must
+  // count what the doctor page lists, or the first number a reader sees points at a page that
+  // disagrees with it.
+  const drifted = rows.filter((r) => r.state === "drift" || r.state === "missing").length;
   const stateLine = `${counted(artifacts, "artifact", "artifacts")}, ${counted(harnesses, "harness", "harnesses")}, ${drifted} drifted`;
 
   const explainer = [

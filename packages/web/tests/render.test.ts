@@ -28,6 +28,14 @@ describe("render", () => {
     expect(installedPage([row])).not.toContain("<script");
     expect(overviewPage([row])).toContain("drifted");
   });
+  // D-39: a deleted recorded file is a row the doctor page lists, so the hero has to count it —
+  // otherwise the first number a reader sees points at a page that disagrees with it.
+  it("counts a missing row in the hero, as the doctor page lists it", () => {
+    const gone = { ...row, name: "gone", state: "missing" as const };
+    expect(overviewPage([gone])).toContain("1 artifact, 1 harness, 1 drifted");
+    expect(doctorPage([gone])).toContain("gone");
+  });
+
   it("marks foreign artifacts and drift", () => {
     const html = installedPage([row, { ...row, name: "other", origin: "foreign", state: "copy" }]);
     expect(html).toContain("not ours");
