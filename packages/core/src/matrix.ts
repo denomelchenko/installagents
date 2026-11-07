@@ -5,7 +5,7 @@ import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
 import { readStoredServer } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
-import { readTree, treeDigest } from "./store.js";
+import { StoreError, readTree, treeDigest } from "./store.js";
 
 export type RowState = "symlink" | "copy" | "missing" | "drift";
 export interface MatrixRow {
@@ -54,7 +54,16 @@ export function buildMatrix(
       const dated = opts.states?.[scope] ?? null;
       for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
         if (!existsSync(target.base)) continue;
-        for (const name of readdirSync(target.base).sort()) {
+        let names: string[];
+        try {
+          names = readdirSync(target.base).sort();
+        } catch (error) {
+          // A base the hub cannot read is the same fact as a tree it cannot read: one named error,
+          // which is what every caller already turns into a sentence.
+          const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+          throw new StoreError(`cannot read the base at ${target.base}: ${cause}`);
+        }
+        for (const name of names) {
           const path = join(target.base, name);
           const stat = lstatSync(path);
           const isLink = stat.isSymbolicLink();
