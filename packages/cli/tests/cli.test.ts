@@ -216,6 +216,23 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
   });
 
 describe("cli", () => {
+  // D-37: a killed install leaves a `.hub-*` sibling, an uncommitted intent and no lock entry, so
+  // `remove` calls the bytes foreign and `doctor` reconciled nothing. The window is what separates
+  // a killed install from one running now.
+  it("names a stale install temp as an interrupted install", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const lines: string[] = [];
+    const deps = { home, projectRoot, out: (l: string) => lines.push(l) };
+    const leftover = join(home, ".claude", "skills", ".hub-00000000-0000-4000-8000-000000000000");
+    mkdirSync(leftover, { recursive: true });
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(leftover, old, old);
+    expect(await runCli(["doctor"], deps)).toBe(EXIT.drift);
+    expect(lines.join("\n")).toContain("interrupted");
+    expect(lines.join("\n")).toContain(leftover);
+  });
+
   it("installs, verifies, lists, detects drift and removes", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
