@@ -93,6 +93,20 @@ describe("mcp tools", () => {
   // An artifact installed into the project root is listed by `hub_list`, so `hub_remove` has to be
   // able to act on it. It reads only the user lock and never passes `--project`, so it answers
   // "not ours" about an entry the same tool just showed the caller.
+  // D-35: a project grant that installs must also remove what it installed. The entry lives in the
+  // project root, so the door has to read that root's grant — asking the user root refuses a call the
+  // CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
+  it("removes what a project-only grant installed", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    grantFor(w.projectRoot, [w.skill], ["install", "remove"]);
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(installed.exit).toBe(EXIT.clean);
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+  });
+
   it("removes an artifact that lives in the project root", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
