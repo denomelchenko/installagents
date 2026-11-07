@@ -1,8 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, treeDigest } from "../../core/src/store.js";
+import { readMeta, readTree, StoreError, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
@@ -120,9 +120,24 @@ export function createHubTools(deps: HubDeps) {
             lines,
           };
         }
-        // The manifest decides where the entry lands, so it is read before the door names the files.
-        const files = readTree(dir);
-        const artifact = readArtifact(files);
+        // D-49: only the manifest decides where the entry lands, so only the manifest is read before
+        // the door — the rest of the tree costs memory, and a refused call must not spend it. The CLI
+        // this tool then drives reads the tree itself, with its own ceiling and escape check.
+        const manifest = join(dir, "manifest.json");
+        let only: TreeFile[] = [];
+        if (existsSync(manifest)) {
+          try {
+            if (lstatSync(manifest).isSymbolicLink()) throw new StoreError(`cannot read manifest.json in the tree at ${dir}: it is a link, and a link is never followed`);
+            only = [{ path: "manifest.json", mode: "file", content: new Uint8Array(readFileSync(manifest)) }];
+          } catch (error) {
+            if (!(error instanceof StoreError)) {
+              const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+              throw new StoreError(`cannot read manifest.json in the tree at ${dir}: ${cause}`);
+            }
+            throw error;
+          }
+        }
+        const artifact = readArtifact(only);
         const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };

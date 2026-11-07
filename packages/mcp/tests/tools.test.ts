@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -211,6 +211,24 @@ describe("mcp tools", () => {
   });
 
   // D-28: a writing tool refuses until the call says confirm, and answers a preview instead.
+  // D-49: the door is asked before the tree is read, so a refused call never spends memory on it.
+  // An unreadable file is the cheapest proof that nothing opened it.
+  it("answers a preview without reading the tree", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], []);
+    const unreadable = join(w.skill, "secret.md");
+    writeFileSync(unreadable, "# s");
+    chmodSync(unreadable, 0o000);
+    try {
+      const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+      const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+      expect(answer.ok).toBe(false);
+      expect(answer.data).toMatchObject({ needsConfirmation: true });
+    } finally {
+      chmodSync(unreadable, 0o644);
+    }
+  });
+
   it("answers an unconfirmed install with the preview and no bytes", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
