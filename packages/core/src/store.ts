@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import type { Dirent } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
 
@@ -23,13 +24,24 @@ export class StoreError extends Error {}
  */
 export function readTree(dir: string): TreeFile[] {
   const files: TreeFile[] = [];
+  const fail = (path: string, error: unknown): never => {
+    const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+    throw new StoreError(`cannot read ${path} in the tree at ${dir}: ${cause}`);
+  };
   const walk = (current: string): void => {
-    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+    const here = relative(dir, current) || ".";
+    const entries = ((): Dirent[] => {
+      try { return readdirSync(current, { withFileTypes: true }); } catch (error) { return fail(here, error); }
+    })();
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const p = join(current, entry.name);
       const path = relative(dir, p);
       if (entry.isDirectory()) walk(p);
-      else if (entry.isSymbolicLink()) files.push({ path, mode: "symlink", target: readlinkSync(p) });
-      else files.push({ path, mode: "file", content: new Uint8Array(readFileSync(p)) });
+      else if (entry.isSymbolicLink()) {
+        try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
+      } else {
+        try { files.push({ path, mode: "file", content: new Uint8Array(readFileSync(p)) }); } catch (error) { fail(path, error); }
+      }
     }
   };
   walk(dir);
