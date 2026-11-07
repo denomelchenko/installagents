@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, StoreError, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
@@ -408,6 +408,42 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
+  // D-37: a `.hub-*` sibling older than the writer window is a killed install, not one running now.
+  // The window is the only signal a temp carries — a running install holds the writer lock, and this
+  // verb cannot see that lock from here — so a live install longer than 30 s would be swept. That is
+  // the limit stated in the journal, not a fact this code hides.
+  const interruptedTemps = (scopes: readonly Scope[]): string[] => {
+    const found: string[] = [];
+    const scopeOpts = { home: deps.home, projectRoot: deps.projectRoot };
+    for (const adapter of adapters) {
+      for (const scope of scopes) {
+        for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
+          if (!existsSync(target.base)) continue;
+          let names: string[];
+          try {
+            // A base can exist and not be a directory — a file where a root should be is a state the
+            // matrix already reports — and scanning it is not this verb's failure to raise.
+            if (!statSync(target.base).isDirectory()) continue;
+            names = readdirSync(target.base);
+          } catch {
+            continue;
+          }
+          for (const name of names) {
+            if (!name.startsWith(".hub-")) continue;
+            const path = join(target.base, name);
+            try {
+              if (Date.now() - statSync(path).mtimeMs < 30_000) continue;
+            } catch {
+              continue;
+            }
+            found.push(path);
+          }
+        }
+      }
+    }
+    return found;
+  };
+
   switch (cmd) {
     case "authorize": {
       const file = grantPath(deps, scope);
@@ -458,6 +494,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "install": {
       const dir = rest[0];
+      // The writer lock makes two installs impossible at once, so an old temp in a base this verb
+      // is about to write is nobody's work in progress.
+      for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
@@ -708,10 +747,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       for (const path of stale) deps.out(`stale: ${path} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
+      // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so
+      // nothing else in this verb can reach it: `ownership` calls those bytes foreign.
+      const interrupted = interruptedTemps(["user", "project"]);
+      for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; run remove <name> --confirm where the artifact landed, or delete the directory`);
       const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
-      if (!bad.length && !stale.length) { deps.out("nothing to repair"); return EXIT.clean; }
+      if (!bad.length && !stale.length && !interrupted.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
-      return bad.some((r) => r.state === "drift") || stale.length ? EXIT.drift : EXIT.missing;
+      return bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing;
     }
     case "repair": {
       const name = rest[0];
