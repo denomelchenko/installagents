@@ -64,7 +64,7 @@ export function createHubTools(deps: HubDeps) {
   /** The grant that authorises a write, read from the root the write lands in; a damaged one throws. */
   const grantAt = (scope: Scope = "user") => readGrant(join(stateDir(scope), "grant.json"));
   /**
-   * The destinations a write would touch in one root, which is what an unconfirmed preview names.
+   * The destinations a write would touch in one root, which is what the refusal names.
    * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
    * but a project write must pass it: a preview that named home for a project install would certify
    * a change in a different tree from the one the write lands in.
@@ -84,9 +84,8 @@ export function createHubTools(deps: HubDeps) {
     const lines: string[] = [];
     const out = (l: string): void => void lines.push(l);
     const cli = async (argv: string[]): Promise<number> => runCli(argv, { home: deps.home, projectRoot: deps.projectRoot, out });
-    // D-28: refusal is the floor. Without this flag a writing tool answers a preview and writes
-    // nothing; GR-1 replaces the flag with a grant and changes no default.
-    const confirmed = args["confirm"] === true;
+    // D-33: refusal is the floor and a grant is the only authority. The caller is the agent, so an
+    // argument it sends cannot be the confirmation; a person confirms at the CLI, or grants here.
     switch (name) {
       case "hub_search": {
         const q = String(args["query"] ?? "").toLowerCase();
@@ -124,13 +123,13 @@ export function createHubTools(deps: HubDeps) {
         // The manifest decides where the entry lands, so it is read before the door names the files.
         const files = readTree(dir);
         const artifact = readArtifact(files);
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed, grant: grantAt(scope) });
+        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await cli(["install", dir, "--target", targets, ...(confirmed ? ["--confirm"] : []), ...(scope === "project" ? ["--project"] : [])]);
+        const exit = await cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]);
         return exit === EXIT.clean
           ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
@@ -141,15 +140,15 @@ export function createHubTools(deps: HubDeps) {
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
         const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
-        // The entry is read only for the refusal that names destinations, so a confirmed call keeps
-        // the CLI's own error path (a malformed lock reaches it as a sentence in `lines`).
+        // The entry is read only for the refusal that names destinations; a granted call keeps the
+        // CLI's own error path, so a malformed lock reaches the caller as a sentence in `lines`.
         const first = found[0]!;
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: confirmed ? [] : destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed, grant: grantAt() });
+        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: grantAt(first.scope) });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, destinations: answer.preview.destinations } }, lines };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
         for (const { scope } of found) {
-          const exit = await cli(["remove", name, ...(confirmed ? ["--confirm"] : []), ...(scope === "project" ? ["--project"] : [])]);
+          const exit = await cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]);
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
@@ -167,13 +166,18 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        const answer = askDoor({ verb: "update", name, scope: "user", destinations: plan.flatMap((p) => destinationsFor(name, p.entry.targets, p.entry.kind, p.scope)), targets: [...new Set(plan.flatMap((p) => p.entry.targets))] }, { confirmed, grant: grantAt() });
-        if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { name, from, to } }, lines };
+        // D-33: the grant is read from the root each write lands in, so a project entry is not
+        // judged against the user root's grant — and one root's refusal does not stop the other.
+        for (const p of plan) {
+          if (p.to === p.from) continue;
+          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
+          if (!door.allowed) {
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, from, to } }, lines };
+          }
         }
         for (const p of plan) {
           if (p.to === p.from) continue;
-          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(confirmed ? ["--confirm"] : []), ...(p.scope === "project" ? ["--project"] : [])]);
+          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]);
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
