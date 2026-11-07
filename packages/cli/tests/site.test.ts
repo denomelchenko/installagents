@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { request as httpRequest } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,6 +41,21 @@ function withHost(target: URL, host: string): Promise<{ status: number; body: st
     req.end();
   });
 }
+
+  // D-36: the default port is fixed, so a second `serve` is the normal case. A bind failure has to
+  // reach the caller as a rejection, not as an uncaught exception and a promise that never settles.
+  it("rejects rather than hanging when the port is taken", async () => {
+    const { home, projectRoot } = await seeded();
+    const held = createServer(() => {});
+    await new Promise<void>((done) => held.listen(0, "127.0.0.1", () => done()));
+    const address = held.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    try {
+      await expect(serveSite({ home, projectRoot }, port)).rejects.toThrow(/EADDRINUSE/);
+    } finally {
+      await new Promise<void>((done) => held.close(() => done()));
+    }
+  });
 
 describe("site", () => {
   // A stale or hand-edited URL is not a filter the product can honour: `kind` has three ids and
