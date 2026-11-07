@@ -59,8 +59,8 @@ disk use grows with every reinstall until `prune` runs. An `mcp_server` artifact
 only wired into a config file. A reinstall holds the new tree and the one it replaces at once. Every
 read — `list`, `verify`, `doctor` and the console — re-reads and re-hashes each installed copy rather
 than the lock, so it costs more than the artifact's size, and its peak grows with the largest
-installed artifact rather than with how many are installed. No size limit is enforced: nothing in the
-code refuses a large artifact.
+installed artifact rather than with how many are installed. An artifact larger than 64 MB is refused
+before it is read, so a wrong path costs the ceiling rather than the tree.
 
 `install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
 lock and the store — inside the current project instead of your home directory. It is read in

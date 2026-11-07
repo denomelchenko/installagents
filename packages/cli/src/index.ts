@@ -408,6 +408,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
+  // D-38: the most an install will read from its source before refusing.
+  const INSTALL_CEILING = 64 * 1024 * 1024;
+
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
@@ -497,26 +500,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
-      const files = readTree(dir);
-      const root = resolve(dir);
-      for (const f of files) {
-        if (f.mode !== "symlink") continue;
-        const target = resolve(dirname(join(root, f.path)), f.target ?? "");
-        if (target !== root && !target.startsWith(`${root}/`)) {
-          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
-          return EXIT.needsHuman;
-        }
-      }
       const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
-      // The manifest decides the shape of this install, so it is read before any target is planned.
+      // D-38: only the manifest decides the shape of this install, so only the manifest is read before
+      // the door — the rest of the tree costs memory, and a refused install must not spend it.
+      const manifest = join(dir, "manifest.json");
+      const only = existsSync(manifest) ? [{ path: "manifest.json", mode: "file" as const, content: new Uint8Array(readFileSync(manifest)) }] : [];
       let artifact: { kind: Kind; server: McpServer | null };
-      try { artifact = readArtifact(files); }
+      try { artifact = readArtifact(only); }
       catch (error) {
         if (!(error instanceof ManifestError)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
       }
-      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, files, artifact.server, targets);
+      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, readTree(dir, INSTALL_CEILING), artifact.server, targets);
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {
@@ -537,6 +533,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       grantedLine(answer.by, "install", source, targets);
+      // The door has answered, so the tree is read now and not before: this is the memory the refusal
+      // above no longer spends.
+      const files = readTree(dir, INSTALL_CEILING);
+      const root = resolve(dir);
+      for (const f of files) {
+        if (f.mode !== "symlink") continue;
+        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
+        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
+          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
+          return EXIT.needsHuman;
+        }
+      }
       try {
         return await withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that

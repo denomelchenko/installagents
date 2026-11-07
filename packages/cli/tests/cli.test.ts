@@ -219,6 +219,25 @@ describe("cli", () => {
   // D-37: a killed install leaves a `.hub-*` sibling, an uncommitted intent and no lock entry, so
   // `remove` calls the bytes foreign and `doctor` reconciled nothing. The window is what separates
   // a killed install from one running now.
+  // D-38: the door is asked before the tree is read, so a refused install cannot spend memory on it.
+  // An unreadable file is the cheapest proof that nothing opened it.
+  it("refuses an install before it reads the tree", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const unreadable = join(skill, "secret.md");
+    writeFileSync(unreadable, "# s");
+    chmodSync(unreadable, 0o000);
+    try {
+      const lines: string[] = [];
+      expect(await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) })).toBe(EXIT.needsHuman);
+      expect(lines.join("\n")).toContain("would install");
+    } finally {
+      chmodSync(unreadable, 0o644);
+    }
+  });
+
   // D-37: the sweep waits until the install is committed to writing, so a refused call must leave
   // the evidence where it is — otherwise the retry erases what `doctor` was going to name.
   it("leaves a stale temp alone when the install is refused", async () => {
