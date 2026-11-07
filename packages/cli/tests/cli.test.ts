@@ -219,6 +219,22 @@ describe("cli", () => {
   // D-37: a killed install leaves a `.hub-*` sibling, an uncommitted intent and no lock entry, so
   // `remove` calls the bytes foreign and `doctor` reconciled nothing. The window is what separates
   // a killed install from one running now.
+  // D-37: the sweep waits until the install is committed to writing, so a refused call must leave
+  // the evidence where it is — otherwise the retry erases what `doctor` was going to name.
+  it("leaves a stale temp alone when the install is refused", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const leftover = join(home, ".agents", "skills", ".hub-00000000-0000-4000-8000-000000000000");
+    mkdirSync(leftover, { recursive: true });
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(leftover, old, old);
+    const lines: string[] = [];
+    expect(await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) })).toBe(EXIT.needsHuman);
+    expect(existsSync(leftover)).toBe(true);
+  });
+
   it("names a stale install temp as an interrupted install", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
