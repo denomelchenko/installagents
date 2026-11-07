@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { Dirent } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { Store, StoreError, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
@@ -504,7 +505,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // D-38: only the manifest decides the shape of this install, so only the manifest is read before
       // the door — the rest of the tree costs memory, and a refused install must not spend it.
       const manifest = join(dir, "manifest.json");
-      const only = existsSync(manifest) ? [{ path: "manifest.json", mode: "file" as const, content: new Uint8Array(readFileSync(manifest)) }] : [];
+      // A link is not a file to `readArtifact`, and an unreadable manifest is a sentence, not a stack:
+      // both rules the store's own reader already keeps.
+      let only: TreeFile[] = [];
+      if (existsSync(manifest)) {
+        try {
+          if (lstatSync(manifest).isSymbolicLink()) throw new StoreError(`cannot read manifest.json in the tree at ${dir}: it is a link, and a link is never followed`);
+          only = [{ path: "manifest.json", mode: "file" as const, content: new Uint8Array(readFileSync(manifest)) }];
+        } catch (error) {
+          if (!(error instanceof StoreError)) {
+            const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+            throw new StoreError(`cannot read manifest.json in the tree at ${dir}: ${cause}`);
+          }
+          throw error;
+        }
+      }
       let artifact: { kind: Kind; server: McpServer | null };
       try { artifact = readArtifact(only); }
       catch (error) {
@@ -513,6 +528,30 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, readTree(dir, INSTALL_CEILING), artifact.server, targets);
+      // The escape check runs here, before the door, on names only: a link's target is a `readlink`,
+      // not a read, so refusing costs nothing — and a preview must not promise an install that
+      // `--confirm` would refuse.
+      const escape = ((): string | null => {
+        const root = resolve(dir);
+        const walk = (current: string): string | null => {
+          let names: Dirent[];
+          try { names = readdirSync(current, { withFileTypes: true }); } catch (error) {
+            const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+            throw new StoreError(`cannot read ${relative(dir, current) || "."} in the tree at ${dir}: ${cause}`);
+          }
+          for (const entry of names) {
+            const p = join(current, entry.name);
+            if (entry.isDirectory()) { const nested = walk(p); if (nested) return nested; continue; }
+            if (!entry.isSymbolicLink()) continue;
+            const target = readlinkSync(p);
+            const resolved = resolve(dirname(p), target);
+            if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${relative(dir, p)} links outside the artifact (${target})`;
+          }
+          return null;
+        };
+        return walk(dir);
+      })();
+      if (escape) { deps.out(`refused: ${escape}`); return EXIT.needsHuman; }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {

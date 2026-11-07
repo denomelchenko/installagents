@@ -41,12 +41,14 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
       } else {
+        // The size is read before the bytes: a ceiling tested after `readFileSync` has already paid
+        // for the file, so a 100 MB blob would peak above the ceiling it is meant to enforce.
+        let size: number;
+        try { size = statSync(p).size; } catch (error) { fail(path, error); return; }
+        if (total + size > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         let content: Uint8Array;
         try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }
         total += content.length;
-        // The ceiling is an install-input rule: an artifact larger than this is refused before the
-        // rest of it is read, so a wrong path costs the ceiling rather than the tree.
-        if (total > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         files.push({ path, mode: "file", content });
       }
     }
