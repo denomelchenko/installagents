@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, listStore, readBlobAt, readMeta, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
+import { Store, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
 // factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
@@ -43,6 +43,23 @@ it("keeps the mode of the file it replaces", () => {
 
   // "No record" and "a record I cannot open" are different answers: the matrix renders the first as
   // absent and the second as drift, so collapsing them makes the page claim something it never saw.
+  // D-34: a shared base holds directories other tools wrote, so one unreadable directory is a fact
+  // about that directory, not a crash for every verb that builds the matrix.
+  it("reports an unreadable directory inside a tree as a store error naming the path", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-"));
+    writeFileSync(join(dir, "SKILL.md"), "# demo");
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "x.md"), "# x");
+    chmodSync(join(dir, "sub"), 0o000);
+    try {
+      expect(() => readTree(dir)).toThrow(StoreError);
+      expect(() => readTree(dir)).toThrow(/EACCES/);
+      expect(() => readTree(dir)).toThrow(/sub/);
+    } finally {
+      chmodSync(join(dir, "sub"), 0o755);   // so the temp directory can be removed on any platform
+    }
+  });
+
   it("reports an unreadable tree record as unreadable, not as absent", () => {
     const root = mkdtempSync(join(tmpdir(), "record-"));
     mkdirSync(join(root, "trees"), { recursive: true });
