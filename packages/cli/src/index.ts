@@ -404,6 +404,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return EXIT.clean;
   };
 
+  // D-34: the tree reader answers with its own named error, and the verbs that meet it must not turn
+  // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
+  // destination, and neither had a catch. One block, because every verb meets the same fact.
+  try {
   switch (cmd) {
     case "authorize": {
       const file = grantPath(deps, scope);
@@ -885,5 +889,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     default:
       deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
       return EXIT.needsHuman;
+  }
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    deps.out(error.message);
+    return EXIT.needsHuman;
   }
 }
