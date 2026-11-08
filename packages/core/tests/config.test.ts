@@ -74,6 +74,10 @@ describe("json config", () => {
     expect(sameJson({ a: 1, b: [2] }, { b: [2], a: 1 })).toBe(true);
     expect(sameJson({ a: 1 }, { a: 2 })).toBe(false);
   });
+
+  it("answers equal for two values that differ only by an undefined property", () => {
+    expect(sameJson({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+  });
 });
 
 describe("toml config", () => {

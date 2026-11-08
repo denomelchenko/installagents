@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { writeAtomic } from "./store.js";
+import { stable } from "./manifest.js";
 import * as jsonc from "jsonc-parser";
 import * as TOML from "@iarna/toml";
 
@@ -133,14 +134,6 @@ export function removeConfigEntry(site: ConfigSite, name: string): { removed: bo
   backup(site.file, before);
   writeAtomic(site.file, next);
   return { removed: true, undo: () => writeAtomic(site.file, before) };
-}
-
-function stable(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
-  if (value && typeof value === "object") {
-    return `{${Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "null";
 }
 
 export function sameJson(a: unknown, b: unknown): boolean { return stable(a) === stable(b); }
