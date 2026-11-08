@@ -8,6 +8,7 @@ import type { MatrixRow } from "../../core/src/matrix.js";
 import type { LockEntry } from "../../core/src/lock.js";
 import {
   AXES,
+  absoluteLink,
   COMMANDS,
   KINDS,
   catalogRow,
@@ -60,13 +61,6 @@ const DESCRIPTION = {
   notFound: "This address does not match a page here.", // ER-06
   error: "The hub could not read its state. Nothing was installed, changed or removed by this render.", // ER-01, ER-02
 } as const;
-
-/**
- * The console is mounted at the root of its own loopback origin, so the documents it answers at any
- * address carry root-absolute paths (see `LayoutOptions.absoluteLinks`). Every other page is
- * relative, because the export is a directory that mounts anywhere.
- */
-const servedRoot = (path: string): string => `/${path}`;
 
 /**
  * One count with its own two words, because English does not pluralise every noun by adding an `s`:
@@ -165,7 +159,7 @@ export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): s
       ? emptyState({
           sentence: "No artifacts are installed in any harness root on this machine.",
           support: "To install one, run this from a checkout:",
-          command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets),
+          command: installCommand(COMMANDS.exampleTargets),
         })
       : emptyState({ sentence: "No artifacts are installed in any harness root on this machine." });
 
@@ -274,7 +268,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
           link: { href: "/catalog.html", label: "Show every artifact" },
         })
       : mode === "served"
-        ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.examplePath, COMMANDS.exampleTargets) })
+        ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.exampleTargets) })
         : emptyState({
             sentence: "This catalog holds no artifacts yet.",
             support: "The export carries only what the exporting machine has installed.",
@@ -368,7 +362,7 @@ export function artifactPage(
   } else if (isPathReference(entry.source, entry.ref)) {
     blocks.push(
       `<div class="wrap">\n${commandBlock({
-        command: installCommand(entry.ref, entry.targets),
+        command: installCommand(entry.targets),
         instruction: "Run this in your checkout, or hand it to your agent.",
       })}\n</div>`,
     );
@@ -513,12 +507,12 @@ export function jsonLd(entry: LockEntry): string {
  */
 export function notFoundPage(mode: Mode = "served"): string {
   const served = mode === "served";
-  const catalog = served ? servedRoot("catalog.html") : href("root", "catalog.html");
+  const catalog = served ? absoluteLink("catalog.html") : href("root", "catalog.html");
   return layout({
     title: "No such page - installagents",
     description: DESCRIPTION.notFound,
     // The console answers the document itself at /404.html; the export writes that file.
-    canonical: served ? servedRoot("404.html") : href("root", "404.html"),
+    canonical: served ? absoluteLink("404.html") : href("root", "404.html"),
     mode,
     depth: "root",
     absoluteLinks: served,
@@ -539,7 +533,7 @@ export function stateErrorPage(message: string, mode: Mode = "served"): string {
     title: "The hub could not read its state - installagents",
     description: DESCRIPTION.error,
     // A failure has no address of its own, so the console root is the only address it can name.
-    canonical: mode === "served" ? servedRoot("") : href("root", ""),
+    canonical: mode === "served" ? absoluteLink("") : href("root", ""),
     mode,
     depth: "root",
     absoluteLinks: true,
