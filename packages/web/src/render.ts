@@ -293,12 +293,18 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
   const echo = filters.applied?.length ? ` Filters: ${filters.applied.map((f) => `${f.label}: ${f.value}`).join(", ")}.` : "";
   const countLine = `<p class="note">${esc(count)}${esc(echo)}</p>`;
 
+  // D-41: the export lists every entry the count line counts. An unknown kind used to fall through
+  // every group, so the page said "1 artifact matches" above nothing.
+  const grouped = new Map<string, LockEntry[]>();
+  for (const item of sorted) grouped.set(item.kind, [...(grouped.get(item.kind) ?? []), item]);
+  const kindOrder = [...KINDS.map((k) => k.id), ...[...grouped.keys()].filter((kind) => !KINDS.some((k) => k.id === kind))];
   const listing =
     mode === "served"
       ? `<ul class="rows">\n${sorted.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`
-      : KINDS.map((kind) => ({ kind: kind.id, list: sorted.filter((entry) => entry.kind === kind.id) }))
-          .filter((group) => group.list.length > 0)
-          .map((group) => section(kindGroup(group.kind), `<ul class="rows">\n${group.list.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`))
+      : kindOrder
+          .map((kind) => [kind, grouped.get(kind) ?? []] as const)
+          .filter(([, list]) => list.length > 0)
+          .map(([kind, list]) => section(kindGroup(kind), `<ul class="rows">\n${list.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`))
           .join("\n");
   const next = filters.nextHref ? `\n<p class="note"><a href="${esc(filters.nextHref)}">Next 50</a></p>` : "";
 
