@@ -946,7 +946,6 @@ th {
 }
 
 td {
-  height: var(--table-row-compact-height);
   padding: var(--table-cell-padding-y) var(--table-cell-padding-x);
   border-bottom: var(--table-border-width) solid var(--table-border);
   font-size: var(--table-cell-font-size);
