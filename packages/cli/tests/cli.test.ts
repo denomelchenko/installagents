@@ -1312,6 +1312,16 @@ describe("authorize at a terminal", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
   });
 
+  it("refuses a bare date as an expiry and writes no grant", async () => {
+    const w = world();
+    const exit = await runCli([
+      "authorize", "--source", w.skill, "--targets", "codex", "--expires", "2026-11-01",
+    ], terminal(w, () => w.skill));
+    expect(exit).toBe(EXIT.needsHuman);
+    expect(existsSync(grantPath(w))).toBe(false);
+    expect(w.lines.join("\n")).toContain("a bare date expires at 00:00 UTC");
+  });
+
   it("refuses a mismatched answer and writes nothing", async () => {
     const w = world();
     const exit = await runCli(["authorize", "--source", w.skill, "--targets", "codex"], terminal(w, () => "/somewhere/else"));
