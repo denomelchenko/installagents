@@ -11,6 +11,7 @@ import {
   overviewPage,
   stateErrorPage,
 } from "../src/render.js";
+import { ratio as ratioOf } from "../../../scripts/generate-styleguide.mjs";
 
 /**
  * The accessibility invariants of the surface, as one runnable check — the test behind
@@ -243,16 +244,15 @@ function valueOf(name: string): string {
   return (sheet.get(names[names.length - 1] ?? "") ?? "").trim();
 }
 
-function luminance(colour: string): number {
-  const channels = [1, 3, 5].map((at) => Number.parseInt(colour.slice(at, at + 2), 16) / 255);
-  const linear = channels.map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
-  return 0.2126 * (linear[0] ?? 0) + 0.7152 * (linear[1] ?? 0) + 0.0722 * (linear[2] ?? 0);
-}
-
-/** The WCAG 2.x contrast ratio between two tokens of the sheet, through their whole chains. */
+/**
+ * The WCAG 2.x contrast ratio between two tokens of the sheet, through their whole chains.
+ *
+ * The formula itself is not repeated here: `ratio` comes from the styleguide generator, which prints
+ * the same numbers onto `docs/styleguide.html` (D-47). What stays local is the token chain, which is
+ * this sheet's knowledge and not the generator's.
+ */
 function ratio(foreground: string, background: string): number {
-  const [high, low] = [luminance(valueOf(foreground)), luminance(valueOf(background))].sort((a, b) => b - a) as [number, number];
-  return (high + 0.05) / (low + 0.05);
+  return ratioOf(valueOf(foreground), valueOf(background));
 }
 
 describe("contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 non-text)", () => {
