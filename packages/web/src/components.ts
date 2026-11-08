@@ -280,11 +280,12 @@ export const KINDS: ReadonlyArray<{ id: LockEntry["kind"]; word: string; group: 
   { id: "plugin", word: "Plugin", group: "Plugins" },
 ];
 
-export function kindWord(kind: LockEntry["kind"]): string {
+/** A kind outside the vocabulary is named by itself: the lock reader does not validate it, so the pages must not pretend it cannot exist. */
+export function kindWord(kind: string): string {
   return KINDS.find((k) => k.id === kind)?.word ?? kind;
 }
 
-export function kindGroup(kind: LockEntry["kind"]): string {
+export function kindGroup(kind: string): string {
   return KINDS.find((k) => k.id === kind)?.group ?? kind;
 }
 

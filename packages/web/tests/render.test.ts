@@ -105,6 +105,14 @@ describe("catalogue, doctor and the page functions", () => {
 // a list of bare names. Every document now states one sentence and its own address, and the index
 // links each artifact to its card (docs/agents/audits/2026-10-25-installagents-full-audit.md).
 describe("discovery: a description, a canonical, an index with links", () => {
+  it("lists an entry whose kind the vocabulary does not know, because the count line counts it", () => {
+    const runner = { ...entry, name: "runner", kind: "agent" } as unknown as typeof entry;
+    const html = catalogPage([runner], { mode: "exported" });
+    expect(html).toContain("1 artifact matches.");
+    expect(html).toContain("runner");
+    expect(html).toContain(">agent<");
+  });
+
   it("describes every page and links the catalog from llms.txt", () => {
     const html = catalogPage([entry], { mode: "exported" });
     expect(html).toContain('<meta name="description"');
