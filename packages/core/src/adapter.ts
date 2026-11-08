@@ -37,9 +37,6 @@ export interface Adapter {
    */
   readonly sourceUrl: string;
   readonly conformance: Conformance;
-  readonly supportsSymlink: boolean;
-  readonly removalAuthority: "hub" | "vendor" | "admin";
-  readonly requiresReload: boolean;
   targets(scope: Scope, opts: { home: string; projectRoot?: string }): InstallTarget[];
   config?(scope: Scope, opts: { home: string; projectRoot?: string }): ConfigTarget | null;
   materialize(a: Artifact, t: InstallTarget): Promise<Materialization>;

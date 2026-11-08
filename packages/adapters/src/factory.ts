@@ -17,9 +17,6 @@ export interface DirAdapterSpec {
   id: string;
   userDir: string;
   projectDir: string;
-  supportsSymlink: boolean;
-  removalAuthority?: "hub" | "vendor" | "admin";
-  requiresReload?: boolean;
   sourceUrl: string;
   conformance: Conformance;
   config?: ConfigSpec;
@@ -32,9 +29,6 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
     // holding only an `Adapter` must be able to read them.
     sourceUrl: spec.sourceUrl,
     conformance: spec.conformance,
-    supportsSymlink: spec.supportsSymlink,
-    removalAuthority: spec.removalAuthority ?? "hub",
-    requiresReload: spec.requiresReload ?? false,
     targets(scope: Scope, opts): InstallTarget[] {
       const base = scope === "user" ? join(opts.home, spec.userDir) : join(opts.projectRoot ?? process.cwd(), spec.projectDir);
       return [{ harness: spec.id, scope, base, kind: "dir" }];
