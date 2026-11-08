@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";

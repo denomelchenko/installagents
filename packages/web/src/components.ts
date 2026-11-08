@@ -110,10 +110,7 @@ export const COMMANDS = {
  * exits 5. A command a page prints must run as printed (docs/DESIGN.md section 8.4): the flag is
  * part of the command, not an instruction beside it.
  */
-export function installCommand(ref: string, targets: readonly string[]): string {
-  // A lock value is never shell input: `ref` is accepted and ignored, so no quoting rule can be
-  // wrong later. The artifact's own reference is printed as text by its Reference row instead.
-  void ref;
+export function installCommand(targets: readonly string[]): string {
   const target = targets.length ? targets.join(",") : "codex";
   return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${target} --confirm`;
 }
@@ -334,13 +331,19 @@ export interface LayoutOptions {
 }
 
 /**
+ * The absolute link form: the served console is mounted at the root of its own loopback origin, while
+ * an exported page must stay relative because the export is a directory that mounts anywhere.
+ */
+export const absoluteLink = (path: string): string => `/${path}`;
+
+/**
  * The document shell. DOM order is reading order: skip link, nav, main, footer. Every page has one
  * h1, one `<main id="content">`, a skip link as its first focusable element and a footer
  * (docs/DESIGN.md section 8).
  */
 export function layout(o: LayoutOptions): string {
   /** The one place the shell's link form is decided; see `absoluteLinks` for when it is absolute. */
-  const link = (path: string): string => (o.absoluteLinks ? `/${path}` : href(o.depth, path));
+  const link = (path: string): string => (o.absoluteLinks ? absoluteLink(path) : href(o.depth, path));
   const nav = [
     `<a class="wordmark" href="${esc(link(""))}">installagents</a>`,
     `<a href="${esc(link("catalog.html"))}">Catalog</a>`,
@@ -485,7 +488,7 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
 <td>${esc(r.harness)}</td>
 <td class="cell-state">${stateCell(r.state)}</td>
 <td class="path">${pathCell(r, "served")}</td>
-<td class="path">${dataValue(installCommand(COMMANDS.pathTemplate, [r.harness]))}</td>
+<td class="path">${dataValue(installCommand([r.harness]))}</td>
 </tr>`,
     )
     .join("\n");
@@ -553,10 +556,10 @@ ${items}
 }
 
 /** A definition list for the values a reader transcribes: source, reference, revision, digest. */
-export function definitions(pairs: ReadonlyArray<{ label: string; value?: string; raw?: string }>): string {
+export function definitions(pairs: ReadonlyArray<{ label: string; value?: string }>): string {
   const items = pairs
-    .filter((p) => (p.value ?? p.raw) !== undefined)
-    .map((p) => `<dt>${esc(p.label)}</dt><dd>${p.raw ?? dataValue(p.value ?? "")}</dd>`)
+    .filter((p) => p.value !== undefined)
+    .map((p) => `<dt>${esc(p.label)}</dt><dd>${dataValue(p.value ?? "")}</dd>`)
     .join("\n");
   return `<dl class="kv">\n${items}\n</dl>`;
 }

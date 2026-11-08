@@ -158,14 +158,14 @@ describe("components", () => {
     // No helper emits a script tag: the surface is HTML-only (DESIGN section 8).
     expect(emptyState({ sentence: "s" })).not.toContain("<script");
     expect(notice("drift", "s", "child")).not.toContain("<script");
-    expect(installCommand("/tmp/demo", ["codex"])).not.toContain("<script");
+    expect(installCommand(["codex"])).not.toContain("<script");
   });
 
   // D-28: a writing verb acts only when the call says `--confirm` (Task 2), so the command this
   // surface prints carries the flag. Without it the reader's command exits 5, which is the drift
   // between the page and the CLI that the command truth rule exists to prevent (DESIGN 8.4).
   it("prints the install command with the confirmation flag the CLI requires", () => {
-    expect(installCommand("/tmp/demo", ["codex"])).toBe("node dist/cli/src/bin.js install <path/to/artifact> --target codex --confirm");
+    expect(installCommand(["codex"])).toBe("node dist/cli/src/bin.js install <path/to/artifact> --target codex --confirm");
   });
 
   // The two call sites the depth refactor touched: both take a depth, and both must honour it.
