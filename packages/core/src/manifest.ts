@@ -147,7 +147,10 @@ export function axesFor(
   };
 }
 
-function stable(value: unknown): string {
+/** Canonical JSON for comparison: keys sorted, `undefined` properties dropped, so two objects that
+ * differ only by a property set to `undefined` compare equal. `sameJson` and `canonicalIdentity` both
+ * answer through this one function (D-46). */
+export function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (value && typeof value === "object") {
     const entries = Object.entries(value as Record<string, unknown>)

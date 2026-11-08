@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { manifestRevision, parseManifest, readArtifact, readMetadata } from "../src/manifest.js";
+import { manifestRevision, parseManifest, readArtifact, readMetadata, stable } from "../src/manifest.js";
 
 const base = {
   kind: "skill", name: "demo", source: { kind: "local", ref: "/tmp/demo" },
@@ -87,5 +87,9 @@ describe("readArtifact", () => {
   });
   it("refuses a manifest that says mcp_server and cannot be parsed", () => {
     expect(() => readArtifact(tree('{"kind":"mcp_server","name":"x"}'))).toThrow(/digest|sha256/);
+  });
+
+  it("drops an undefined property, so the canonical form is the one the config side compares too", () => {
+    expect(stable({ a: 1, b: undefined })).toBe(stable({ a: 1 }));
   });
 });
