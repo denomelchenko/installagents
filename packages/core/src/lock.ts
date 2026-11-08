@@ -81,12 +81,18 @@ function isDateKey(key: string): boolean {
  * not an instant, and a URL that carries one is a URL; the `Date.parse` half keeps a string that is only
  * shaped like an instant (month 13) out of the refusal.
  */
-const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
-/** A value that is an instant, wherever the guard looks. The key rule is about names; this is about data. */
-function isDateValue(value: unknown): boolean {
+/**
+ * A value that is an instant, wherever the guard looks. The key rule is about names; this is about data.
+ * A bare date is not an instant: `Date.parse("2026-11-01")` is 00:00 UTC, which is a day a grant named
+ * for "through the 1st" never gets.
+ */
+export function isInstant(value: unknown): value is string {
   return typeof value === "string" && ISO_INSTANT.test(value) && Number.isFinite(Date.parse(value));
 }
+
+const isDateValue = isInstant;
 
 /**
  * The lock records intent, never time: dates live in user state (`design/r-sources.md` §4.2). The rule

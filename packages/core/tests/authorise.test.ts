@@ -152,4 +152,10 @@ describe("askDoor with a grant", () => {
     expect(() => readGrant(path)).toThrow(/EACCES/);
     chmodSync(path, 0o600);
   });
+
+  it("refuses a bare date as an expiry, because Date.parse reads it as 00:00 UTC", () => {
+    const file = join(tempDir(), "grant.json");
+    writeGrant(file, grantFor(["/home/u/src/alpha"], { expiresAt: "2026-11-01" }));
+    expect(() => readGrant(file)).toThrowError(/ISO 8601 instant/);
+  });
 });
