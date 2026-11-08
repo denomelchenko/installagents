@@ -14,6 +14,7 @@ import {
   commandBlock,
   dataValue,
   definitions,
+  displayPath,
   emptyState,
   esc,
   href,
@@ -377,7 +378,7 @@ export function artifactPage(
 
   blocks.push(section("Trust, as four axes", trustAxes(trust)));
   const reference = printableReference(entry.source, entry.ref);
-  const referenceText = reference && mode === "exported" && opts.home && reference.startsWith(opts.home) ? `~${reference.slice(opts.home.length)}` : reference;
+  const referenceText = reference ? displayPath(reference, mode, opts.home) : reference;
   blocks.push(
     section(
       "Where it came from",

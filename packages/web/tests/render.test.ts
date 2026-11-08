@@ -113,6 +113,15 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(html).toContain(">agent<");
   });
 
+  it("prints the full path when home is only a string prefix of the reference", () => {
+    const local = { ...entry, source: "local" as const, ref: "/Users/denys/skill" };
+    const outside = artifactPage(local, {}, { mode: "exported", home: "/Users/den" });
+    expect(outside).toContain("/Users/denys/skill");
+    expect(outside).not.toContain("~ys/skill");
+    // The rule still shortens a reference home really contains, or the fix would have deleted it.
+    expect(artifactPage(local, {}, { mode: "exported", home: "/Users/denys" })).toContain("~/skill");
+  });
+
   it("describes every page and links the catalog from llms.txt", () => {
     const html = catalogPage([entry], { mode: "exported" });
     expect(html).toContain('<meta name="description"');
