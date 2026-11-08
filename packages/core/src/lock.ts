@@ -81,7 +81,7 @@ function isDateKey(key: string): boolean {
  * not an instant, and a URL that carries one is a URL; the `Date.parse` half keeps a string that is only
  * shaped like an instant (month 13) out of the refusal.
  */
-export const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
 /**
  * A value that is an instant, wherever the guard looks. The key rule is about names; this is about data.
