@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { WRITE_VERBS, type WriteVerb } from "./authorise.js";
+import { isInstant } from "./lock.js";
 import { writeAtomic } from "./store.js";
 
 /**
@@ -65,8 +66,8 @@ export function readGrant(path: string): Grant | null {
   if (!Array.isArray(grant.operations) || !grant.operations.every((o) => (WRITE_VERBS as readonly string[]).includes(o))) {
     fail("operations must name writing verbs");
   }
-  if (grant.expiresAt !== null && (typeof grant.expiresAt !== "string" || Number.isNaN(Date.parse(grant.expiresAt)))) {
-    fail("expiresAt must be null or an ISO 8601 instant");
+  if (grant.expiresAt !== null && !isInstant(grant.expiresAt)) {
+    fail("expiresAt must be null or an ISO 8601 instant with a time and a zone, like 2026-11-01T00:00:00Z; a bare date expires at 00:00 UTC on the day it names");
   }
   if (typeof grant.grantedAt !== "string" || Number.isNaN(Date.parse(grant.grantedAt))) {
     fail("grantedAt must be an ISO 8601 instant");
