@@ -52,6 +52,9 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   // in an installed page. It is here so the dash rule below is not vacuous (docs/DESIGN.md 8.2).
   ["installed/served, structurally compatible", installedPage([{ ...row, harness: "dsh", path: "/h/.dsh/skills/demo", conformance: "structurally-compatible" as const }], { mode: "served" })],
   ["catalog/exported", catalogPage([entry], { mode: "exported" })],
+  // The only document carrying a kind outside the vocabulary, and therefore the only place the
+  // section `D-41` added to the exported catalog is measured (defect D-51).
+  ["catalog/exported, an unknown kind", catalogPage([{ ...entry, name: "runner", kind: "agent" } as unknown as typeof entry], { mode: "exported" })],
   ["catalog/served", catalogPage([entry], { mode: "served" })],
   ["catalog/served, filtered", catalogPage([entry], { mode: "served", filters: { values: { name: "de", kind: "skill" } } })],
   ["catalog/served, empty", catalogPage([], { mode: "served" })],
