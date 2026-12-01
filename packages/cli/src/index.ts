@@ -741,8 +741,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Rule 25: bytes that match the lock's digest are the hub's evidence even when the dated
           // record is gone, which is what an older, lock-only install looks like. Remove takes them
           // back directly instead of requiring a reinstall first.
-          const matchesLock = existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
-          if (existsSync(dest) && ownership(state, dest) !== "hub" && !matchesLock) {
+          // The record answers first and the digest only when it cannot: a committed record is what
+          // proves the destination is the hub's, and digesting a destination that merely grew past the
+          // ceiling would refuse a removal the record already justifies (D-57).
+          const recorded = ownership(state, dest) === "hub";
+          const matchesLock =
+            !recorded && existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
+          if (existsSync(dest) && !recorded && !matchesLock) {
             deps.out(`not ours: ${dest} is not a destination the hub recorded`);
             return EXIT.needsHuman;
           }
@@ -753,10 +758,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // record names it; its bytes matching the lock's digest are what makes deleting it safe, so a
       // hand-edited record cannot point this at arbitrary files.
       const listed = new Set(destinations.map((d) => d.dest));
+      const unreadable: string[] = [];
       const stale = (state?.records ?? [])
         .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target))
-        .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest)
+        .filter((r) => {
+          if (!existsSync(r.target)) return false;
+          // One unreadable leftover elsewhere must not abort the whole verb: it is not one of the
+          // named destinations, so it is skipped and said so below (D-57).
+          try {
+            return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
+          } catch {
+            unreadable.push(r.target);
+            return false;
+          }
+        })
         .map((r) => r.target);
+      for (const path of unreadable) deps.out(`skipped ${path}: it could not be read to prove it is the hub's`);
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;

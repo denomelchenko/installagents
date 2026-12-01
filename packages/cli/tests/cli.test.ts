@@ -130,16 +130,34 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
   // D-57: the sibling of D-55 that cannot copy it. `remove` proves ownership by digesting each destination,
   // and that proof is the evidence the door needs — so the read cannot move after the door, it has to be
   // bounded. A destination over the ceiling is refused rather than read whole.
-  it("refuses to remove when the destination is over the ceiling", async () => {
+  it("refuses to remove a destination it cannot prove, when the record cannot answer", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name); // codex shares the .agents root
     writeFileSync(join(dest, "big.bin"), "");
     truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
+    // Rule 25's lock-only path: the record is what normally proves ownership, so deleting it is the
+    // only way the digest has to answer — and that is the read the ceiling bounds.
+    rmSync(join(w.home, ".installagents", "state.json"), { force: true }); // user scope: stateRoot(deps, "user")
     w.lines = [];
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toMatch(/larger than/);
     expect(existsSync(dest)).toBe(true);
+  });
+
+  // D-57's counterpart, and the case the first fix got wrong: a destination the record already
+  // proves is the hub's must be removable however large it grew, because the digest was never the
+  // evidence that mattered there.
+  it("removes a recorded destination that grew past the ceiling", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    writeFileSync(join(dest, "big.bin"), "");
+    truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/removed/);
+    expect(existsSync(dest)).toBe(false);
   });
 
   // D-55: the door is the floor, so the tree is read after it answers. Before this test the mcp path
