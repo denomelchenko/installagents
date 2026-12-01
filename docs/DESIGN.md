@@ -5,17 +5,17 @@ The normative design contract for the **installagents public catalog**: the page
 
 | | |
 | --- | --- |
-| Status | normative. Where this document and a rendered page disagree, the page is the defect, or this document is, and the difference goes to `docs/agents/AGENT-DEFECTS.md` |
+| Status | normative. Where this document and a rendered page disagree, the page is the defect, or this document is, and the difference is recorded in the project's defect register, which is kept outside this repository |
 | Surface | public catalog (`hub export`, GitHub Pages) and the local console (`hub serve`, loopback), which share one renderer and therefore one visual system |
 | Audience | the implementing agent, the reviewing evaluator, and the person who owns the name and the palette |
 | Revision measured | HEAD `daacae7` plus the working tree of 2026-10-16 19:11, node `v24.19.0` |
-| Written against | `docs/superpowers/specs/2026-10-14-agents-mcp-site-design.md` section 3, section 4, section 6 criteria 5, 6, 8, 10, section 10 and 10.1; the P1 plan `docs/superpowers/plans/2026-10-15-p1-core-and-agent-path.md` Task 10 and Global Constraints; `design/PROPOSAL.md` section 5.1 and 5.3 |
+| Written against | the site specification, section 3, section 4, section 6 criteria 5, 6, 8, 10, section 10 and 10.1; the P1 plan, Task 10 and its global constraints; the proposal, section 5.1 and 5.3. All three are maintained outside this repository, and their numbering is cited as it stands there |
 
 ### Where the sibling design artefacts live
 
 `design/` is closed to agents: commit `ea69daf` records the owner's ruling that the design work runs
 in a parallel session, so no agent writes under `design/` until the owner says that work is done
-(`docs/agents/AGENT-DECISIONS-PENDING.md`). The artefacts that carry this document's values therefore
+(recorded in the project's decision log, kept outside this repository). The artefacts that carry this document's values therefore
 live under `docs/`, and every consumer must use these paths:
 
 | Artefact | Path | What it carries |
@@ -620,7 +620,7 @@ signed, always as separate elements, never combined.
 | Scanned | Was exactly these bytes through an external scanner, and when? | scanner name and version, the digest of the scanned input tree, start and finish times, findings, the report digest |
 | Signed | Did the source attest this revision? | a verification result for an attestation the source itself published |
 
-Two hard limits, both from `design/PROPOSAL.md` section 5.1 and 5.3, both visible on the page:
+Two hard limits, both from the proposal, section 5.1 and 5.3, both visible on the page:
 
 - **L3 is never invented.** The signed axis reports an attestation only when the source publishes
   one. For a skill in a git repository that is not a defect and not a pending task; the axis renders
@@ -837,7 +837,7 @@ palette, and all are checkable in the stylesheet:
 This section recorded thirteen disagreements between this document and `packages/web`. Eleven were
 fixed by 2026-10-24, renderer row 5 is half-fixed (the em dash is gone, the twelve-character digest
 prefix remains) and row 10 never reproduced. The section is kept for the record and is not a task
-list; a new disagreement is added to `docs/agents/AGENT-DEFECTS.md`, not here.
+list; a new disagreement is recorded in the project's defect register, not here.
 
 ## 15. Out of scope
 

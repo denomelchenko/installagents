@@ -186,9 +186,15 @@ Apache-2.0.
 
 ## Working in this repository
 
-If you are here to change the code rather than use it, read `AGENTS.md` first. It is the operating
-file for this tree: it holds the binding rules, the layout table that says what each path is
-for, the constraints, the table of verification commands with what each one is measured to do,
-and what this repository counts as done. It is also the door to the ledger under `docs/agents/`:
-the ordered backlog, the append-only record of what was measured, the defect register, and the
-decisions that are waiting on the owner.
+This repository is the product. The project's working documents — the ordered backlog, the record of
+what was measured, the defect register and the decisions waiting on the owner — are kept outside it
+and are not published here.
+
+`package.json` carries the checks CI runs, and each one is measured:
+
+- `pnpm typecheck` — `tsc --noEmit` over the TypeScript sources
+- `pnpm test` — vitest over the test files under the packages
+- `pnpm build` — `tsc -p tsconfig.build.json`
+- `pnpm check:package` — packs the tarball and inspects what would ship
+- `pnpm test:e2e` — an end-to-end run against the built server
+- `pnpm check:tokens` — the token sheet and its two generated copies must stay byte-identical

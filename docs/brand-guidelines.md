@@ -13,7 +13,7 @@ words.
 | Written against | HEAD `daacae7` plus the working tree of 2026-10-16 |
 
 Where this document and a rendered page disagree, the page is the defect, or this document is, and
-the difference goes to `docs/agents/AGENT-DEFECTS.md`.
+the difference is recorded in the project's defect register.
 
 ---
 
@@ -161,7 +161,7 @@ axes, and never rewritten into an adjective.
 
 ## 3. The naming rule
 
-**The product name is an open decision reserved to the owner** (`docs/superpowers/specs/…-design`
+**The product name is an open decision reserved to the owner** (the site specification,
 section 9). Until that decision is recorded, every surface uses the **working name
 `installagents`**, exactly as written.
 
@@ -339,7 +339,7 @@ Two rules about this table:
 1. It is a closed list of **fixed** strings. Every other sentence on the surface is authored to the
    rules above, not copied from here.
 2. A string in this table is not a template. Adding an interpolation to one of them is a change to
-   the specification, and it goes to `docs/agents/AGENT-DEFECTS.md` before it goes into a page.
+   the specification, and it is recorded in the project's defect register before it goes into a page.
 
 ### 6.1 Approved hero copy
 
