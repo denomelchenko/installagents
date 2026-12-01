@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -194,6 +194,23 @@ describe("mcp tools", () => {
     expect(failed.data).not.toHaveProperty("installed");
     expect(failed.data).toHaveProperty("error");
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# not the hub's");
+  });
+
+  // D-57: the tool reads the entry's ref to answer an update, so that read is the one the ceiling
+  // bounds. Before it, the tool walked a whole source tree — up to 64 MiB — to answer a call it could
+  // have refused with a sentence.
+  it("answers an update whose source tree is over the ceiling with the ceiling sentence", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    writeFileSync(join(w.skill, "big.bin"), "");
+    truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync only
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(answer.data)).toMatch(/larger than/);
+    expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
   it("reports a refused update as refused, not as if the newer bytes landed", async () => {
