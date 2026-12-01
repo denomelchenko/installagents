@@ -84,8 +84,8 @@ export function tokens(): string {
  *
  * The command truth rule (docs/DESIGN.md section 8.4) is why the launcher below is the checkout's
  * own built entry point: `package.json` is `"private": true`, so no `npx installagents ...`
- * invocation runs, and the CLI implements `install <dir> --target <ids>` with no `add` verb (defect
- * D-9 in docs/agents/AGENTS-DEFECTS.md). The spec's criterion 10 names the form
+ * invocation runs, and the CLI implements `install <dir> --target <ids>` with no `add` verb (the gap is recorded in the
+ * project's defect register). The spec's criterion 10 names the form
  * `npx <name> add <artifact>`; that form is the target of the publication decision Q15, not a
  * licence to print a command that does not run. When Q15 is answered and a register-by-name verb
  * ships, this constant is the one place that changes.

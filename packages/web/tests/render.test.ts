@@ -103,7 +103,7 @@ describe("catalogue, doctor and the page functions", () => {
 
 // Finding 17: the export said nothing about itself to a crawler or a link preview, and llms.txt was
 // a list of bare names. Every document now states one sentence and its own address, and the index
-// links each artifact to its card (docs/agents/audits/2026-10-25-installagents-full-audit.md).
+// links each artifact to its card (found by the full audit).
 describe("discovery: a description, a canonical, an index with links", () => {
   it("lists an entry whose kind the vocabulary does not know, because the count line counts it", () => {
     const runner = { ...entry, name: "runner", kind: "agent" } as unknown as typeof entry;
