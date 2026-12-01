@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -139,7 +139,8 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
       digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
       server: { command: "node", args: ["server.js"] },
     }));
-    writeFileSync(join(artifact, "big.bin"), Buffer.alloc(65 * 1024 * 1024));
+    writeFileSync(join(artifact, "big.bin"), "");
+    truncateSync(join(artifact, "big.bin"), 65 * 1024 * 1024); // sparse: the probe needs statSync().size, not the bytes
     expect(await runCli(["install", artifact, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     const out = w.lines.join("\n");
     expect(out).toMatch(/would install/);
