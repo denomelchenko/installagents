@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { Store, StoreError, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
@@ -50,10 +50,6 @@ function grantPath(deps: CliDeps, scope: Scope): string {
 }
 
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
-
-// D-38: the most an install will read from its source before refusing. Module scope since D-55: the
-// mcp path reads its tree inside `installServer`, which is defined above the verb that used to hold it.
-const INSTALL_CEILING = 64 * 1024 * 1024;
 
 /**
  * Whether the pid written into a writer file is a live process. The pid is the only field that says
@@ -303,7 +299,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
         // The door has answered, so the tree is read now and not before: this is the memory the refusal
         // above no longer spends.
-        const files = readTree(dir, INSTALL_CEILING);
+        const files = readTree(dir, TREE_CEILING);
         const digest = treeDigest(files);
         const store = new Store(join(stateRoot(deps, scope), "store"));
         store.putTree(files);
@@ -582,7 +578,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       grantedLine(answer.by, "install", source, targets);
       // The door has answered, so the tree is read now and not before: this is the memory the refusal
       // above no longer spends.
-      const files = readTree(dir, INSTALL_CEILING);
+      const files = readTree(dir, TREE_CEILING);
       const root = resolve(dir);
       for (const f of files) {
         if (f.mode !== "symlink") continue;
@@ -745,7 +741,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Rule 25: bytes that match the lock's digest are the hub's evidence even when the dated
           // record is gone, which is what an older, lock-only install looks like. Remove takes them
           // back directly instead of requiring a reinstall first.
-          const matchesLock = existsSync(dest) && treeDigest(readTree(dest)) === entry.digest;
+          const matchesLock = existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
           if (existsSync(dest) && ownership(state, dest) !== "hub" && !matchesLock) {
             deps.out(`not ours: ${dest} is not a destination the hub recorded`);
             return EXIT.needsHuman;
@@ -759,7 +755,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const listed = new Set(destinations.map((d) => d.dest));
       const stale = (state?.records ?? [])
         .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target))
-        .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target)) === entry.digest)
+        .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest)
         .map((r) => r.target);
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
       const grant = grantAt(scope);

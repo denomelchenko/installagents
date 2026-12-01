@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, StoreError, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
@@ -176,7 +176,7 @@ export function createHubTools(deps: HubDeps) {
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
         // Decision 16: the new digest is read from the source the entry's ref points at, before
         // anything is written, so an unchanged tree is answered rather than reinstalled.
-        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref)) }));
+        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) }));
         const from = plan.map((p) => p.from);
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);

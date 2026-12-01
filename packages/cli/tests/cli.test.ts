@@ -127,6 +127,21 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toContain(name);
   });
 
+  // D-57: the sibling of D-55 that cannot copy it. `remove` proves ownership by digesting each destination,
+  // and that proof is the evidence the door needs — so the read cannot move after the door, it has to be
+  // bounded. A destination over the ceiling is refused rather than read whole.
+  it("refuses to remove when the destination is over the ceiling", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name); // codex shares the .agents root
+    writeFileSync(join(dest, "big.bin"), "");
+    truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/larger than/);
+    expect(existsSync(dest)).toBe(true);
+  });
+
   // D-55: the door is the floor, so the tree is read after it answers. Before this test the mcp path
   // evaluated `readTree(dir, INSTALL_CEILING)` in installServer's argument list, so an oversized
   // artifact was refused by the ceiling before the door ever spoke — and a refusal must never cost the

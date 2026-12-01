@@ -19,6 +19,13 @@ const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest(
 export class StoreError extends Error {}
 
 /**
+ * The most any verb will read from a tree before refusing (D-38). One home, because three readers need the
+ * same number: an install reads a source, `remove` reads a destination to prove it is the hub's, and the MCP
+ * tool reads the entry's ref (D-57).
+ */
+export const TREE_CEILING = 64 * 1024 * 1024;
+
+/**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
  */
