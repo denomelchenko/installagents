@@ -127,6 +127,25 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toContain(name);
   });
 
+  // D-55: the door is the floor, so the tree is read after it answers. Before this test the mcp path
+  // evaluated `readTree(dir, INSTALL_CEILING)` in installServer's argument list, so an oversized
+  // artifact was refused by the ceiling before the door ever spoke — and a refusal must never cost the
+  // bytes it refuses.
+  it("asks the door before reading an mcp_server tree that is over the ceiling", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "d55-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    writeFileSync(join(artifact, "big.bin"), Buffer.alloc(65 * 1024 * 1024));
+    expect(await runCli(["install", artifact, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toMatch(/would install/);
+    expect(out).not.toMatch(/larger than/);
+  });
+
   it("a failed lock write leaves the removed mcp_server in the config", async () => {
     const w = world();
     const artifact = mkdtempSync(join(tmpdir(), "h17-"));

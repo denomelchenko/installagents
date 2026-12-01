@@ -51,6 +51,10 @@ function grantPath(deps: CliDeps, scope: Scope): string {
 
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
 
+// D-38: the most an install will read from its source before refusing. Module scope since D-55: the
+// mcp path reads its tree inside `installServer`, which is defined above the verb that used to hold it.
+const INSTALL_CEILING = 64 * 1024 * 1024;
+
 /**
  * Whether the pid written into a writer file is a live process. The pid is the only field that says
  * who holds the file — the mtime is set once at creation and never moves, so a slow holder's file
@@ -259,7 +263,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * documents. Everything is read and validated before the first write, and a failure restores the
    * files already written from the undo each write returns.
    */
-  const installServer = async (name: string, dir: string, files: TreeFile[], server: McpServer, targets: string[]): Promise<number> => {
+  const installServer = async (name: string, dir: string, server: McpServer, targets: string[]): Promise<number> => {
     const opts = { home: deps.home, projectRoot: deps.projectRoot };
     const sites: { id: string; site: ConfigTarget }[] = [];
     for (const id of targets) {
@@ -297,6 +301,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             return EXIT.conflict;
           }
         }
+        // The door has answered, so the tree is read now and not before: this is the memory the refusal
+        // above no longer spends.
+        const files = readTree(dir, INSTALL_CEILING);
         const digest = treeDigest(files);
         const store = new Store(join(stateRoot(deps, scope), "store"));
         store.putTree(files);
@@ -409,8 +416,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
-  // D-38: the most an install will read from its source before refusing.
-  const INSTALL_CEILING = 64 * 1024 * 1024;
 
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
@@ -530,7 +535,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(error.message);
         return EXIT.needsHuman;
       }
-      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, readTree(dir, INSTALL_CEILING), artifact.server, targets);
+      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, artifact.server, targets);
       // The escape check runs here, before the door, on names only: a link's target is a `readlink`,
       // not a read, so refusing costs nothing — and a preview must not promise an install that
       // `--confirm` would refuse.
