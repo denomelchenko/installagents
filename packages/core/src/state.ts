@@ -54,7 +54,7 @@ export function readState(path: string): UserState | null {
 }
 
 export function writeState(path: string, state: UserState): void {
-  mkdirSync(dirname(path), { recursive: true });
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
 }
 

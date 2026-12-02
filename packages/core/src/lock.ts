@@ -41,6 +41,15 @@ export function readLock(path: string): Lockfile | null {
       throw new LockError(`cannot read the lock at ${path}: an entry is missing name, digest or targets`);
     }
     assertArtifactName(entry.name, "lock");
+    // A digest becomes a store path on every replay, so its format is validated here, where the
+    // lock is read, and not where the path happens to land (0.2). A `tree` names a git object
+    // when present, so it answers to hex of either digest length.
+    if (!/^[0-9a-f]{64}$/.test(entry.digest)) {
+      throw new LockError(`cannot read the lock at ${path}: the digest of ${entry.name} is not a sha256 digest`);
+    }
+    if (entry.tree !== undefined && !/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(entry.tree)) {
+      throw new LockError(`cannot read the lock at ${path}: the tree of ${entry.name} is not a hex object id`);
+    }
   }
   return lock as Lockfile;
 }
@@ -63,7 +72,7 @@ export function mergeEntries(
 
 export function writeLock(path: string, lock: Lockfile): void {
   assertNoDates(lock);
-  mkdirSync(dirname(path), { recursive: true });   // writeAtomic does not create the parent
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });   // writeAtomic does not create the parent; the state root is born private (0.1)
   writeAtomic(path, `${JSON.stringify(lock, null, 2)}\n`);
 }
 /**
