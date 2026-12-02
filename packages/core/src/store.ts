@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, renameSync, rmSync, statSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
@@ -21,8 +21,21 @@ export class StoreError extends Error {}
 /**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
+ *
+ * A source read (`excludeGenerated`, `refuseSpecial`) is the same walk with the closed exclusion
+ * list a grant fingerprint is defined over (0.1): generated directories and lockfiles are not
+ * content a person granted, and a special file is a refusal rather than a hang — `readFileSync` on
+ * a FIFO blocks forever, which is a worse answer than a sentence.
  */
-export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
+export const SOURCE_EXCLUDED_DIRS: ReadonlySet<string> = new Set([".git", "node_modules"]);
+export const SOURCE_EXCLUDED_FILES: ReadonlySet<string> = new Set(["package-lock.json"]);
+
+export interface ReadTreeOptions {
+  /** Skip generated directories and lockfiles, at any depth. */
+  excludeGenerated?: boolean;
+}
+
+export function readTree(dir: string, ceiling = Infinity, opts: ReadTreeOptions = {}): TreeFile[] {
   const files: TreeFile[] = [];
   let total = 0;
   const fail = (path: string, error: unknown): never => {
@@ -37,10 +50,23 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const p = join(current, entry.name);
       const path = relative(dir, p);
-      if (entry.isDirectory()) walk(p);
+      // A name with a newline or a NUL byte cannot survive the digest's line format or a record,
+      // and a special file has no bytes to hold: both are refused in every read (0.2), because a
+      // FIFO answered a plain read by hanging on it.
+      if (entry.name.includes("\n") || entry.name.includes("\0")) {
+        throw new StoreError(`cannot read the tree at ${dir}: the name ${JSON.stringify(entry.name)} under ${here} contains a newline or NUL byte`);
+      }
+      if (entry.isDirectory()) {
+        if (opts.excludeGenerated && SOURCE_EXCLUDED_DIRS.has(entry.name)) continue;
+        walk(p);
+      }
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
       } else {
+        if (opts.excludeGenerated && SOURCE_EXCLUDED_FILES.has(entry.name)) continue;
+        if (!entry.isFile()) {
+          throw new StoreError(`cannot read the tree at ${dir}: ${path} is not a file, a directory or a link, and no tree this product holds can contain one`);
+        }
         // The size is read before the bytes: a ceiling tested after `readFileSync` has already paid
         // for the file, so a 100 MB blob would peak above the ceiling it is meant to enforce.
         let size: number;
@@ -57,6 +83,24 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
   return files;
 }
 
+/**
+ * The fingerprint view of a file list read without exclusions: the same set `readTree` with
+ * `excludeGenerated` would have returned, so a fingerprint computed from an install's single read
+ * and one computed from a fresh source read agree (0.1's one-read invariant).
+ */
+export function sourceFiles(files: TreeFile[]): TreeFile[] {
+  return files.filter((f) => {
+    const segments = f.path.split("/");
+    if (segments.slice(0, -1).some((s) => SOURCE_EXCLUDED_DIRS.has(s))) return false;
+    return !SOURCE_EXCLUDED_FILES.has(segments[segments.length - 1]!);
+  });
+}
+
+/** The digest a project grant binds its source by: the source tree, generated content excluded. */
+export function sourceTreeDigest(dir: string, ceiling = Infinity): Digest {
+  return treeDigest(readTree(dir, ceiling, { excludeGenerated: true }));
+}
+
 /** One digest for a tree, used by install and by every reader of the installed copy. */
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
@@ -67,10 +111,37 @@ export function treeDigest(files: TreeFile[]): Digest {
 }
 
 /**
+ * A digest becomes a path segment on every store read and write, so its format is validated
+ * before it is joined to anything (0.2): a value like `../../grant` is refused here, by format,
+ * and never reaches the filesystem as a path.
+ */
+export function assertDigest(digest: string): void {
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    throw new StoreError(`"${digest}" is not a sha256 digest, and no store path is built from it`);
+  }
+}
+
+/**
+ * The one validation every record path answers to (0.2): relative, no parent segments, no empty
+ * segments, no control bytes. A record is data; data does not get to name a path outside the
+ * destination it will be replayed into.
+ */
+export function assertRecordPath(path: string): void {
+  const bad = path.length === 0
+    || path.startsWith("/")
+    || path.includes("\n") || path.includes("\0")
+    || path.split("/").some((s) => s === ".." || s === "");
+  if (bad) {
+    throw new StoreError(`a stored record path ${JSON.stringify(path)} is not a relative path inside its destination`);
+  }
+}
+
+/**
  * The metadata record of one tree, read without building a `Store`: a page or a tool that only
  * looks must not create `blobs/` and `trees/` in someone's home, and both readers know only roots.
  */
 export function readMeta(root: string, digest: Digest): Metadata | null {
+  assertDigest(digest);
   const path = join(root, "meta", `${digest}.json`);
   if (!existsSync(path)) return null;
   try {
@@ -83,13 +154,17 @@ export function readMeta(root: string, digest: Digest): Metadata | null {
 
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
 export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
+  assertDigest(digest);
   const path = join(root, "trees", digest);
   if (!existsSync(path)) return null;
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
-    return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
+    if (!record.every((f) => f.mode === "symlink" || typeof f.digest === "string")) return null;
+    for (const f of record) assertRecordPath(f.path);
+    return record;
   } catch (error) {
+    if (error instanceof StoreError) throw error;
     const cause = (error as NodeJS.ErrnoException).code;
     // A record that will not parse cannot be replayed, which is this function's answer. A record that
     // could not be opened is a different fact, and the caller has to be able to tell them apart.
@@ -99,14 +174,23 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
 }
 
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
+  assertDigest(digest);
   const path = join(root, "blobs", digest);
   if (!existsSync(path)) return null;
+  let bytes: Uint8Array;
   try {
-    return new Uint8Array(readFileSync(path));
+    bytes = new Uint8Array(readFileSync(path));
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a missing file
     throw new StoreError(`cannot read the blob at ${path}: ${cause ?? "the read failed"}`);
   }
+  // The store's index is the name, so the name is verified on every read (0.2): bytes that do
+  // not hash to it are not the blob, whoever put them there. This covers every read path,
+  // including the server config a repair replays.
+  if (sha256(bytes) !== digest) {
+    throw new StoreError(`the blob at ${path} does not hash to ${digest}; the store copy is not the bytes its name claims`);
+  }
+  return bytes;
 }
 
 /** What one store holds, by subdirectory. No file indexes the store: the listing is the index. */
@@ -132,15 +216,15 @@ export function listStore(root: string): StoreContents {
  * path leaves a short file under a name that claims a hash it no longer holds, and every later reader
  * believes it — the store's whole indexing scheme is "the name is the digest".
  */
-export function writeAtomic(path: string, data: string | Uint8Array): void {
-  // A rename replaces the directory entry it is given, so a symlink has to be resolved first or the link is
-  // destroyed and the file it pointed at never receives the bytes. `realpathSync` follows the whole chain: one hop
-  // would replace the middle link of `state.json -> a -> b` and leave b stale for good. On a dangling link it throws,
-  // and the one-hop form keeps that case working — the bytes land at the name the link gives, and the link survives.
-  const dest = (() => {
-    try { return realpathSync(path); } catch { /* not a link, or a dangling one */ }
-    try { return resolve(dirname(path), readlinkSync(path)); } catch { return path; }
-  })();
+export function writeAtomic(path: string, data: string | Uint8Array, createMode?: number): void {
+  // A service file is never written through a symlink (0.3), in any scope and without exceptions:
+  // a lock, a state record, a grant or a store record that is a link is refused as a final path,
+  // dangling or not. The bytes a record claims must land at the path that claims them; writing
+  // through a link planted in a cloned tree aimed the write outside the root it served.
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    throw new StoreError(`refusing to write ${path}: it is a symlink, and a service file is never written through one; replace the link with a real file`);
+  }
+  const dest = path;
   const tmp = `${dest}.${process.pid}.tmp`;
   // A rename puts the temporary's inode at the path, so the destination's mode has to travel with it: without
   // this, a grant.json a person tightened to 0600 comes back 0644 on the next write, silently.
@@ -148,6 +232,7 @@ export function writeAtomic(path: string, data: string | Uint8Array): void {
   try {
     writeFileSync(tmp, data);
     if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
+    else if (createMode !== undefined) chmodSync(tmp, createMode); // a new service file is born with its mode (0.1: grants and meta are 0600)
     renameSync(tmp, dest);
   } catch (error) {
     // The removal is the last thing that can throw; when it does, the write's error is still the one a
@@ -161,11 +246,11 @@ export class Store {
   readonly root: string;
   constructor(root: string) {
     this.root = root;
-    mkdirSync(join(root, "blobs"), { recursive: true });
-    mkdirSync(join(root, "trees"), { recursive: true });
+    mkdirSync(join(root, "blobs"), { recursive: true, mode: 0o700 });
+    mkdirSync(join(root, "trees"), { recursive: true, mode: 0o700 });
   }
   private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
-  /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
+  /** `put` is where a torn file is noticed and rewritten; `get` verifies bytes against their name (0.2). */
   put(bytes: Uint8Array): Digest {
     const d = sha256(bytes);
     const path = this.blobPath(d);
@@ -191,8 +276,9 @@ export class Store {
   readTreeRecord(d: Digest): TreeRecord | null { return readTreeRecordAt(this.root, d); }
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {
+    assertDigest(digest);
     const path = join(this.root, "meta", `${digest}.json`);
     mkdirSync(dirname(path), { recursive: true });
-    writeAtomic(path, JSON.stringify(meta));
+    writeAtomic(path, JSON.stringify(meta), 0o600);
   }
 }

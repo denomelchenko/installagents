@@ -64,7 +64,7 @@ export type WriteAnswer = Allowed | Refusal;
  */
 export function askDoor(
   request: WriteRequest,
-  opts: { confirmed: boolean; grant?: Grant | null; now?: Date },
+  opts: { confirmed: boolean; grant?: Grant | null; now?: Date; fingerprints?: Record<string, string> },
 ): WriteAnswer {
   // The floor: a deliberate confirmation never needs a grant, and a dead grant cannot take it away.
   if (opts.confirmed) return mint("confirmation");
@@ -76,8 +76,16 @@ export function askDoor(
   }
   if (request.source !== undefined) {
     const source = request.source;
-    if (!grant.sources.some((root) => source === root || source.startsWith(`${root}/`))) {
+    const root = grant.sources.find((r) => source === r || source.startsWith(`${r}/`));
+    if (root === undefined) {
       return { allowed: false, reason: "grant-source", preview: request, detail: `the source ${source} is outside every granted root` };
+    }
+    // A project grant binds its source by the fingerprint it was issued against (0.1): content
+    // swapped under the same path is a different source until the person reissues the grant.
+    // The caller supplies the current fingerprint; an absent one cannot match.
+    const recorded = grant.digests?.[root];
+    if (recorded !== undefined && opts.fingerprints?.[root] !== recorded) {
+      return { allowed: false, reason: "grant-source", preview: request, detail: `the source ${root} has changed since the grant was issued; reissue it from a terminal with authorize` };
     }
   }
   if (request.targets !== undefined && request.targets.length > 0) {
