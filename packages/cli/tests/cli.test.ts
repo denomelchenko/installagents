@@ -10,6 +10,8 @@ import { canonical, grantRecordId, issueGrantRecord } from "../../core/src/grant
 import { recordIntent } from "../../core/src/state.js";
 import { sourceTreeDigest, treeDigest } from "../../core/src/store.js";
 import { EXIT, runCli } from "../src/index.js";
+import { createContext } from "../../app/src/context.js";
+import { updateUseCase } from "../../app/src/install.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
 function world(): World {
@@ -21,7 +23,9 @@ function world(): World {
   writeFileSync(join(skill, "scripts", "run.sh"), "echo hi");
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()!, lines: [] };
 }
-const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l) });
+// The writer wait is injected short (1.1): a case that holds a lock on purpose measures the
+// lock's refusal, not the minute a real run would wait.
+const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l), writerWaitMs: 300 });
 
   // A flag that works but is undocumented is a flag nobody uses, and the refusal that guards the
   // other value is invisible too: `--scope all` on a writing verb is refused, and the usage line
@@ -828,10 +832,10 @@ function treeFiles(dir: string): Map<string, string> {
 // The store keeps every version it was ever built from, and nothing removes one: the superseded
 // bytes stay until a person confirms a prune. What a prune may not touch is the whole design.
 describe("prune", () => {
-  // Every other writing verb answers a held lock with one sentence and exit 5 (index.ts:167); a
-  // throw out of `runCli` is a stack trace to the person and exit 1, which is not an answer.
-  // The case waits out the writer deadline twice by design (`withWriterLock` polls 2000ms per call,
-  // index.ts:86), so it needs a budget above vitest's 5000ms default rather than 96% of it.
+  // Every other writing verb answers a held lock with one sentence and exit 5; a throw out of
+  // `runCli` is a stack trace to the person and exit 1, which is not an answer.
+  // The case waits out the writer deadline twice by design (the wait is injected short in `deps`,
+  // core/writerlock.ts), so it needs a budget above vitest's 5000ms default rather than most of it.
   it("answers a held writer lock with one sentence, not a stack trace", { timeout: 15_000 }, async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -1683,3 +1687,158 @@ describe("the durable record", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 });
+
+describe("writer lock in the CLI (1.1)", () => {
+  const userLock = (w: World): string => join(w.home, ".installagents", "lock.json");
+
+  it("doctor names a writer file, live and dead", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const writer = `${userLock(w)}.writer`;
+    writeFileSync(writer, JSON.stringify({ pid: 2_000_000, token: "dead", startedAt: "2026-12-01T10:00:00.000Z", heartbeatAt: "2026-12-01T10:00:00.000Z" }));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain("writer:");
+    expect(w.lines.join("\n")).toContain("2000000");
+    expect(w.lines.join("\n")).toContain("2026-12-01T10:00:00.000Z");
+    writeFileSync(writer, JSON.stringify({ pid: process.pid, token: "live", startedAt: "2026-12-01T10:00:00.000Z", heartbeatAt: "2026-12-01T10:00:00.000Z" }));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("writer:");
+    expect(w.lines.join("\n")).toContain("held by pid");
+  });
+
+  it("remove answers a foreign held writer lock with the busy sentence and deletes nothing", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    expect(existsSync(dest)).toBe(true);
+    writeFileSync(`${userLock(w)}.writer`, JSON.stringify({ pid: process.pid, token: "foreign", startedAt: new Date().toISOString(), heartbeatAt: new Date().toISOString() }));
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("another install is running; try again in a moment");
+    expect(existsSync(dest)).toBe(true);
+    const lock = JSON.parse(readFileSync(userLock(w), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.map((e) => e.name)).toEqual([w.name]);
+  });
+
+});
+
+describe("the event journal (1.4)", () => {
+  const userJournal = (w: World): string => join(w.home, ".installagents", "journal.jsonl");
+  const projectJournal = (w: World): string => join(w.projectRoot, ".installagents", "journal.jsonl");
+  const readLines = (path: string): Record<string, unknown>[] =>
+    readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+
+  it("install, update and remove leave three lines in order, and remove keeps the history", async () => {
+    const w = world();
+    const grantPath = join(w.home, ".installagents", "grant.json");
+    mkdirSync(dirname(grantPath), { recursive: true });
+    writeFileSync(grantPath, `${JSON.stringify({
+      version: 1, sources: [w.skill], targets: ["codex"], operations: ["install", "update", "remove"],
+      expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z",
+    }, null, 2)}\n`);
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo, second version");
+    const ctx = createContext({ home: w.home, projectRoot: w.projectRoot, out: () => undefined, writerWaitMs: 300 });
+    const updated = await updateUseCase(ctx, { name: w.name });
+    expect(updated.exit).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+    const lines = readLines(userJournal(w));
+    expect(lines.map((l) => l["verb"])).toEqual(["install", "update", "remove"]);
+    expect(lines.map((l) => l["result"])).toEqual(["committed", "committed", "committed"]);
+    expect(lines.map((l) => l["by"])).toEqual(["grant", "grant", "grant"]);
+    expect(lines[0]!["digest"]).not.toBe(lines[1]!["digest"]);
+    expect(lines[1]!["digest"]).toBe(lines[2]!["digest"]);
+    expect(lines.every((l) => l["scope"] === "user" && l["grant"] === null)).toBe(true);
+  });
+
+  it("a refusal outside a grant leaves a refused line with its reason", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const lines = readLines(userJournal(w));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ verb: "install", name: w.name, result: "refused", by: "none" });
+    expect(typeof lines[0]!["reason"]).toBe("string");
+  });
+
+  it("a project write under a grant record is journaled with the record's id", async () => {
+    // The phase 0 caveat, closed: 0.1's criterion said a legitimate project write is
+    // journaled; the journal only exists from 1.4, and this is its proof.
+    const w = world();
+    const project = canonical(w.projectRoot);
+    const id = issueGrantRecord(grantsDirOf(w), {
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install"], expiresAt: null,
+      grantedAt: "2026-12-01T00:00:00.000Z", project, digests: { [canonical(w.skill)]: sourceTreeDigest(canonical(w.skill)) },
+    });
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    const lines = readLines(projectJournal(w));
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ verb: "install", name: w.name, scope: "project", result: "committed", by: "grant", grant: id });
+  });
+
+  it("an append that fails after the commit is exit 5, and the write stands", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    // The journal becomes a link: appends refuse to write through it (0.3), so the next
+    // install commits and then cannot journal — the operation's error, with no rollback.
+    const elsewhere = join(w.home, "elsewhere.jsonl");
+    writeFileSync(elsewhere, "");
+    rmSync(userJournal(w));
+    symlinkSync(elsewhere, userJournal(w));
+    const other = mkdtempSync(join(tmpdir(), "demo2-"));
+    writeFileSync(join(other, "SKILL.md"), "# second");
+    const name2 = other.split("/").filter(Boolean).pop()!;
+    w.lines = [];
+    expect(await runCli(["install", other, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("is a link, and a link is never followed");
+    expect(existsSync(join(w.home, ".agents", "skills", name2, "SKILL.md"))).toBe(true);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.map((e) => e.name).sort()).toEqual([w.name, name2].sort());
+    expect(readFileSync(elsewhere, "utf8")).toBe("");
+  });
+
+  it("doctor names a torn line and a lock entry the journal does not cover", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(userJournal(w), `${readFileSync(userJournal(w), "utf8")}{"at":"2026-12-02T12:0`);
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("journal:");
+    expect(w.lines.join("\n")).toContain("does not parse");
+    // The committed line goes missing: the lock now names a write the journal never recorded.
+    writeFileSync(userJournal(w), "");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.join("\n")).toContain("no committed journal line names its digest");
+  });
+
+  it("doctor warns when the project journal is tracked by git", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    spawnSync("git", ["init", "-q"], { cwd: w.projectRoot });
+    spawnSync("git", ["add", ".installagents/journal.jsonl"], { cwd: w.projectRoot });
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("tracked by git");
+  });
+
+  it("a journal over the ceiling rotates, and the export shows the whole history", async () => {
+    const w = world();
+    const root = join(w.home, ".installagents");
+    mkdirSync(root, { recursive: true });
+    const filler = { at: "2026-11-30T09:00:00.000Z", verb: "install", name: "filler", scope: "user", targets: ["codex"], digest: "b".repeat(64), grant: null, by: "confirmation", result: "committed" };
+    const line = `${JSON.stringify(filler)}\n`;
+    const count = Math.floor((10 * 1024 * 1024 - line.length) / line.length) + 1;
+    writeFileSync(userJournal(w), line.repeat(count));
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readdirSync(root)).toContain("journal.2026-11-30.jsonl.gz");
+    const out = mkdtempSync(join(tmpdir(), "export-"));
+    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.clean);
+    const history = JSON.parse(readFileSync(join(out, "journal.json"), "utf8")) as { name: string }[];
+    expect(history).toHaveLength(count + 1);
+    expect(history.at(-1)?.name).toBe(w.name);
+  }, 60_000);
+});
+
+const grantsDirOf = (w: World): string => join(w.home, ".installagents", "grants");
