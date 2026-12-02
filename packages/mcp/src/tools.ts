@@ -1,15 +1,18 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, StoreError, sourceTreeDigest, treeDigest, type TreeFile } from "../../core/src/store.js";
-import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
+import { readMeta } from "../../core/src/store.js";
+import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
-import { askDoor } from "../../core/src/authorise.js";
 import { canonical, readGrant, resolveGrantRecord, type Grant } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
-import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT, runCli } from "../../cli/src/index.js";
+import { adapters } from "../../adapters/src/registry.js";
+import { EXIT } from "../../app/src/result.js";
+import { createContext } from "../../app/src/context.js";
+import { installUseCase, updateUseCase } from "../../app/src/install.js";
+import { removeUseCase } from "../../app/src/remove.js";
+import { doctorUseCase, verifyUseCase } from "../../app/src/read.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -72,23 +75,6 @@ export function createHubTools(deps: HubDeps) {
   const grantAt = (scope: Scope = "user"): Grant | null =>
     scope === "user" ? readGrant(join(stateDir("user"), "grant.json")) : projectRecord()?.active.grant ?? null;
   /**
-   * The door's inputs for one call: the grant, and — for an install, whose request carries a
-   * source — the granted root's current fingerprint. The CLI this tool drives re-checks with
-   * its own read before writing; this check is what lets a refusal name the reason here.
-   */
-  const doorFor = (scope: Scope, source?: string): { grant: Grant | null; fingerprints?: Record<string, string> } | { error: string } => {
-    const grant = grantAt(scope);
-    if (!grant?.digests || source === undefined) return { grant };
-    const root = grant.sources.find((r) => source === r || source.startsWith(`${r}/`));
-    if (!root || grant.digests[root] === undefined) return { grant, fingerprints: {} };
-    try {
-      return { grant, fingerprints: { [root]: sourceTreeDigest(root) } };
-    } catch (error) {
-      if (error instanceof StoreError) return { error: error.message };
-      throw error;
-    }
-  };
-  /**
    * The sentence a project write owes the caller when the project carries a legacy grant file
    * and no record governs it: migration is a terminal act, so the tool names the act instead of
    * silently refusing (0.1).
@@ -98,26 +84,15 @@ export function createHubTools(deps: HubDeps) {
       ? "this project carries a grant file that is never read; run installagents once in a terminal in this project to migrate it into the user root"
       : undefined;
   /**
-   * The destinations a write would touch in one root, which is what the refusal names.
-   * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
-   * but a project write must pass it: a preview that named home for a project install would certify
-   * a change in a different tree from the one the write lands in.
+   * A fresh use-case context for one call (1.2): the writes this server makes run through the
+   * app layer's use cases, the same code the CLI delegates to, and the door is asked inside
+   * them — never here. The context's lines are the call's lines; its `out` sink is empty
+   * because the lines travel back in the tool result, not to a terminal.
    */
-  const destinationsFor = (name: string, ids: readonly string[], kind?: LockEntry["kind"], scope: Scope = "user"): string[] =>
-    [...new Set(ids)].flatMap((id) => {
-      const adapter = adapterById(id);
-      if (!adapter) return [];
-      if (kind === "mcp_server") {
-        const site = adapter.config?.(scope, { home: deps.home, projectRoot: deps.projectRoot });
-        return site ? [site.file] : [];
-      }
-      return adapter.targets(scope, { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
-    });
+  const makeContext = () => createContext({ home: deps.home, projectRoot: deps.projectRoot, out: () => undefined });
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
-    const out = (l: string): void => void lines.push(l);
-    const cli = async (argv: string[]): Promise<number> => runCli(argv, { home: deps.home, projectRoot: deps.projectRoot, out });
     // D-33: refusal is the floor and a grant is the only authority. The caller is the agent, so an
     // argument it sends cannot be the confirmation; a person confirms at the CLI, or grants here.
     switch (name) {
@@ -154,37 +129,18 @@ export function createHubTools(deps: HubDeps) {
             lines,
           };
         }
-        // D-49: only the manifest decides where the entry lands, so only the manifest is read before
-        // the door — the rest of the tree costs memory, and a refused call must not spend it. The CLI
-        // this tool then drives reads the tree itself, with its own ceiling and escape check.
-        const manifest = join(dir, "manifest.json");
-        let only: TreeFile[] = [];
-        if (existsSync(manifest)) {
-          try {
-            if (lstatSync(manifest).isSymbolicLink()) throw new StoreError(`cannot read manifest.json in the tree at ${dir}: it is a link, and a link is never followed`);
-            only = [{ path: "manifest.json", mode: "file", content: new Uint8Array(readFileSync(manifest)) }];
-          } catch (error) {
-            if (!(error instanceof StoreError)) {
-              const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
-              throw new StoreError(`cannot read manifest.json in the tree at ${dir}: ${cause}`);
-            }
-            throw error;
-          }
-        }
-        const artifact = readArtifact(only);
-        const door = doorFor(scope, canonical(dir));
-        if ("error" in door) return { ok: false, exit: EXIT.needsHuman, data: { error: door.error }, lines };
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: door.grant, fingerprints: door.fingerprints });
-        if (!answer.allowed) {
+        // The use case asks the door itself and returns the preview in its data (1.2, 1.3): a
+        // refusal here is rendered from that data, and its destinations are the ones the CLI
+        // would print for the same fixture, because they are computed by the same code.
+        const result = await installUseCase(makeContext(), { dir, targets: ids, scope, confirmed: false });
+        if (result.data.refusal) {
           const hint = legacyHint(scope);
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, ...(hint ? { hint } : {}), preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, ...(hint ? { hint } : {}), preview: { path: dir, target: targets, destinations: result.data.refusal.destinations } }, lines };
         }
-        // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
-        // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]);
-        return exit === EXIT.clean
-          ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
-          : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
+        lines.push(...result.lines);
+        return result.exit === EXIT.clean
+          ? { ok: true, exit: result.exit, data: { installed: dir, targets, scope }, lines }
+          : { ok: false, exit: result.exit, data: { error: `install exited ${result.exit}` }, lines };
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
@@ -192,57 +148,37 @@ export function createHubTools(deps: HubDeps) {
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
         const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
-        // The entry is read only for the refusal that names destinations; a granted call keeps the
-        // CLI's own error path, so a malformed lock reaches the caller as a sentence in `lines`.
-        const first = found[0]!;
-        const door = doorFor(first.scope);
-        if ("error" in door) return { ok: false, exit: EXIT.needsHuman, data: { error: door.error }, lines };
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: door.grant, fingerprints: door.fingerprints });
-        if (!answer.allowed) {
-          const hint = legacyHint(first.scope);
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, ...(hint ? { hint } : {}), preview: { name, destinations: answer.preview.destinations } }, lines };
-        }
-        for (const { scope } of found) {
-          const exit = await cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]);
-          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
+        // The first scope's refusal is the call's answer, rendered from the use case's data;
+        // a later scope's failure is an error, as it was when the CLI answered it. A malformed
+        // lock reaches the caller as a sentence in `lines`, through the use case's own refusal.
+        for (const [index, { scope }] of found.entries()) {
+          const result = await removeUseCase(makeContext(), { name, scope, confirmed: false });
+          if (result.data.refusal && index === 0) {
+            const hint = legacyHint(scope);
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: result.data.refusal.reason, ...(hint ? { hint } : {}), preview: { name, destinations: result.data.refusal.destinations } }, lines };
+          }
+          lines.push(...result.lines);
+          if (result.exit !== EXIT.clean) return { ok: false, exit: result.exit, data: { error: `remove exited ${result.exit}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
-        // A name can live in both locks now; reinstall into each root that holds it, so an update
-        // never writes a project artifact into the caller's home.
-        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
-        if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
-        // Decision 16: the new digest is read from the source the entry's ref points at, before
-        // anything is written, so an unchanged tree is answered rather than reinstalled.
-        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref)) }));
-        const from = plan.map((p) => p.from);
-        const to = plan.map((p) => p.to);
-        const unchanged = plan.every((p) => p.to === p.from);
-        if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        // D-33: the grant is read from the root each write lands in, so a project entry is not
-        // judged against the user root's grant — and one root's refusal does not stop the other.
-        for (const p of plan) {
-          if (p.to === p.from) continue;
-          const inputs = doorFor(p.scope);
-          if ("error" in inputs) return { ok: false, exit: EXIT.needsHuman, data: { error: inputs.error }, lines };
-          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: inputs.grant, fingerprints: inputs.fingerprints });
-          if (!door.allowed) {
-            const hint = legacyHint(p.scope);
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, ...(hint ? { hint } : {}), preview: { name, from, to } }, lines };
-          }
+        // The use case reads the new digest from the entry's ref, asks each scope's door once
+        // with the verb update and the source, and writes on those answers (1.2).
+        const result = await updateUseCase(makeContext(), { name });
+        if (result.exit === EXIT.missing) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
+        if (result.data.refusal) {
+          const hint = legacyHint(result.data.refusalScope ?? "user");
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: result.data.refusal.reason, ...(hint ? { hint } : {}), preview: { name, from: result.data.from, to: result.data.to } }, lines };
         }
-        for (const p of plan) {
-          if (p.to === p.from) continue;
-          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]);
-          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
-        }
-        return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
+        lines.push(...result.lines);
+        if (result.exit !== EXIT.clean) return { ok: false, exit: result.exit, data: { error: `update exited ${result.exit}` }, lines };
+        return { ok: true, exit: EXIT.clean, data: { name, from: result.data.from, to: result.data.to, unchanged: result.data.unchanged }, lines };
       }
-      case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `verify exited ${exit}` }, lines }; }
+      case "hub_verify": { const result = verifyUseCase(makeContext(), { scope: "all" }); lines.push(...result.lines); return { ok: result.exit === EXIT.clean, exit: result.exit, data: result.exit === EXIT.clean ? {} : { error: lines.join("; ") || `verify exited ${result.exit}` }, lines }; }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
-      case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${exit}` }, lines }; }
+      case "hub_doctor": { const result = doctorUseCase(makeContext(), { scope: "all" }); lines.push(...result.lines); return { ok: result.exit === EXIT.clean, exit: result.exit, data: result.exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${result.exit}` }, lines }; }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
   }
