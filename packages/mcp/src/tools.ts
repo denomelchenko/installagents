@@ -2,11 +2,11 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, StoreError, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { readMeta, readTree, StoreError, sourceTreeDigest, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
-import { canonical, readGrant } from "../../core/src/grant.js";
+import { canonical, readGrant, resolveGrantRecord, type Grant } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -61,8 +61,42 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
-  /** The grant that authorises a write, read from the root the write lands in; a damaged one throws. */
-  const grantAt = (scope: Scope = "user") => readGrant(join(stateDir(scope), "grant.json"));
+  /**
+   * The grant that authorises a write. The user scope reads its grant file; the project scope
+   * resolves the record the person issued into the user root, bound to this project's canonical
+   * path and to its source fingerprints (0.1, D1 variant B). A grant file inside the project is
+   * never read; a damaged record throws, and `call` turns the throw into a sentence.
+   */
+  const grantsDir = (): string => join(stateDir("user"), "grants");
+  const projectRecord = () => resolveGrantRecord(grantsDir(), canonical(deps.projectRoot));
+  const grantAt = (scope: Scope = "user"): Grant | null =>
+    scope === "user" ? readGrant(join(stateDir("user"), "grant.json")) : projectRecord()?.active.grant ?? null;
+  /**
+   * The door's inputs for one call: the grant, and — for an install, whose request carries a
+   * source — the granted root's current fingerprint. The CLI this tool drives re-checks with
+   * its own read before writing; this check is what lets a refusal name the reason here.
+   */
+  const doorFor = (scope: Scope, source?: string): { grant: Grant | null; fingerprints?: Record<string, string> } | { error: string } => {
+    const grant = grantAt(scope);
+    if (!grant?.digests || source === undefined) return { grant };
+    const root = grant.sources.find((r) => source === r || source.startsWith(`${r}/`));
+    if (!root || grant.digests[root] === undefined) return { grant, fingerprints: {} };
+    try {
+      return { grant, fingerprints: { [root]: sourceTreeDigest(root) } };
+    } catch (error) {
+      if (error instanceof StoreError) return { error: error.message };
+      throw error;
+    }
+  };
+  /**
+   * The sentence a project write owes the caller when the project carries a legacy grant file
+   * and no record governs it: migration is a terminal act, so the tool names the act instead of
+   * silently refusing (0.1).
+   */
+  const legacyHint = (scope: Scope): string | undefined =>
+    scope === "project" && grantAt("project") === null && existsSync(join(stateDir("project"), "grant.json"))
+      ? "this project carries a grant file that is never read; run installagents once in a terminal in this project to migrate it into the user root"
+      : undefined;
   /**
    * The destinations a write would touch in one root, which is what the refusal names.
    * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
@@ -138,9 +172,12 @@ export function createHubTools(deps: HubDeps) {
           }
         }
         const artifact = readArtifact(only);
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: grantAt(scope) });
+        const door = doorFor(scope, canonical(dir));
+        if ("error" in door) return { ok: false, exit: EXIT.needsHuman, data: { error: door.error }, lines };
+        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: door.grant, fingerprints: door.fingerprints });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
+          const hint = legacyHint(scope);
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, ...(hint ? { hint } : {}), preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
@@ -158,9 +195,12 @@ export function createHubTools(deps: HubDeps) {
         // The entry is read only for the refusal that names destinations; a granted call keeps the
         // CLI's own error path, so a malformed lock reaches the caller as a sentence in `lines`.
         const first = found[0]!;
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: grantAt(first.scope) });
+        const door = doorFor(first.scope);
+        if ("error" in door) return { ok: false, exit: EXIT.needsHuman, data: { error: door.error }, lines };
+        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: door.grant, fingerprints: door.fingerprints });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { name, destinations: answer.preview.destinations } }, lines };
+          const hint = legacyHint(first.scope);
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, ...(hint ? { hint } : {}), preview: { name, destinations: answer.preview.destinations } }, lines };
         }
         for (const { scope } of found) {
           const exit = await cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]);
@@ -185,9 +225,12 @@ export function createHubTools(deps: HubDeps) {
         // judged against the user root's grant — and one root's refusal does not stop the other.
         for (const p of plan) {
           if (p.to === p.from) continue;
-          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
+          const inputs = doorFor(p.scope);
+          if ("error" in inputs) return { ok: false, exit: EXIT.needsHuman, data: { error: inputs.error }, lines };
+          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: inputs.grant, fingerprints: inputs.fingerprints });
           if (!door.allowed) {
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, from, to } }, lines };
+            const hint = legacyHint(p.scope);
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, ...(hint ? { hint } : {}), preview: { name, from, to } }, lines };
           }
         }
         for (const p of plan) {

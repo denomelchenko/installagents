@@ -2,16 +2,19 @@ import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { Store, StoreError, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, listStore, readTree, readTreeRecordAt, sourceFiles, sourceTreeDigest, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
 import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
-import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
+import { GrantError, canonical, grantRecordId, issueGrantRecord, listGrantRecordIds, readGrant, resolveGrantRecord, revokeGrantRecords, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
+
+/** The largest source tree a single read will hold in memory, shared by install and grant issuance. */
+const TREE_CEILING = 64 * 1024 * 1024;
 
 export interface CliDeps {
   home: string;
@@ -208,8 +211,35 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * The grant is read for the scope a verb writes, and a file the door cannot parse is refused like a
    * malformed lock: one sentence, exit 5, never a stack trace. A read verb that does not write does
    * not read it, so a damaged grant does not cost visibility.
+   *
+   * Phase 0.1: the project scope reads no grant file the project carries. A grant.json inside the
+   * project was the hole the audit's first finding names — a cloned repository carried its own
+   * permission and the agent's writes into that project were authorised by the project itself.
+   * Project grants live as records in the user root instead (step 2, below).
    */
+  /**
+   * Phase 0.1 step 2: a project grant is a record in the user root's `grants/` directory, bound
+   * to this project's canonical path and to the fingerprint of its source at issuance (decision
+   * D1, variant B). The project itself still carries no readable grant; resolution looks only at
+   * records in the person's own root. A damaged record prints one sentence and answers
+   * `undefined`, which every writing verb treats as needsHuman for this scope alone.
+   */
+  const grantsDir = (): string => join(stateRoot(deps, "user"), "grants");
+  interface ProjectGrantInfo { grant: Grant; id: string; ignored: string[] }
+  const projectGrant = (): ProjectGrantInfo | null | undefined => {
+    try {
+      const resolved = resolveGrantRecord(grantsDir(), canonical(deps.projectRoot));
+      return resolved ? { grant: resolved.active.grant, id: resolved.active.id, ignored: resolved.ignored } : null;
+    } catch (error) {
+      if (error instanceof GrantError) { deps.out(error.message); return undefined; }
+      throw error;
+    }
+  };
   const grantAt = (which: Scope): Grant | null | undefined => {
+    if (which === "project") {
+      const info = projectGrant();
+      return info === undefined ? undefined : info?.grant ?? null;
+    }
     try {
       return readGrant(grantPath(deps, which));
     } catch (error) {
@@ -217,6 +247,67 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       throw error;
     }
   };
+  /**
+   * The door's inputs for one verb: the grant, and — when the verb carries a source and the
+   * grant binds sources by fingerprint — the source root's current fingerprint. Reading a tree
+   * that cannot be fingerprinted (a special file, an over-ceiling tree) is one sentence and
+   * `undefined`: the write is refused, never guessed at.
+   */
+  const doorFor = (which: Scope, source?: string): { grant: Grant | null; fingerprints?: Record<string, string> } | undefined => {
+    const grant = grantAt(which);
+    if (grant === undefined) return undefined;
+    if (!grant?.digests || source === undefined) return { grant };
+    const root = grant.sources.find((r) => source === r || source.startsWith(`${r}/`));
+    if (!root || grant.digests[root] === undefined) return { grant, fingerprints: {} };
+    try {
+      return { grant, fingerprints: { [root]: sourceTreeDigest(root, TREE_CEILING) } };
+    } catch (error) {
+      if (error instanceof StoreError) { deps.out(error.message); return undefined; }
+      throw error;
+    }
+  };
+  /**
+   * One-time migration of a legacy project grant, CLI and terminal only (0.1): a grant file the
+   * project carries is lifted into a record in the user root, fingerprinted as it stands, and
+   * left in place but ignored. The MCP server never migrates; a person runs the CLI once.
+   */
+  let migrationDone = false;
+  const migrateLegacyProjectGrant = (): void => {
+    if (migrationDone || scope !== "project") return;
+    migrationDone = true;
+    const legacy = legacyProjectGrant();
+    if (!existsSync(legacy)) return;
+    if (projectGrant()) return;                     // a record already governs this project
+    if (!(deps.isTTY ?? process.stdin.isTTY)) return;
+    let old: Grant | null;
+    try {
+      old = readGrant(legacy);
+    } catch {
+      return;                                        // a damaged legacy file is named by doctor, not migrated
+    }
+    if (!old) return;
+    const digests: Record<string, string> = {};
+    try {
+      for (const root of old.sources) digests[root] = sourceTreeDigest(root, TREE_CEILING);
+    } catch (error) {
+      if (error instanceof StoreError) { deps.out(error.message); return; }
+      throw error;
+    }
+    const id = issueGrantRecord(grantsDir(), { ...old, project: canonical(deps.projectRoot), digests });
+    deps.out(`migrated the project grant from ${legacy} into the user root (record ${id}); the file in the project is never read`);
+  };
+  /** The `.gitignore` block offered once, at the first project write (0.1). */
+  const offerGitignore = (): void => {
+    const gitignore = join(deps.projectRoot, ".gitignore");
+    const held = existsSync(gitignore) ? readFileSync(gitignore, "utf8") : "";
+    if (held.includes(".installagents/state.json")) return;
+    deps.out("keep the hub's working files out of git; add to .gitignore:");
+    deps.out(".installagents/state.json");
+    deps.out(".installagents/journal.jsonl");
+    deps.out(".installagents/store/");
+  };
+  /** The grant file a project may carry in its own tree. Never read; `doctor` names it instead. */
+  const legacyProjectGrant = (): string => join(deps.projectRoot, ".installagents", "grant.json");
   /** The grant in words, one line, for `doctor`. */
   const grantWords = (value: Grant | null, which: Scope): string => {
     if (!value) return `grant (${which}): none; every write needs --confirm`;
@@ -260,6 +351,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * files already written from the undo each write returns.
    */
   const installServer = async (name: string, dir: string, files: TreeFile[], server: McpServer, targets: string[]): Promise<number> => {
+    const firstProjectWrite = scope === "project" && !existsSync(lockFile);
     const opts = { home: deps.home, projectRoot: deps.projectRoot };
     const sites: { id: string; site: ConfigTarget }[] = [];
     for (const id of targets) {
@@ -273,7 +365,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const source = canonical(resolve(dir));
     const grant = grantAt(scope);
     if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+    // When the granted root is the artifact itself, the fingerprint comes from the files already
+    // read for this install: one read serves the check and the write (0.1).
+    let fingerprints: Record<string, string> | undefined;
+    if (grant?.digests?.[source] !== undefined) {
+      fingerprints = { [source]: treeDigest(sourceFiles(files)) };
+    } else {
+      const door = doorFor(scope, source);
+      if (door === undefined) return EXIT.needsHuman;
+      fingerprints = door.fingerprints;
+    }
+    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant, fingerprints });
     if (!answer.allowed) {
       deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
       if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -300,6 +402,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const digest = treeDigest(files);
         const store = new Store(join(stateRoot(deps, scope), "store"));
         store.putTree(files);
+        if (grant?.digests?.[source] !== undefined && grant.digests[source] !== treeDigest(sourceFiles(files))) {
+          throw new StoreError("the tree that reached the store does not match the fingerprint the grant was issued against; nothing was installed");
+        }
         const meta = readMetadata(files);
         store.putMeta(digest, meta);
         const applied: Array<() => void> = [];
@@ -315,6 +420,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
         };
         writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+        if (firstProjectWrite) offerGitignore();
         deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
         return EXIT.clean;
       });
@@ -355,9 +461,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.needsHuman;
     }
     const destinations = present.map(({ site }) => site.file);
-    const grant = grantAt(scope);
-    if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
+    const door = doorFor(scope);
+    if (door === undefined) return EXIT.needsHuman;
+    const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant: door.grant, fingerprints: door.fingerprints });
     if (!answer.allowed) {
       deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
       if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -382,9 +488,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const repairServer = async (name: string, entry: LockEntry): Promise<number> => {
     const expected = expectedEntries(entry);
     if (!expected) { deps.out(`the store cannot replay ${name}; reinstall from a source`); return EXIT.needsHuman; }
-    const grant = grantAt(scope);
-    if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
+    const door = doorFor(scope);
+    if (door === undefined) return EXIT.needsHuman;
+    const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant: door.grant, fingerprints: door.fingerprints });
     if (!answer.allowed) {
       deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
       if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -410,7 +516,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
   // D-38: the most an install will read from its source before refusing.
-  const INSTALL_CEILING = 64 * 1024 * 1024;
+  const INSTALL_CEILING = TREE_CEILING;
 
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
@@ -452,11 +558,25 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "authorize": {
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
+        const record = flag("--record");
+        if (record !== undefined) {
+          const removed = revokeGrantRecords(grantsDir(), record);
+          deps.out(removed ? `revoked the grant record ${record.replace(/\.json$/, "")}` : `no grant record matches ${record}`);
+          return EXIT.clean;
+        }
+        if (scope === "project") {
+          const removed = revokeGrantRecords(grantsDir(), canonical(deps.projectRoot));
+          deps.out(removed ? `revoked ${removed} grant record${removed === 1 ? "" : "s"} for ${canonical(deps.projectRoot)}` : `no grant record for ${canonical(deps.projectRoot)}`);
+          return EXIT.clean;
+        }
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
         rmSync(file, { force: true });
         deps.out(`revoked the grant at ${file}`);
         return EXIT.clean;
       }
+      // A terminal run of authorize is one of the two moments a legacy project grant migrates
+      // (0.1); the issuing path below then replaces the migrated record if the person reissues.
+      migrateLegacyProjectGrant();
       // A grant is a person's decision: an automated call can never write one through this verb.
       if (!(deps.isTTY ?? process.stdin.isTTY)) {
         deps.out("authorize requires a terminal: a grant is a person's decision, not an automated call");
@@ -493,6 +613,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         rl.close();
       }
       if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
+      if (scope === "project") {
+        // A project grant binds the source as it stands (0.1): the fingerprint is taken now, at
+        // issuance, and a tree that cannot be fingerprinted is refused here rather than per use.
+        let fingerprint: string;
+        try {
+          fingerprint = sourceTreeDigest(root, TREE_CEILING);
+        } catch (error) {
+          if (!(error instanceof StoreError)) throw error;
+          deps.out(error.message);
+          return EXIT.needsHuman;
+        }
+        const value: Grant = {
+          version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt,
+          grantedAt: new Date().toISOString(), project: canonical(deps.projectRoot), digests: { [root]: fingerprint },
+        };
+        const id = issueGrantRecord(grantsDir(), value);
+        deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`}) for project ${canonical(deps.projectRoot)} (record ${id})`);
+        deps.out("the grant is bound to the source as it stands; changing the source ends it until it is reissued");
+        return EXIT.clean;
+      }
       const value: Grant = { version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt, grantedAt: new Date().toISOString() };
       writeGrant(file, value);
       deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
@@ -500,6 +640,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "install": {
+      migrateLegacyProjectGrant();
+      const firstProjectWrite = scope === "project" && !existsSync(lockFile);
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
@@ -566,8 +708,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const source = canonical(resolve(dir));
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
+      // A grant that binds this source by fingerprint reads the tree before the door, because the
+      // fingerprint is computed from the install's own read: one read serves the check and the
+      // write, so the tree cannot change between them (0.1). Any other grant keeps the door
+      // first, and the tree is read only after it answers.
+      let preRead: TreeFile[] | undefined;
+      let fingerprints: Record<string, string> | undefined;
+      if (grant?.digests?.[source] !== undefined) {
+        preRead = readTree(dir, INSTALL_CEILING);
+        fingerprints = { [source]: treeDigest(sourceFiles(preRead)) };
+      } else {
+        const door = doorFor(scope, source);
+        if (door === undefined) return EXIT.needsHuman;
+        fingerprints = door.fingerprints;
+      }
       // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant, fingerprints });
       if (!answer.allowed) {
         deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
         if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -576,8 +732,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       grantedLine(answer.by, "install", source, targets);
       // The door has answered, so the tree is read now and not before: this is the memory the refusal
-      // above no longer spends.
-      const files = readTree(dir, INSTALL_CEILING);
+      // above no longer spends. A fingerprint-bound install already holds its read.
+      const files = preRead ?? readTree(dir, INSTALL_CEILING);
       const root = resolve(dir);
       for (const f of files) {
         if (f.mode !== "symlink") continue;
@@ -626,6 +782,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
           const store = new Store(join(stateRoot(deps, scope), "store"));
           store.putTree(files);
+          if (grant?.digests?.[source] !== undefined && grant.digests[source] !== treeDigest(sourceFiles(files))) {
+            throw new StoreError("the tree that reached the store does not match the fingerprint the grant was issued against; nothing was installed");
+          }
           // What the tree declares about itself, read once at install: the axes never re-parse.
           const meta = readMetadata(files);
           store.putMeta(digest, meta);
@@ -657,6 +816,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // would name bytes nothing can remove.
           writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
           for (const { dest } of applied) commitIntent(statePath(deps, scope), dest, digest);
+          if (firstProjectWrite) offerGitignore();
           deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
           return EXIT.clean;
           } catch (error) {
@@ -705,6 +865,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "remove": {
+      migrateLegacyProjectGrant();
       const name = rest[0];
       if (!name) { deps.out("remove requires an artifact name"); return EXIT.needsHuman; }
       if (refused(() => assertArtifactName(name, "remove"))) return EXIT.needsHuman;
@@ -757,9 +918,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target)) === entry.digest)
         .map((r) => r.target);
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
-      const grant = grantAt(scope);
-      if (grant === undefined) return EXIT.needsHuman;
-      const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
+      const door = doorFor(scope);
+      if (door === undefined) return EXIT.needsHuman;
+      const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant: door.grant, fingerprints: door.fingerprints });
       if (!answer.allowed) {
         deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
         if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -784,9 +945,44 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!rows) return EXIT.needsHuman;
       const grantScopes: readonly Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
       for (const which of grantScopes) {
+        if (which === "project") {
+          const info = projectGrant();
+          if (info === undefined) return EXIT.needsHuman;
+          if (!info) { deps.out(grantWords(null, "project")); continue; }
+          const value = info.grant;
+          const until = value.expiresAt === null
+            ? "until revoked"
+            : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
+          deps.out(`grant (project): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}, bound to ${value.project} (record ${info.id})`);
+          for (const ignored of info.ignored) deps.out(`grant (project): record ${ignored} is ignored; only the newest record for this project is in force`);
+          continue;
+        }
         const value = grantAt(which);
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
+      }
+      // A grant file inside the project is never read (0.1): saying so plainly is what
+      // turns a silent no-op into an instruction the person can act on.
+      if (grantScopes.includes("project") && existsSync(legacyProjectGrant())) {
+        deps.out(projectGrant()
+          ? `grant (project): the grant file inside the project at ${legacyProjectGrant()} is never read; the record in the user root governs this project`
+          : `grant (project): the grant file inside the project at ${legacyProjectGrant()} is never read and has no effect; a grant for this project is issued from a terminal with authorize --project`);
+      }
+      // Permissions are part of the boundary (0.1, D8): the state root and the records in it are
+      // the person's own, and a wider mode is named here. Doctor reports; it does not tighten.
+      {
+        const userRoot = stateRoot(deps, "user");
+        const warn = (path: string, what: string): void => {
+          const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+          if (mode !== undefined && (mode & 0o077) !== 0) {
+            deps.out(`permissions: ${path} is 0${(mode & 0o777).toString(8)}; ${what} is created 0${what === "the state root" || what === "the grants directory" ? "700" : "600"} and should not be readable by other users`);
+          }
+        };
+        warn(userRoot, "the state root");
+        warn(grantPath(deps, "user"), "a grant file");
+        warn(grantsDir(), "the grants directory");
+        for (const id of listGrantRecordIds(grantsDir())) warn(join(grantsDir(), `${id}.json`), "a grant record");
+        for (const digest of listStore(join(userRoot, "store")).meta) warn(join(userRoot, "store", "meta", `${digest}.json`), "a meta record");
       }
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.
@@ -810,6 +1006,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing;
     }
     case "repair": {
+      migrateLegacyProjectGrant();
       const name = rest[0];
       if (!name) { deps.out("repair requires an artifact name"); return EXIT.needsHuman; }
       const entry = locks[scope].entries.find((e) => e.name === name);
@@ -864,9 +1061,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       // Same floor as install: the destinations are named, nothing is replaced until the call says so.
-      const grant = grantAt(scope);
-      if (grant === undefined) return EXIT.needsHuman;
-      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
+      const door = doorFor(scope);
+      if (door === undefined) return EXIT.needsHuman;
+      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant: door.grant, fingerprints: door.fingerprints });
       if (!answer.allowed) {
         deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
         if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
@@ -985,7 +1182,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
+      deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke [--record <id>]] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
       return EXIT.needsHuman;
   }
   } catch (error) {

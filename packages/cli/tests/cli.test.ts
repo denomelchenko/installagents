@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
-import { canonical } from "../../core/src/grant.js";
+import { canonical, grantRecordId, issueGrantRecord } from "../../core/src/grant.js";
 import { recordIntent } from "../../core/src/state.js";
+import { sourceTreeDigest, treeDigest } from "../../core/src/store.js";
 import { EXIT, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -431,7 +433,9 @@ describe("cli", () => {
     writeFileSync(skill, "tampered");
     w.lines = [];
     expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain(`the stored tree no longer matches ${w.name}'s digest`);
+    // 0.2: the refusal now lands at the read — a blob whose bytes do not hash to its name is
+    // refused by the store itself, before the tree comparison this case used to reach.
+    expect(w.lines.join("\n")).toContain("the store cannot replay");
     expect(readFileSync(skill, "utf8")).toBe("tampered");
   });
 
@@ -1224,6 +1228,24 @@ describe("the grant", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
+  // Phase 0.1, the PoC fixture: a repository that arrives carrying its own grant used to
+  // authorise writes into that very project (audit finding 1). The file is never read now:
+  // a project-scope write the person has not authorised writes zero bytes.
+  it("never reads a grant the project itself carries", async () => {
+    const w = world();
+    writeGrantFile(w, { sources: [w.skill], targets: ["codex"], operations: ["install", "remove", "repair", "update"] }, "project");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(false);
+  });
+
+  it("doctor says plainly that a grant file inside the project has no effect", async () => {
+    const w = world();
+    writeGrantFile(w, {}, "project");
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("never read");
+  });
+
   it("refuses a symlink that resolves outside the granted root", async () => {
     const w = world();
     const root = mkdtempSync(join(tmpdir(), "granted-"));
@@ -1338,6 +1360,217 @@ describe("authorize at a terminal", () => {
     expect(existsSync(grantPath(w))).toBe(false);
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+  });
+});
+
+describe("project grant records (0.1)", () => {
+  const terminal = (w: World, answer: () => string) => ({ ...deps(w), isTTY: true, ask: async () => answer() });
+  const grantsDir = (w: World): string => join(w.home, ".installagents", "grants");
+  const authorizeProject = async (w: World): Promise<number> =>
+    runCli(["authorize", "--source", w.skill, "--targets", "codex", "--operations", "install,update", "--project"], terminal(w, () => w.skill));
+  const projectDest = (w: World): string => join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md");
+
+  it("authorize --project writes a record in the user root only, and install obeys it", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    const records = readdirSync(grantsDir(w)).filter((n) => n.endsWith(".json"));
+    expect(records).toHaveLength(1);
+    expect(existsSync(join(w.projectRoot, ".installagents", "grant.json"))).toBe(false);
+    expect(w.lines.join("\n")).toContain(`for project ${canonical(w.projectRoot)} (record ${records[0]!.replace(/\.json$/, "")})`);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("authorised by grant");
+    expect(readFileSync(projectDest(w), "utf8")).toBe("# demo");
+  });
+
+  it("a record bound to one project does not open another", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    const other = { ...w, projectRoot: mkdtempSync(join(tmpdir(), "proj-b-")) };
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(other))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(other.projectRoot, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("content swapped under the granted path is refused; generated content is not a change", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    mkdirSync(join(w.skill, ".git", "objects"), { recursive: true });
+    writeFileSync(join(w.skill, ".git", "objects", "aa"), "a commit the owner made");
+    mkdirSync(join(w.skill, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(w.skill, "node_modules", "dep", "index.js"), "module.exports = 1");
+    writeFileSync(join(w.skill, "package-lock.json"), "{ \"lockfileVersion\": 3 }");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# swapped");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("changed since the grant was issued");
+    expect(existsSync(projectDest(w))).toBe(false);
+  });
+
+  it("the newest record governs; doctor names the ignored one", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    const project = canonical(w.projectRoot);
+    const older = grantRecordId(project, "2020-01-01T00:00:00.000Z");
+    writeFileSync(join(grantsDir(w), `${older}.json`), `${JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: [], expiresAt: null,
+      grantedAt: "2020-01-01T00:00:00.000Z", project, digests: { [canonical(w.skill)]: sourceTreeDigest(canonical(w.skill)) },
+    }, null, 2)}\n`);
+    // The older record allows nothing; the install succeeds only if the newer record governs.
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["doctor", "--scope", "project"], deps(w))).not.toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`record ${older} is ignored`);
+    expect(w.lines.join("\n")).toContain(`bound to ${project} (record `);
+  });
+
+  it("a damaged record closes the project scope and leaves the user scope working", async () => {
+    const w = world();
+    mkdirSync(grantsDir(w), { recursive: true });
+    const broken = grantRecordId(canonical(w.projectRoot), "2026-12-01T00:00:00.000Z");
+    writeFileSync(join(grantsDir(w), `${broken}.json`), "{ not json");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot read the grant record");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+  });
+
+  it("revokes by record id and by project path", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    const id = readdirSync(grantsDir(w))[0]!.replace(/\.json$/, "");
+    expect(await runCli(["authorize", "--revoke", "--record", id], deps(w))).toBe(EXIT.clean);
+    expect(readdirSync(grantsDir(w)).filter((n) => n.endsWith(".json"))).toEqual([]);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    expect(await runCli(["authorize", "--revoke", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(readdirSync(grantsDir(w)).filter((n) => n.endsWith(".json"))).toEqual([]);
+  });
+
+  it("reissue leaves exactly one record for the project", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    expect(readdirSync(grantsDir(w)).filter((n) => n.endsWith(".json"))).toHaveLength(1);
+  });
+
+  it("migrates a legacy project grant once, from a terminal CLI run", async () => {
+    const w = world();
+    const legacy = join(w.projectRoot, ".installagents", "grant.json");
+    mkdirSync(dirname(legacy), { recursive: true });
+    writeFileSync(legacy, JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install", "remove"],
+      expiresAt: null, grantedAt: "2026-10-01T00:00:00.000Z",
+    }));
+    const d = { ...deps(w), isTTY: true };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], d)).toBe(EXIT.clean);
+    expect(w.lines.filter((l) => l.includes("migrated the project grant"))).toHaveLength(1);
+    expect(readdirSync(grantsDir(w)).filter((n) => n.endsWith(".json"))).toHaveLength(1);
+    expect(existsSync(legacy)).toBe(true);   // left in place, ignored
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--project"], d)).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain("migrated the project grant");
+  });
+
+  it("records and their directory are born private, and doctor warns when they are not", async () => {
+    const w = world();
+    expect(await authorizeProject(w)).toBe(EXIT.clean);
+    expect(statSync(grantsDir(w)).mode & 0o777).toBe(0o700);
+    const record = join(grantsDir(w), readdirSync(grantsDir(w))[0]!);
+    expect(statSync(record).mode & 0o777).toBe(0o600);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(statSync(join(w.home, ".installagents")).mode & 0o777).toBe(0o700);
+    chmodSync(record, 0o644);
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("permissions:");
+    expect(w.lines.join("\n")).toContain(record);
+  });
+
+  it("offers the .gitignore block at the first project write, and not when it is already there", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(".installagents/state.json");
+    expect(w.lines.join("\n")).toContain(".installagents/journal.jsonl");
+    expect(w.lines.join("\n")).toContain(".installagents/store/");
+    const w2 = world();
+    writeFileSync(join(w2.projectRoot, ".gitignore"), ".installagents/state.json\n");
+    expect(await runCli(["install", w2.skill, "--target", "codex", "--confirm", "--project"], deps(w2))).toBe(EXIT.clean);
+    expect(w2.lines.join("\n")).not.toContain("add to .gitignore");
+  });
+
+  it("refuses to issue a project grant over a source that cannot be fingerprinted", async () => {
+    const w = world();
+    spawnSync("mkfifo", [join(w.skill, "pipe")]);
+    const exit = await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], terminal(w, () => w.skill));
+    expect(exit).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("not a file, a directory or a link");
+    expect(existsSync(grantsDir(w))).toBe(false);
+  });
+
+  it("issueGrantRecord is the same writer the CLI uses", async () => {
+    const w = world();
+    const project = canonical(w.projectRoot);
+    const id = issueGrantRecord(grantsDir(w), {
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install"], expiresAt: null,
+      grantedAt: "2026-12-01T00:00:00.000Z", project, digests: { [canonical(w.skill)]: sourceTreeDigest(canonical(w.skill)) },
+    });
+    expect(id).toBe(grantRecordId(project, "2026-12-01T00:00:00.000Z"));
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+  });
+});
+
+describe("forged store records (0.2)", () => {
+  it("repair refuses a forged lock and store pair and writes nothing outside the destination", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    const root = join(w.projectRoot, ".installagents");
+    const lockFile = join(root, "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: Record<string, unknown>[] };
+    const storeRoot = join(root, "store");
+    const blobDigest = createHash("sha256").update("pwned").digest("hex");
+    writeFileSync(join(storeRoot, "blobs", blobDigest), "pwned");
+    // The pair agrees with itself: the lock's digest is the forged record's tree digest, so only
+    // path validation stands between this record and a write outside the destination.
+    const forgedDigest = treeDigest([{ path: "../evil.txt", mode: "file", content: new TextEncoder().encode("pwned") }]);
+    writeFileSync(join(storeRoot, "trees", forgedDigest), JSON.stringify([{ path: "../evil.txt", mode: "file", digest: blobDigest }]));
+    lock.entries[0]!.digest = forgedDigest;
+    writeFileSync(lockFile, JSON.stringify(lock, null, 2));
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("cannot replay");
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", "evil.txt"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, "evil.txt"))).toBe(false);
+  });
+});
+
+describe("service files and symlinks (0.3)", () => {
+  const plantLockLink = (root: string): string => {
+    const dir = join(root, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const outside = join(root, "outside-lock.json");
+    writeFileSync(outside, JSON.stringify({ version: 1, entries: [] }, null, 2));
+    symlinkSync(outside, join(dir, "lock.json"));
+    return outside;
+  };
+
+  it("refuses to write the user lock through a symlink; the outside file stays intact", async () => {
+    const w = world();
+    const outside = plantLockLink(w.home);
+    const before = readFileSync(outside, "utf8");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("symlink");
+    expect(readFileSync(outside, "utf8")).toBe(before);
+  });
+
+  it("refuses to write the project lock through a symlink; the outside file stays intact", async () => {
+    const w = world();
+    const outside = plantLockLink(w.projectRoot);
+    const before = readFileSync(outside, "utf8");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("symlink");
+    expect(readFileSync(outside, "utf8")).toBe(before);
   });
 });
 

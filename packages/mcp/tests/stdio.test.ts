@@ -6,6 +6,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createMcpServer } from "../src/stdio.js";
 import { createHubTools } from "../src/tools.js";
+import { canonical, issueGrantRecord } from "../../core/src/grant.js";
+import { sourceTreeDigest } from "../../core/src/store.js";
 
 // D-33: a wire call has no confirmation of its own, so a write needs a grant a person wrote. These
 // cases are about the transport, not the authority, so each grants what it is about to install.
@@ -16,6 +18,19 @@ function grantAt(home: string, sources: string[]) {
     version: 1, sources, targets: ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"],
     operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
   }, null, 2));
+}
+
+// Phase 0.1 step 2: a project grant over the wire is a record in the user root, bound to the
+// project's canonical path and to the source fingerprint, written through the core writer.
+function projectGrantAt(home: string, projectRoot: string, sources: string[]) {
+  const digests: Record<string, string> = {};
+  for (const s of sources) digests[canonical(s)] = sourceTreeDigest(canonical(s));
+  issueGrantRecord(join(home, ".installagents", "grants"), {
+    version: 1, sources: sources.map(canonical),
+    targets: ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"],
+    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    project: canonical(projectRoot), digests,
+  });
 }
 
 /** The list half of a real client connection, which is the only way to read the registered schemas. */
@@ -88,12 +103,14 @@ describe("mcp stdio server", () => {
     await client.close();
   });
 
+  // Phase 0.1 step 2: over the wire the project install answers to the grant record in the
+  // user root bound to this project; a grant file in the project itself is still never read.
   it("advertises the project argument and honours it over the wire", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
-    grantAt(projectRoot, [skill]);
+    projectGrantAt(home, projectRoot, [skill]);
     const server = createMcpServer({ home, projectRoot });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
