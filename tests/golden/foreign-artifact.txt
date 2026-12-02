@@ -1,0 +1,6 @@
+$ installagents list
+--- stdout ---
+  foreign-skill	claude-code	copy
+--- stderr ---
+
+--- exit code: 0
