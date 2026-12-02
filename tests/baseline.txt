@@ -1,7 +1,8 @@
 # installagents test baseline
 # Generated 2026-12-02 with: pnpm exec vitest list (vitest 2.1.9), one test per line.
 # Source tree: github.com/denomelchenko/installagents master d912286f505505521be69acc9e9f785825129aab
-# Count: 369 tests in 17 files. Verification run at generation time: 369 passed, 0 failed.
+# Regenerated at the end of Phase 0 (branch phase-0): the baseline only grows.
+# Count: 411 tests in 19 files. Verification run at generation time: 411 passed, 0 failed.
 packages/adapters/tests/adapters.golden.test.ts > golden targets > claude-code user scope
 packages/adapters/tests/adapters.golden.test.ts > golden targets > codex user scope
 packages/adapters/tests/adapters.golden.test.ts > golden written shape > claude-code user scope writes only its own tree
@@ -21,6 +22,9 @@ packages/adapters/tests/adapters.golden.test.ts > golden written shape > openhan
 packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > claude-code refuses a symlink that escapes the destination
 packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > codex refuses a symlink that escapes the destination
 packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > still writes a symlink that resolves inside the destination
+packages/adapters/tests/factory.test.ts > materialize containment (0.2) > writes a nested tree inside the destination
+packages/adapters/tests/factory.test.ts > materialize containment (0.2) > refuses a file path that leaves the destination
+packages/adapters/tests/factory.test.ts > materialize containment (0.2) > refuses a link chain whose last link leaves the destination
 packages/adapters/tests/matrix.test.ts > adapter matrix > covers seven harnesses
 packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code user target ends with .claude/skills
 packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code project target ends with .claude/skills
@@ -86,6 +90,19 @@ packages/core/tests/config.test.ts > toml config > replaces its own table withou
 packages/core/tests/config.test.ts > toml config > keeps a CRLF file's line endings when it replaces its own table
 packages/core/tests/config.test.ts > toml config > refuses a file that does not parse
 packages/core/tests/config.test.ts > toml config > removes its own table
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > does not move when generated content changes, and moves when content does
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > agrees with the fingerprint view of a plain read of the same tree
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a special file with one sentence instead of hanging on it
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a source over the ceiling at issuance, not per use
+packages/core/tests/grant.test.ts > project grant records (0.1) > issues into the user root's grants directory, private from birth
+packages/core/tests/grant.test.ts > project grant records (0.1) > reissue replaces the record for the same project
+packages/core/tests/grant.test.ts > project grant records (0.1) > the newest of two records for one path is in force, the other is named ignored
+packages/core/tests/grant.test.ts > project grant records (0.1) > a damaged record closes its own project's scope and no other
+packages/core/tests/grant.test.ts > project grant records (0.1) > revokes by record id and by project path
+packages/core/tests/grant.test.ts > project grant records (0.1) > reads back what was issued, fingerprints included
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > allows when the source still hashes to the issued fingerprint
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses on the source axis when the tree changed after issuance
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses when no fingerprint was supplied for a bound source
 packages/core/tests/lock.test.ts > assertNoDates > accepts a clean lock and the strings that only look like a date
 packages/core/tests/lock.test.ts > assertNoDates > refuses the `...At` entry keys it has always refused
 packages/core/tests/lock.test.ts > assertNoDates > refuses an entry key named `at`
@@ -94,6 +111,7 @@ packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant i
 packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant at the lock's own top level, naming the field
 packages/core/tests/lock.test.ts > writeLock and readLock > refuses to write a lock that carries a date
 packages/core/tests/lock.test.ts > writeLock and readLock > reports a malformed lock as a sentence, not a parse error
+packages/core/tests/lock.test.ts > writeLock and readLock > refuses a lock whose entry digest is not a sha256 digest
 packages/core/tests/lock.test.ts > writeLock and readLock > round-trips a clean lock and carries no dates
 packages/core/tests/lock.test.ts > writeLock and readLock > keeps the mode of the lock it replaces
 packages/core/tests/lock.test.ts > assertArtifactName > refuses a name that is not one path segment
@@ -151,8 +169,14 @@ packages/core/tests/store.test.ts > Store > detects a same-size substitution
 packages/core/tests/store.test.ts > Store > records a tree per file so a repair can replay it
 packages/core/tests/store.test.ts > Store > lists every record it holds, whether or not a lock names it
 packages/core/tests/store.test.ts > Store > names the file when a meta record cannot be read
-packages/core/tests/store.test.ts > Store > writes through a file-level symlink and leaves the link in place
+packages/core/tests/store.test.ts > Store > refuses to write through a file-level symlink
+packages/core/tests/store.test.ts > Store > refuses a dangling symlink as the destination too
 packages/core/tests/store.test.ts > Store > reports a record it cannot read as that, not as bad JSON
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a digest that is not sha256 hex before it becomes a path
+packages/core/tests/store.test.ts > record paths and digests (0.2) > verifies a blob against its name on every read
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a tree record whose paths leave the destination
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a special file in any tree read, not only in a source read
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a file name carrying a newline
 packages/cli/tests/cli.test.ts > documents the scope flag on every writing verb
 packages/cli/tests/cli.test.ts > remove --scope project removes the project copy, not the user one
 packages/cli/tests/cli.test.ts > a writing verb refuses --scope all instead of guessing a root
@@ -233,6 +257,8 @@ packages/cli/tests/cli.test.ts > the grant > refuses a target the grant does not
 packages/cli/tests/cli.test.ts > the grant > refuses an operation the grant does not name
 packages/cli/tests/cli.test.ts > the grant > refuses an expired grant and names the instant
 packages/cli/tests/cli.test.ts > the grant > a project grant does not authorise a user-scope write
+packages/cli/tests/cli.test.ts > the grant > never reads a grant the project itself carries
+packages/cli/tests/cli.test.ts > the grant > doctor says plainly that a grant file inside the project has no effect
 packages/cli/tests/cli.test.ts > the grant > refuses a symlink that resolves outside the granted root
 packages/cli/tests/cli.test.ts > the grant > revocation by deleting the file stops the next write
 packages/cli/tests/cli.test.ts > the grant > authorize refuses without a terminal and writes nothing
@@ -243,6 +269,21 @@ packages/cli/tests/cli.test.ts > authorize at a terminal > writes the grant the 
 packages/cli/tests/cli.test.ts > authorize at a terminal > refuses a bare date as an expiry and writes no grant
 packages/cli/tests/cli.test.ts > authorize at a terminal > refuses a mismatched answer and writes nothing
 packages/cli/tests/cli.test.ts > authorize at a terminal > revokes without a terminal, and the next write refuses again
+packages/cli/tests/cli.test.ts > project grant records (0.1) > authorize --project writes a record in the user root only, and install obeys it
+packages/cli/tests/cli.test.ts > project grant records (0.1) > a record bound to one project does not open another
+packages/cli/tests/cli.test.ts > project grant records (0.1) > content swapped under the granted path is refused; generated content is not a change
+packages/cli/tests/cli.test.ts > project grant records (0.1) > the newest record governs; doctor names the ignored one
+packages/cli/tests/cli.test.ts > project grant records (0.1) > a damaged record closes the project scope and leaves the user scope working
+packages/cli/tests/cli.test.ts > project grant records (0.1) > revokes by record id and by project path
+packages/cli/tests/cli.test.ts > project grant records (0.1) > reissue leaves exactly one record for the project
+packages/cli/tests/cli.test.ts > project grant records (0.1) > migrates a legacy project grant once, from a terminal CLI run
+packages/cli/tests/cli.test.ts > project grant records (0.1) > records and their directory are born private, and doctor warns when they are not
+packages/cli/tests/cli.test.ts > project grant records (0.1) > offers the .gitignore block at the first project write, and not when it is already there
+packages/cli/tests/cli.test.ts > project grant records (0.1) > refuses to issue a project grant over a source that cannot be fingerprinted
+packages/cli/tests/cli.test.ts > project grant records (0.1) > issueGrantRecord is the same writer the CLI uses
+packages/cli/tests/cli.test.ts > forged store records (0.2) > repair refuses a forged lock and store pair and writes nothing outside the destination
+packages/cli/tests/cli.test.ts > service files and symlinks (0.3) > refuses to write the user lock through a symlink; the outside file stays intact
+packages/cli/tests/cli.test.ts > service files and symlinks (0.3) > refuses to write the project lock through a symlink; the outside file stays intact
 packages/cli/tests/cli.test.ts > the durable record > answers a damaged state with one sentence, and no stack trace
 packages/cli/tests/cli.test.ts > the durable record > answers a damaged export manifest with a sentence
 packages/cli/tests/cli.test.ts > the durable record > exports one row and one page per name when both scopes hold it
@@ -284,6 +325,8 @@ packages/mcp/tests/stdio.test.ts > mcp stdio server > answers a blocked destinat
 packages/mcp/tests/tools.test.ts > mcp tools > exposes eight router-style tools
 packages/mcp/tests/tools.test.ts > mcp tools > allows a project install when both roots are one directory
 packages/mcp/tests/tools.test.ts > mcp tools > refuses a second root for a name it already holds, and names the root
+packages/mcp/tests/tools.test.ts > mcp tools > ignores a grant the project itself carries
+packages/mcp/tests/tools.test.ts > mcp tools > never migrates a legacy project grant itself
 packages/mcp/tests/tools.test.ts > mcp tools > installs, searches, inspects with trust axes, lists and verifies
 packages/mcp/tests/tools.test.ts > mcp tools > removes what a project-only grant installed
 packages/mcp/tests/tools.test.ts > mcp tools > removes an artifact that lives in the project root
