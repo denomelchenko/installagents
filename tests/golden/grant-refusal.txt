@@ -1,0 +1,7 @@
+$ installagents install $FIXTURE/grant-refusal/demo-skill --target claude-code
+--- stdout ---
+would install demo-skill into $FIXTURE/grant-refusal/home/.claude/skills/demo-skill
+nothing was written; the lock is $FIXTURE/grant-refusal/home/.installagents/lock.json. rerun with --confirm to write
+--- stderr ---
+
+--- exit code: 5

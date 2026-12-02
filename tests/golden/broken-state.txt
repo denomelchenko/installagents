@@ -1,0 +1,6 @@
+$ installagents verify
+--- stdout ---
+cannot read the record at $FIXTURE/broken-state/home/.installagents/state.json: it is not valid JSON
+--- stderr ---
+
+--- exit code: 5
