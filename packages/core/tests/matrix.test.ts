@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,23 @@ function seed(): string {
 }
 
 describe("buildMatrix", () => {
+  // D-59: one directory the hub cannot read must not remove the whole view. The row carries the
+  // failure — a foreign directory over the ceiling is "unreadable", not a crash for every other row.
+  it("carries an unreadable row instead of throwing out of the matrix", () => {
+    const home = seed();
+    const big = join(home, ".agents", "skills", "big");
+    mkdirSync(big, { recursive: true });
+    writeFileSync(join(big, "SKILL.md"), "# big");
+    writeFileSync(join(big, "blob.bin"), "");
+    truncateSync(join(big, "blob.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync only
+    const rows = buildMatrix(adapters, { home, locks: { user: null, project: null } });
+    const row = rows.find((r) => r.name === "big")!;
+    expect(row.state).toBe("unreadable");
+    expect(row.origin).toBe("foreign");
+    expect(String(row.reason)).toMatch(/larger than/);
+    expect(rows.find((r) => r.name === "foreign")!.state).toBe("copy");
+  });
+
   it("marks skills the hub did not install as foreign", () => {
     const rows = buildMatrix(adapters, { home: seed(), locks: { user: null, project: null } });
     const row = rows.find((r) => r.name === "foreign")!;

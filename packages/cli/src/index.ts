@@ -4,7 +4,7 @@ import type { Dirent } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
+import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
@@ -822,7 +822,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // nothing else in this verb can reach it: `ownership` calls those bytes foreign.
       const interrupted = interruptedTemps(["user", "project"]);
       for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
-      const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
+      const bad = rows.filter((r) => failingState(r.state));
       if (!bad.length && !stale.length && !interrupted.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
       return bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing;

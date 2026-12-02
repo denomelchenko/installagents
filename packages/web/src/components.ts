@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { LockEntry } from "../../core/src/lock.js";
-import type { MatrixRow, RowState } from "../../core/src/matrix.js";
+import { failingState, type MatrixRow, type RowState } from "../../core/src/matrix.js";
 
 /** How a page is delivered: read on the machine it describes, or published as a static snapshot. */
 export type Mode = "served" | "exported";
@@ -247,7 +247,7 @@ export function stateMark(state: RowState): string {
 
 /** The state cell of the matrix and of a repair row: a mark plus the word, always the word. */
 export function stateCell(state: RowState): string {
-  const tone = state === "drift" || state === "missing" ? "state--drift" : "state--settled";
+  const tone = failingState(state) ? "state--drift" : "state--settled";
   return `${stateMark(state)}<span class="${tone}">${esc(state)}</span>`;
 }
 
@@ -464,7 +464,7 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
       (r) => `<tr>
 <td class="cell-name">${esc(r.name)}</td>
 <td>${esc(r.harness)}${conformanceMarker(r.conformance)}</td>
-<td class="cell-state">${stateCell(r.state)}</td>
+<td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
 <td>${originCell(r.origin)}</td>
 <td class="path">${pathCell(r, o.mode, o.home)}</td>
 </tr>`,
@@ -486,7 +486,7 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
       (r) => `<tr>
 <td class="cell-name">${esc(r.name)}</td>
 <td>${esc(r.harness)}</td>
-<td class="cell-state">${stateCell(r.state)}</td>
+<td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
 <td class="path">${pathCell(r, "served")}</td>
 <td class="path">${dataValue(installCommand([r.harness]))}</td>
 </tr>`,
@@ -969,6 +969,13 @@ td.cell-state {
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
   white-space: nowrap;
+}
+
+/* D-59: the sentence a row cannot carry in a nowrap cell wraps under its state word instead. */
+td.cell-state .cell-note {
+  display: block;
+  white-space: normal;
+  color: var(--text-muted);
 }
 
 tbody tr:last-child td {
