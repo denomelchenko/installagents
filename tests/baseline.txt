@@ -1,8 +1,8 @@
 # installagents test baseline
 # Generated 2026-12-02 with: pnpm exec vitest list (vitest 2.1.9), one test per line.
 # Source tree: github.com/denomelchenko/installagents master d912286f505505521be69acc9e9f785825129aab
-# Regenerated at the end of Phase 0 (branch phase-0): the baseline only grows.
-# Count: 411 tests in 19 files. Verification run at generation time: 411 passed, 0 failed.
+# Regenerated at the end of Phase 1 (branch phase-1): the baseline only grows.
+# Count: 441 tests in 22 files. Verification run at generation time: 441 passed, 0 failed.
 packages/adapters/tests/adapters.golden.test.ts > golden targets > claude-code user scope
 packages/adapters/tests/adapters.golden.test.ts > golden targets > codex user scope
 packages/adapters/tests/adapters.golden.test.ts > golden written shape > claude-code user scope writes only its own tree
@@ -60,123 +60,6 @@ packages/adapters/tests/matrix.test.ts > MCP config targets > declares a user an
 packages/adapters/tests/matrix.test.ts > MCP config targets > declares none on the two rows with no documented file
 packages/adapters/tests/matrix.test.ts > MCP config targets > shapes each entry the way the vendor documents it
 packages/adapters/tests/matrix.test.ts > MCP config targets > cites an https primary source on every config target
-packages/core/tests/authorise.test.ts > askDoor > refuses a write the call did not confirm, and names what would change
-packages/core/tests/authorise.test.ts > askDoor > allows a confirmed write and says what allowed it
-packages/core/tests/authorise.test.ts > askDoor > lists every writing verb in the order the usage line names them
-packages/core/tests/authorise.test.ts > askDoor > mints an answer only through the door
-packages/core/tests/authorise.test.ts > askDoor with a grant > covers an unconfirmed write on all four axes
-packages/core/tests/authorise.test.ts > askDoor with a grant > names the source axis when the source is outside every granted root
-packages/core/tests/authorise.test.ts > askDoor with a grant > names the target axis when a harness is not granted
-packages/core/tests/authorise.test.ts > askDoor with a grant > names the operation axis when the verb is not granted
-packages/core/tests/authorise.test.ts > askDoor with a grant > names the expiry axis, before it judges the bytes
-packages/core/tests/authorise.test.ts > askDoor with a grant > a confirmation still works with an expired grant, because it is the floor
-packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a grant file it cannot read, and a version or verb it does not know
-packages/core/tests/authorise.test.ts > askDoor with a grant > writes the grant whole
-packages/core/tests/authorise.test.ts > askDoor with a grant > canonicalises a source, so a symlink cannot smuggle a write out of the granted root
-packages/core/tests/authorise.test.ts > askDoor with a grant > reports a grant it cannot read as that, not as bad JSON
-packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a bare date as an expiry, because Date.parse reads it as 00:00 UTC
-packages/core/tests/config.test.ts > json config > writes a file that did not exist, with no backup
-packages/core/tests/config.test.ts > json config > keeps the mode of the config file it rewrites
-packages/core/tests/config.test.ts > json config > keeps every other key and comment
-packages/core/tests/config.test.ts > json config > replaces only its own key and keeps the previous bytes beside the file
-packages/core/tests/config.test.ts > json config > refuses a damaged file and leaves it byte-identical
-packages/core/tests/config.test.ts > json config > refuses a root that is not an object
-packages/core/tests/config.test.ts > json config > removes its own entry and leaves the others
-packages/core/tests/config.test.ts > json config > keeps the previous bytes when the write fails
-packages/core/tests/config.test.ts > json config > compares semantic values
-packages/core/tests/config.test.ts > json config > answers equal for two values that differ only by an undefined property
-packages/core/tests/config.test.ts > toml config > appends a server table and keeps an existing table and its comment
-packages/core/tests/config.test.ts > toml config > replaces its own table without touching the rest
-packages/core/tests/config.test.ts > toml config > keeps a CRLF file's line endings when it replaces its own table
-packages/core/tests/config.test.ts > toml config > refuses a file that does not parse
-packages/core/tests/config.test.ts > toml config > removes its own table
-packages/core/tests/grant.test.ts > the source fingerprint (0.1) > does not move when generated content changes, and moves when content does
-packages/core/tests/grant.test.ts > the source fingerprint (0.1) > agrees with the fingerprint view of a plain read of the same tree
-packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a special file with one sentence instead of hanging on it
-packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a source over the ceiling at issuance, not per use
-packages/core/tests/grant.test.ts > project grant records (0.1) > issues into the user root's grants directory, private from birth
-packages/core/tests/grant.test.ts > project grant records (0.1) > reissue replaces the record for the same project
-packages/core/tests/grant.test.ts > project grant records (0.1) > the newest of two records for one path is in force, the other is named ignored
-packages/core/tests/grant.test.ts > project grant records (0.1) > a damaged record closes its own project's scope and no other
-packages/core/tests/grant.test.ts > project grant records (0.1) > revokes by record id and by project path
-packages/core/tests/grant.test.ts > project grant records (0.1) > reads back what was issued, fingerprints included
-packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > allows when the source still hashes to the issued fingerprint
-packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses on the source axis when the tree changed after issuance
-packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses when no fingerprint was supplied for a bound source
-packages/core/tests/lock.test.ts > assertNoDates > accepts a clean lock and the strings that only look like a date
-packages/core/tests/lock.test.ts > assertNoDates > refuses the `...At` entry keys it has always refused
-packages/core/tests/lock.test.ts > assertNoDates > refuses an entry key named `at`
-packages/core/tests/lock.test.ts > assertNoDates > refuses a date-shaped key at the lock's own top level
-packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant in an entry field the key rule does not know
-packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant at the lock's own top level, naming the field
-packages/core/tests/lock.test.ts > writeLock and readLock > refuses to write a lock that carries a date
-packages/core/tests/lock.test.ts > writeLock and readLock > reports a malformed lock as a sentence, not a parse error
-packages/core/tests/lock.test.ts > writeLock and readLock > refuses a lock whose entry digest is not a sha256 digest
-packages/core/tests/lock.test.ts > writeLock and readLock > round-trips a clean lock and carries no dates
-packages/core/tests/lock.test.ts > writeLock and readLock > keeps the mode of the lock it replaces
-packages/core/tests/lock.test.ts > assertArtifactName > refuses a name that is not one path segment
-packages/core/tests/manifest.test.ts > parseManifest > rejects a manifest without a name
-packages/core/tests/manifest.test.ts > parseManifest > rejects a non-sha256 digest
-packages/core/tests/manifest.test.ts > parseManifest > parses a valid manifest
-packages/core/tests/manifest.test.ts > revision > ignores observations
-packages/core/tests/manifest.test.ts > revision > changes when the digest changes
-packages/core/tests/manifest.test.ts > readMetadata > reads name and description from a SKILL.md frontmatter block
-packages/core/tests/manifest.test.ts > readMetadata > marks metadata failed when the frontmatter is malformed
-packages/core/tests/manifest.test.ts > readMetadata > reads a frontmatter block whose lines end in CRLF
-packages/core/tests/manifest.test.ts > parseManifest with an MCP server > reads the standard input launch
-packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a command
-packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a server block
-packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses a server block on a skill
-packages/core/tests/manifest.test.ts > readArtifact > answers skill for an artifact with no manifest
-packages/core/tests/manifest.test.ts > readArtifact > answers mcp_server with the server it carries
-packages/core/tests/manifest.test.ts > readArtifact > refuses a manifest that says mcp_server and cannot be parsed
-packages/core/tests/manifest.test.ts > readArtifact > drops an undefined property, so the canonical form is the one the config side compares too
-packages/core/tests/matrix.test.ts > buildMatrix > marks skills the hub did not install as foreign
-packages/core/tests/matrix.test.ts > buildMatrix > marks a hub entry as copy when the digest matches, drift when it does not
-packages/core/tests/matrix.test.ts > buildMatrix > detects a symlinked target
-packages/core/tests/matrix.test.ts > buildMatrix > reads a symlink at a hub destination as drift, never as ok
-packages/core/tests/matrix.test.ts > buildMatrix > reports a lock entry with no bytes on disk as missing
-packages/core/tests/matrix.test.ts > buildMatrix > ignores a plain file sitting in a store base
-packages/core/tests/matrix.test.ts > buildMatrix > carries the harness's conformance onto a row it finds on disk
-packages/core/tests/matrix.test.ts > buildMatrix > carries it onto a row whose bytes are absent
-packages/core/tests/matrix.test.ts > buildMatrix > labels a foreign same-name directory foreign even when the lock names that name
-packages/core/tests/matrix.test.ts > buildMatrix over config targets > reads a foreign config entry as a foreign row with the file as its path
-packages/core/tests/matrix.test.ts > buildMatrix over config targets > reports a hub entry as copy, drift and missing from the store
-packages/core/tests/matrix.test.ts > the conformance definition > counts the DSH row as declared once the definition names the standard
-packages/core/tests/state.test.ts > user state > answers foreign while the intent is uncommitted
-packages/core/tests/state.test.ts > user state > answers hub after a commit whose digest matches, and keeps the date
-packages/core/tests/state.test.ts > user state > stays foreign when the committed bytes hash differently
-packages/core/tests/state.test.ts > user state > answers the same to a later reader of the same file
-packages/core/tests/state.test.ts > user state > a removed destination stops being ours
-packages/core/tests/state.test.ts > user state > answers a truncated file with a sentence, and the absent one with null
-packages/core/tests/state.test.ts > user state > forgetting one target keeps the other record
-packages/core/tests/state.test.ts > user state > keeps the date out of the lock
-packages/core/tests/state.test.ts > user state > reports a record it cannot read as that, not as bad JSON
-packages/core/tests/store.test.ts > Store > keeps the mode of the file it replaces
-packages/core/tests/store.test.ts > Store > repairs a blob whose bytes do not hash to its name
-packages/core/tests/store.test.ts > Store > refuses a tree larger than the ceiling instead of reading it
-packages/core/tests/store.test.ts > Store > reports an unreadable directory inside a tree as a store error naming the path
-packages/core/tests/store.test.ts > Store > reports an unreadable tree record as unreadable, not as absent
-packages/core/tests/store.test.ts > Store > reports an unreadable blob as a StoreError carrying its reason
-packages/core/tests/store.test.ts > Store > still answers a tree record that will not parse with null
-packages/core/tests/store.test.ts > Store > leaves the previous record alone when the rename fails
-packages/core/tests/store.test.ts > Store > reports the write's own failure, not its cleanup's
-packages/core/tests/store.test.ts > Store > stores identical bytes once
-packages/core/tests/store.test.ts > Store > is order-independent
-packages/core/tests/store.test.ts > Store > folds a link's target into the digest, and still never follows it
-packages/core/tests/store.test.ts > Store > detects an added byte
-packages/core/tests/store.test.ts > Store > detects a same-size substitution
-packages/core/tests/store.test.ts > Store > records a tree per file so a repair can replay it
-packages/core/tests/store.test.ts > Store > lists every record it holds, whether or not a lock names it
-packages/core/tests/store.test.ts > Store > names the file when a meta record cannot be read
-packages/core/tests/store.test.ts > Store > refuses to write through a file-level symlink
-packages/core/tests/store.test.ts > Store > refuses a dangling symlink as the destination too
-packages/core/tests/store.test.ts > Store > reports a record it cannot read as that, not as bad JSON
-packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a digest that is not sha256 hex before it becomes a path
-packages/core/tests/store.test.ts > record paths and digests (0.2) > verifies a blob against its name on every read
-packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a tree record whose paths leave the destination
-packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a special file in any tree read, not only in a source read
-packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a file name carrying a newline
 packages/cli/tests/cli.test.ts > documents the scope flag on every writing verb
 packages/cli/tests/cli.test.ts > remove --scope project removes the project copy, not the user one
 packages/cli/tests/cli.test.ts > a writing verb refuses --scope all instead of guessing a root
@@ -291,6 +174,15 @@ packages/cli/tests/cli.test.ts > the durable record > restores the previous copy
 packages/cli/tests/cli.test.ts > the durable record > commits nothing when the lock cannot be written, and restores the old copy
 packages/cli/tests/cli.test.ts > the durable record > doctor names a stale record, and remove cleans exactly it
 packages/cli/tests/cli.test.ts > the durable record > removes a lock-only install without reinstalling it first
+packages/cli/tests/cli.test.ts > writer lock in the CLI (1.1) > doctor names a writer file, live and dead
+packages/cli/tests/cli.test.ts > writer lock in the CLI (1.1) > remove answers a foreign held writer lock with the busy sentence and deletes nothing
+packages/cli/tests/cli.test.ts > the event journal (1.4) > install, update and remove leave three lines in order, and remove keeps the history
+packages/cli/tests/cli.test.ts > the event journal (1.4) > a refusal outside a grant leaves a refused line with its reason
+packages/cli/tests/cli.test.ts > the event journal (1.4) > a project write under a grant record is journaled with the record's id
+packages/cli/tests/cli.test.ts > the event journal (1.4) > an append that fails after the commit is exit 5, and the write stands
+packages/cli/tests/cli.test.ts > the event journal (1.4) > doctor names a torn line and a lock entry the journal does not cover
+packages/cli/tests/cli.test.ts > the event journal (1.4) > doctor warns when the project journal is tracked by git
+packages/cli/tests/cli.test.ts > the event journal (1.4) > a journal over the ceiling rotates, and the export shows the whole history
 packages/cli/tests/packaging.test.ts > published package > declares at least one bin entry
 packages/cli/tests/packaging.test.ts > published package > points every bin entry at a file the build actually emits
 packages/cli/tests/packaging.test.ts > published package > gives every bin source a shebang, without which node refuses to run it
@@ -317,6 +209,141 @@ packages/cli/tests/site.test.ts > site > lists the exported pages in the sitemap
 packages/cli/tests/site.test.ts > site > writes the catalog as the array hub_search returns
 packages/cli/tests/site.test.ts > site > exports a 404 document whose links are relative, like every exported page
 packages/cli/tests/site.test.ts > site > serves the 404 document and the catalog index at the addresses the export uses
+packages/cli/tests/writerlock-stress.test.ts > writer lock across processes (1.1) > twenty parallel installs and removes leave one consistent lock, every round
+packages/cli/tests/writerlock-stress.test.ts > writer lock across processes (1.1) > a grant revoked while a long install runs stops it before the commit
+packages/core/tests/authorise.test.ts > askDoor > refuses a write the call did not confirm, and names what would change
+packages/core/tests/authorise.test.ts > askDoor > allows a confirmed write and says what allowed it
+packages/core/tests/authorise.test.ts > askDoor > lists every writing verb in the order the usage line names them
+packages/core/tests/authorise.test.ts > askDoor > mints an answer only through the door
+packages/core/tests/authorise.test.ts > askDoor with a grant > covers an unconfirmed write on all four axes
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the source axis when the source is outside every granted root
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the target axis when a harness is not granted
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the operation axis when the verb is not granted
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the expiry axis, before it judges the bytes
+packages/core/tests/authorise.test.ts > askDoor with a grant > a confirmation still works with an expired grant, because it is the floor
+packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a grant file it cannot read, and a version or verb it does not know
+packages/core/tests/authorise.test.ts > askDoor with a grant > writes the grant whole
+packages/core/tests/authorise.test.ts > askDoor with a grant > canonicalises a source, so a symlink cannot smuggle a write out of the granted root
+packages/core/tests/authorise.test.ts > askDoor with a grant > reports a grant it cannot read as that, not as bad JSON
+packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a bare date as an expiry, because Date.parse reads it as 00:00 UTC
+packages/core/tests/config.test.ts > json config > writes a file that did not exist, with no backup
+packages/core/tests/config.test.ts > json config > keeps the mode of the config file it rewrites
+packages/core/tests/config.test.ts > json config > keeps every other key and comment
+packages/core/tests/config.test.ts > json config > replaces only its own key and keeps the previous bytes beside the file
+packages/core/tests/config.test.ts > json config > refuses a damaged file and leaves it byte-identical
+packages/core/tests/config.test.ts > json config > refuses a root that is not an object
+packages/core/tests/config.test.ts > json config > removes its own entry and leaves the others
+packages/core/tests/config.test.ts > json config > keeps the previous bytes when the write fails
+packages/core/tests/config.test.ts > json config > compares semantic values
+packages/core/tests/config.test.ts > json config > answers equal for two values that differ only by an undefined property
+packages/core/tests/config.test.ts > toml config > appends a server table and keeps an existing table and its comment
+packages/core/tests/config.test.ts > toml config > replaces its own table without touching the rest
+packages/core/tests/config.test.ts > toml config > keeps a CRLF file's line endings when it replaces its own table
+packages/core/tests/config.test.ts > toml config > refuses a file that does not parse
+packages/core/tests/config.test.ts > toml config > removes its own table
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > does not move when generated content changes, and moves when content does
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > agrees with the fingerprint view of a plain read of the same tree
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a special file with one sentence instead of hanging on it
+packages/core/tests/grant.test.ts > the source fingerprint (0.1) > refuses a source over the ceiling at issuance, not per use
+packages/core/tests/grant.test.ts > project grant records (0.1) > issues into the user root's grants directory, private from birth
+packages/core/tests/grant.test.ts > project grant records (0.1) > reissue replaces the record for the same project
+packages/core/tests/grant.test.ts > project grant records (0.1) > the newest of two records for one path is in force, the other is named ignored
+packages/core/tests/grant.test.ts > project grant records (0.1) > a damaged record closes its own project's scope and no other
+packages/core/tests/grant.test.ts > project grant records (0.1) > revokes by record id and by project path
+packages/core/tests/grant.test.ts > project grant records (0.1) > reads back what was issued, fingerprints included
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > allows when the source still hashes to the issued fingerprint
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses on the source axis when the tree changed after issuance
+packages/core/tests/grant.test.ts > the door's fingerprint axis (0.1) > refuses when no fingerprint was supplied for a bound source
+packages/core/tests/journal.test.ts > journal > appends and reads back in order
+packages/core/tests/journal.test.ts > journal > ignores a torn last line and flags it
+packages/core/tests/journal.test.ts > journal > rotates at the ceiling into a dated archive and reads the whole history
+packages/core/tests/journal.test.ts > journal > refuses to append through a symlink
+packages/core/tests/lock.test.ts > assertNoDates > accepts a clean lock and the strings that only look like a date
+packages/core/tests/lock.test.ts > assertNoDates > refuses the `...At` entry keys it has always refused
+packages/core/tests/lock.test.ts > assertNoDates > refuses an entry key named `at`
+packages/core/tests/lock.test.ts > assertNoDates > refuses a date-shaped key at the lock's own top level
+packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant in an entry field the key rule does not know
+packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant at the lock's own top level, naming the field
+packages/core/tests/lock.test.ts > writeLock and readLock > refuses to write a lock that carries a date
+packages/core/tests/lock.test.ts > writeLock and readLock > reports a malformed lock as a sentence, not a parse error
+packages/core/tests/lock.test.ts > writeLock and readLock > refuses a lock whose entry digest is not a sha256 digest
+packages/core/tests/lock.test.ts > writeLock and readLock > round-trips a clean lock and carries no dates
+packages/core/tests/lock.test.ts > writeLock and readLock > keeps the mode of the lock it replaces
+packages/core/tests/lock.test.ts > assertArtifactName > refuses a name that is not one path segment
+packages/core/tests/manifest.test.ts > parseManifest > rejects a manifest without a name
+packages/core/tests/manifest.test.ts > parseManifest > rejects a non-sha256 digest
+packages/core/tests/manifest.test.ts > parseManifest > parses a valid manifest
+packages/core/tests/manifest.test.ts > revision > ignores observations
+packages/core/tests/manifest.test.ts > revision > changes when the digest changes
+packages/core/tests/manifest.test.ts > readMetadata > reads name and description from a SKILL.md frontmatter block
+packages/core/tests/manifest.test.ts > readMetadata > marks metadata failed when the frontmatter is malformed
+packages/core/tests/manifest.test.ts > readMetadata > reads a frontmatter block whose lines end in CRLF
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > reads the standard input launch
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a command
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a server block
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses a server block on a skill
+packages/core/tests/manifest.test.ts > readArtifact > answers skill for an artifact with no manifest
+packages/core/tests/manifest.test.ts > readArtifact > answers mcp_server with the server it carries
+packages/core/tests/manifest.test.ts > readArtifact > refuses a manifest that says mcp_server and cannot be parsed
+packages/core/tests/manifest.test.ts > readArtifact > drops an undefined property, so the canonical form is the one the config side compares too
+packages/core/tests/matrix.test.ts > buildMatrix > marks skills the hub did not install as foreign
+packages/core/tests/matrix.test.ts > buildMatrix > marks a hub entry as copy when the digest matches, drift when it does not
+packages/core/tests/matrix.test.ts > buildMatrix > detects a symlinked target
+packages/core/tests/matrix.test.ts > buildMatrix > reads a symlink at a hub destination as drift, never as ok
+packages/core/tests/matrix.test.ts > buildMatrix > reports a lock entry with no bytes on disk as missing
+packages/core/tests/matrix.test.ts > buildMatrix > ignores a plain file sitting in a store base
+packages/core/tests/matrix.test.ts > buildMatrix > carries the harness's conformance onto a row it finds on disk
+packages/core/tests/matrix.test.ts > buildMatrix > carries it onto a row whose bytes are absent
+packages/core/tests/matrix.test.ts > buildMatrix > labels a foreign same-name directory foreign even when the lock names that name
+packages/core/tests/matrix.test.ts > buildMatrix over config targets > reads a foreign config entry as a foreign row with the file as its path
+packages/core/tests/matrix.test.ts > buildMatrix over config targets > reports a hub entry as copy, drift and missing from the store
+packages/core/tests/matrix.test.ts > the conformance definition > counts the DSH row as declared once the definition names the standard
+packages/core/tests/state.test.ts > user state > answers foreign while the intent is uncommitted
+packages/core/tests/state.test.ts > user state > answers hub after a commit whose digest matches, and keeps the date
+packages/core/tests/state.test.ts > user state > stays foreign when the committed bytes hash differently
+packages/core/tests/state.test.ts > user state > answers the same to a later reader of the same file
+packages/core/tests/state.test.ts > user state > a removed destination stops being ours
+packages/core/tests/state.test.ts > user state > answers a truncated file with a sentence, and the absent one with null
+packages/core/tests/state.test.ts > user state > forgetting one target keeps the other record
+packages/core/tests/state.test.ts > user state > keeps the date out of the lock
+packages/core/tests/state.test.ts > user state > reports a record it cannot read as that, not as bad JSON
+packages/core/tests/store.test.ts > Store > keeps the mode of the file it replaces
+packages/core/tests/store.test.ts > Store > repairs a blob whose bytes do not hash to its name
+packages/core/tests/store.test.ts > Store > refuses a tree larger than the ceiling instead of reading it
+packages/core/tests/store.test.ts > Store > reports an unreadable directory inside a tree as a store error naming the path
+packages/core/tests/store.test.ts > Store > reports an unreadable tree record as unreadable, not as absent
+packages/core/tests/store.test.ts > Store > reports an unreadable blob as a StoreError carrying its reason
+packages/core/tests/store.test.ts > Store > still answers a tree record that will not parse with null
+packages/core/tests/store.test.ts > Store > leaves the previous record alone when the rename fails
+packages/core/tests/store.test.ts > Store > reports the write's own failure, not its cleanup's
+packages/core/tests/store.test.ts > Store > stores identical bytes once
+packages/core/tests/store.test.ts > Store > is order-independent
+packages/core/tests/store.test.ts > Store > folds a link's target into the digest, and still never follows it
+packages/core/tests/store.test.ts > Store > detects an added byte
+packages/core/tests/store.test.ts > Store > detects a same-size substitution
+packages/core/tests/store.test.ts > Store > records a tree per file so a repair can replay it
+packages/core/tests/store.test.ts > Store > lists every record it holds, whether or not a lock names it
+packages/core/tests/store.test.ts > Store > names the file when a meta record cannot be read
+packages/core/tests/store.test.ts > Store > refuses to write through a file-level symlink
+packages/core/tests/store.test.ts > Store > refuses a dangling symlink as the destination too
+packages/core/tests/store.test.ts > Store > reports a record it cannot read as that, not as bad JSON
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a digest that is not sha256 hex before it becomes a path
+packages/core/tests/store.test.ts > record paths and digests (0.2) > verifies a blob against its name on every read
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a tree record whose paths leave the destination
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a special file in any tree read, not only in a source read
+packages/core/tests/store.test.ts > record paths and digests (0.2) > refuses a file name carrying a newline
+packages/core/tests/writerlock.test.ts > writer lock > runs the body and removes the owner file on release
+packages/core/tests/writerlock.test.ts > writer lock > records the pid, a token and the start in the owner file
+packages/core/tests/writerlock.test.ts > writer lock > waits for a live holder and proceeds once it releases
+packages/core/tests/writerlock.test.ts > writer lock > answers a live holder past the deadline with the busy sentence
+packages/core/tests/writerlock.test.ts > writer lock > steals a dead owner's file without waiting out the deadline
+packages/core/tests/writerlock.test.ts > writer lock > never steals a file a live owner replaced mid-wait
+packages/core/tests/writerlock.test.ts > writer lock > nests in one process by token, and releases only at the outermost frame
+packages/core/tests/writerlock.test.ts > writer lock > heartbeats the owner file while a long body runs
+packages/core/tests/writerlock.test.ts > writer lock > reads a legacy bare-pid owner file, steals a dead one and waits on a live one
+packages/core/tests/writerlock.test.ts > writer lock > steals a pid-less owner file once it is older than the stale window
+packages/core/tests/writerlock.test.ts > writer lock > leaves a foreign owner file in place when the body throws
+packages/core/tests/writerlock.test.ts > writer lock > knows this process is alive
 packages/mcp/tests/stdio.test.ts > mcp stdio server > lists eight tools and installs through a real client connection
 packages/mcp/tests/stdio.test.ts > mcp stdio server > does not advertise a confirm argument on the writing tools
 packages/mcp/tests/stdio.test.ts > mcp stdio server > advertises the project argument and honours it over the wire
@@ -345,6 +372,9 @@ packages/mcp/tests/tools.test.ts > mcp tools > treats an unchanged update as a c
 packages/mcp/tests/tools.test.ts > mcp tools > writes an update only when the grant covers the operation
 packages/mcp/tests/tools.test.ts > mcp tools > reports a deleted MCP entry as unchanged, so update is not the recovery path
 packages/mcp/tests/tools.test.ts > mcp tools > previews the config file for an MCP artifact and installs it once a grant covers it
+packages/mcp/tests/tools.test.ts > preview parity between the MCP answer and the CLI lines (1.3) > hub_install's preview destinations are the CLI's, verbatim
+packages/mcp/tests/tools.test.ts > preview parity between the MCP answer and the CLI lines (1.3) > hub_remove's preview destinations are the CLI's, verbatim
+packages/mcp/tests/tools.test.ts > preview parity between the MCP answer and the CLI lines (1.3) > the parity holds in the project scope too
 packages/web/tests/a11y.test.ts > every document > declares its language, carries no script, and states one h1
 packages/web/tests/a11y.test.ts > every document > never skips a heading level
 packages/web/tests/a11y.test.ts > every document > opens with a skip link to a focusable main
