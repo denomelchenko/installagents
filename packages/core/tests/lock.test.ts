@@ -93,6 +93,19 @@ describe("writeLock and readLock", () => {
     expect(() => readLock(path)).toThrow(/cannot read the lock/);
   });
 
+  // 0.2: a digest in a lock entry becomes a store path on every replay, so its format is
+  // validated where the lock is read, not where the path happens to land.
+  it("refuses a lock whose entry digest is not a sha256 digest", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");
+    const forged = { ...clean(), entries: [{ ...entry(), digest: "../../grant" }] };
+    writeFileSync(path, JSON.stringify(forged));
+    expect(() => readLock(path)).toThrow(LockError);
+    expect(() => readLock(path)).toThrow(/digest/);
+    const forgedTree = { ...clean(), entries: [{ ...entry(), tree: "../trees" }] };
+    writeFileSync(path, JSON.stringify(forgedTree));
+    expect(() => readLock(path)).toThrow(LockError);
+  });
+
   // Moved here when the journal module was deleted: the lock's own round trip had no case.
   it("round-trips a clean lock and carries no dates", () => {
     const path = join(mkdtempSync(join(tmpdir(), "lock-")), "lock.json");

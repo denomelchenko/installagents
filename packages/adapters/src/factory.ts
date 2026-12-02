@@ -43,8 +43,15 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {
       const dest = join(t.base, a.name);
       mkdirSync(dest, { recursive: true });
+      const root = resolve(dest);
       for (const f of a.files) {
         const p = join(dest, f.path);
+        // A record path is data (0.2): wherever it came from, it is resolved against the
+        // destination and refused when it lands outside, before a byte or a link is written.
+        const resolvedPath = resolve(p);
+        if (resolvedPath !== root && !resolvedPath.startsWith(`${root}/`)) {
+          throw new Error(`artifact path escapes the destination: ${f.path}`);
+        }
         mkdirSync(dirname(p), { recursive: true });
         if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
         else {
