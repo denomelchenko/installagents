@@ -5,6 +5,7 @@ import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readJsonFile, readState } from "../../core/src/state.js";
 import { readMeta } from "../../core/src/store.js";
+import { readJournal, type JournalEntry } from "../../core/src/journal.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
@@ -103,6 +104,15 @@ export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" 
   files["robots.txt"] = robotsTxt();
   files["404.html"] = notFoundPage("exported");
   files["catalog.json"] = catalogJson(entries);
+  // The journal, whole (1.4): every archive in chronology together with the current file,
+  // from each root the export covers, merged by time. An export is a snapshot of the site;
+  // the history that produced it travels with it as data.
+  const history: JournalEntry[] = [];
+  for (const which of scope === "all" ? (["user", "project"] as const) : [scope]) {
+    history.push(...readJournal(join(which === "user" ? deps.home : deps.projectRoot, ".installagents")).entries);
+  }
+  history.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  files["journal.json"] = `${globalThis.JSON.stringify(history, null, 2)}\n`;
   mkdirSync(outDir, { recursive: true });
   // `JSON` in this module is the content type; the manifest needs the global one.
   const manifestPath = join(outDir, ".export-manifest.json");
