@@ -388,3 +388,44 @@ describe("mcp tools", () => {
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeTruthy();
   });
 });
+describe("preview parity between the MCP answer and the CLI lines (1.3)", () => {
+  it("hub_install's preview destinations are the CLI's, verbatim", async () => {
+    const w = world();
+    const lines: string[] = [];
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (l: string) => lines.push(l) };
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code"], cliDeps)).toBe(EXIT.needsHuman);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex,claude-code" });
+    const destinations = (answer.data as { preview: { destinations: string[] } }).preview.destinations;
+    expect(lines).toContain(`would install ${w.name} into ${destinations.join(", ")}`);
+    expect(destinations).toEqual([
+      join(w.home, ".agents", "skills", w.name),
+      join(w.home, ".claude", "skills", w.name),
+    ]);
+  });
+
+  it("hub_remove's preview destinations are the CLI's, verbatim", async () => {
+    const w = world();
+    const lines: string[] = [];
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (l: string) => lines.push(l) };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    lines.length = 0;
+    expect(await runCli(["remove", w.name], cliDeps)).toBe(EXIT.needsHuman);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_remove", { name: w.name });
+    const destinations = (answer.data as { preview: { destinations: string[] } }).preview.destinations;
+    expect(lines).toContain(`would remove ${w.name} from ${destinations.join(", ")}`);
+  });
+
+  it("the parity holds in the project scope too", async () => {
+    const w = world();
+    const lines: string[] = [];
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (l: string) => lines.push(l) };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], cliDeps)).toBe(EXIT.needsHuman);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    const destinations = (answer.data as { preview: { destinations: string[] } }).preview.destinations;
+    expect(lines).toContain(`would install ${w.name} into ${destinations.join(", ")}`);
+    expect(destinations).toEqual([join(w.projectRoot, ".agents", "skills", w.name)]);
+  });
+});
