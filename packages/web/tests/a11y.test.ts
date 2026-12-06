@@ -11,7 +11,6 @@ import {
   overviewPage,
   stateErrorPage,
 } from "../src/render.js";
-import { ratio as ratioOf } from "../../../scripts/generate-styleguide.mjs";
 
 /**
  * The accessibility invariants of the surface, as one runnable check — the test behind
@@ -247,114 +246,84 @@ function valueOf(name: string): string {
   return (sheet.get(names[names.length - 1] ?? "") ?? "").trim();
 }
 
-/**
- * The WCAG 2.x contrast ratio between two tokens of the sheet, through their whole chains.
- *
- * The formula itself is not repeated here: `ratio` comes from the styleguide generator, which prints
- * the same numbers onto `docs/styleguide.html` (D-47). What stays local is the token chain, which is
- * this sheet's knowledge and not the generator's.
- */
-function ratio(foreground: string, background: string): number {
-  return ratioOf(valueOf(foreground), valueOf(background));
-}
-
-describe("contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 non-text)", () => {
-  // ponytail: the pairs below are listed by hand — the surface's real foreground/background
-  // combinations, read off the two sources. A pair the sheet uses and this list omits is not
-  // measured; derive them from the parsed rules if a fourth token layer ever appears.
-  const text: ReadonlyArray<readonly [string, string]> = [
-    ["--text-primary", "--surface-page"],
-    ["--text-secondary", "--surface-page"],
-    ["--text-muted", "--surface-page"],
-    ["--accent", "--surface-page"],
-    ["--accent-hover", "--surface-page"],
-    ["--status-drift", "--surface-page"],
-    ["--text-primary", "--surface-raised"],
-    ["--text-secondary", "--surface-raised"],
-    ["--text-muted", "--surface-raised"],
-    ["--status-drift-text", "--surface-raised"],
-    ["--text-on-accent", "--accent"],
-    ["--text-on-accent", "--accent-hover"],
-  ];
-
-  const boundary: ReadonlyArray<readonly [string, string]> = [
-    ["--focus-ring", "--surface-page"],
-    ["--focus-ring", "--surface-raised"],
-    ["--border-separator", "--surface-page"],
-    ["--border-separator", "--surface-raised"],
-    ["--border-input", "--surface-raised"],
-    ["--accent", "--surface-page"],
-    ["--status-drift", "--surface-page"],
-    ["--status-healthy", "--surface-page"],
-    ["--status-unreached", "--surface-page"],
-  ];
-
-  it("keeps every text pair at 4.5:1 or better", () => {
-    const below = text
-      .map(([fg, bg]) => ({ pair: `${fg} on ${bg}`, ratio: Number(ratio(fg, bg).toFixed(2)) }))
-      .filter((measured) => measured.ratio < 4.5);
-    expect(below).toEqual([]);
-  });
-
-  it("keeps every boundary, mark and ring at 3:1 or better", () => {
-    const below = boundary
-      .map(([fg, bg]) => ({ pair: `${fg} on ${bg}`, ratio: Number(ratio(fg, bg).toFixed(2)) }))
-      .filter((measured) => measured.ratio < 3);
-    expect(below).toEqual([]);
-  });
-
-  it("resolves the colours it measured to hex, so no pair was compared as a name", () => {
-    const unmeasured = [...text, ...boundary]
-      .flatMap(([fg, bg]) => [fg, bg])
-      .filter((token) => !/^#[0-9a-f]{6}$/.test(valueOf(token)));
-    expect([...new Set(unmeasured)]).toEqual([]);
-  });
-});
+// The contrast pairs moved to packages/web/tests/tokens.test.ts: a ratio is a property of a theme,
+// and the old list here measured one theme against one pair of grounds. That suite asks the sheet's
+// own model for both themes and for every ground a role may sit on (16 text pairs and 8 boundary
+// pairs, each measured twice), which is the same claim with the themes it needs.
 
 describe("the token sheet", () => {
-  // F-1 of the independent verification (found by the independent accessibility review): the
-  // resolver above takes the FIRST definition of a token — the base layer — while a browser takes the
-  // last. That is safe only while the sole later definitions are the reduced-motion restatements, so a
-  // duplicate outside that block is refused here instead of being measured silently.
-  it("defines each token once outside the reduced-motion block", () => {
-    const marker = "@media (prefers-reduced-motion: reduce)";
-    const at = css.indexOf(marker);
-    expect(at).toBeGreaterThan(0);
-    const base = css.slice(0, at);
-    const overrides = css.slice(at);
-    const declared = (text: string): string[] => [...text.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1] ?? "");
-    const repeated = (text: string): string[] => {
-      const names = declared(text);
-      return [...new Set(names.filter((name, index) => names.indexOf(name) !== index))];
+  // F-1 of the independent verification (found by the independent accessibility review): the resolver
+  // above takes the FIRST definition of a token, while a browser takes the last. The old form refused
+  // every duplicate outside the reduced-motion block. The theme pair makes that form impossible by
+  // construction, because nineteen roles are stated twice on purpose, so the assertion becomes its
+  // inverse: a restatement belongs to a block allowed to restate, and a name stated twice states the
+  // same value unless the block it sits in is one of the theme's own.
+  it("restates a role only in a dark block, a min-width block or the reduced-motion block", () => {
+    const declared = (text: string): ReadonlyArray<readonly [string, string]> =>
+      [...text.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)].map((m) => [m[1]!, m[2]!.replace(/\s+/g, " ").trim()] as const);
+    const darkMedia = /@media \(prefers-color-scheme: dark\)[\s\S]*?\{([\s\S]*?)\n  \}/.exec(css)?.[1] ?? "";
+    const darkAttr = /:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    // The comments are stripped from `css`, so a layer marker cannot delimit a block: the brace below
+    // is what ends the reduced-motion block, and it stays right when another block is appended.
+    const blockFrom = (at: number): string => {
+      const open = css.indexOf("{", at);
+      let depth = 0;
+      for (let i = open; i < css.length; i += 1) {
+        if (css[i] === "{") depth += 1;
+        else if (css[i] === "}" && --depth === 0) return css.slice(open, i + 1);
+      }
+      return css.slice(open);
     };
-    expect(repeated(base)).toEqual([]);
-    const restated = declared(overrides);
-    expect(restated.length).toBeGreaterThan(0);
-    for (const name of new Set(restated)) {
-      expect(declared(base)).toContain(name);
-      expect(overrides).toMatch(new RegExp(`${name}\\s*:\\s*var\\(--primitive-duration-0\\)`));
+    const reduceStart = css.indexOf("@media (prefers-reduced-motion: reduce)");
+    const reduce = blockFrom(reduceStart);
+    const resized = css.slice(css.indexOf("@media (min-width: 768px)"), reduceStart);
+    expect(darkMedia.length).toBeGreaterThan(0);
+    expect(darkAttr.length).toBeGreaterThan(0);
+    expect(resized.length).toBeGreaterThan(0);
+    expect(reduce).not.toBe(css);
+
+    // The light mapping is the block every other value is measured from, so nothing in it repeats.
+    const light = css.slice(0, css.indexOf("@media (prefers-color-scheme: dark)"));
+    const lightNames = declared(light).map(([name]) => name);
+    expect([...new Set(lightNames.filter((name, index) => lightNames.indexOf(name) !== index))]).toEqual([]);
+
+    // The two dark blocks state the same roles, so a reader gets one theme and not two.
+    expect(declared(darkAttr)).toEqual(declared(darkMedia));
+
+    // A dark, min-width or reduced-motion restatement always touches a name the light mapping declares.
+    for (const name of [...declared(darkMedia), ...declared(resized), ...declared(reduce)].map(([n]) => n)) {
+      expect(lightNames).toContain(name);
+    }
+
+    // F-1, in the form the theme pair leaves it: a name stated more than once is either a role the
+    // theme restates, a length the frame re-values, or a name every declaration of which agrees.
+    const all = declared(css);
+    const occurrences = new Map<string, Array<readonly [string, string]>>();
+    for (const pair of all) occurrences.set(pair[0], [...(occurrences.get(pair[0]) ?? []), pair]);
+    const themed = new Set([...declared(darkMedia), ...declared(resized), ...declared(reduce)].map(([n]) => n));
+    for (const [name, pairs] of occurrences) {
+      if (pairs.length < 2 || themed.has(name)) continue;
+      expect(new Set(pairs.map(([, value]) => value)).size, `${name} is stated ${pairs.length} times outside the theme pair`).toBe(1);
     }
   });
 
-  it("the installed table cannot collapse: its scroll region has a floor to scroll against", () => {
-    expect(rules).toMatch(/\.scroll table \{[^}]*min-width: var\(--table-min-width\)/);
-    expect(css).toMatch(/--table-min-width:\s*var\(--primitive-table-min\)/);
-    const primitive = /--primitive-table-min:\s*(\d+)px/.exec(css);
-    expect(primitive, "--primitive-table-min must be a px value").not.toBeNull();
-    expect(Number(primitive![1])).toBeGreaterThanOrEqual(600);
-    // A floor wider than the content column scrolls the table on a desktop too, which section 8.2
-    // promises it does not (measured 1054 available at 1440px against a 1120px container).
-    expect(Number(primitive![1])).toBeLessThanOrEqual(Number.parseFloat(valueOf("--primitive-container")));
-  });
+  // The installed table's floor is retired with its token: the matrix transposes at 899px instead of
+  // scrolling, the rule that pinned the floor leaves the stylesheet in stage 3, and the case that
+  // replaces this one (the same 71 cells at both widths) arrives with the transposed matrix in
+  // stages 8 and 9. Until then the matrix is unchanged and needs no floor, so there is nothing here
+  // to hold.
 });
 
 describe("focus and motion in the stylesheet", () => {
-  it("draws a focus ring from the tokens, and removes none", () => {
+  // The sheet declares no focus-width token, because a ring is a component's own measure (D3). So the
+  // case reads the rule source and resolves the names it uses through the sheet: the ring it draws is
+  // 2px of the ink colour at a 2px offset, which is the direction's own value, and it removes none.
+  it("draws a 2px focus ring in the ink colour, offset by 2px, and removes none", () => {
     expect(css + rules).not.toMatch(/outline\s*:\s*(none|0)\b/);
     const rule = rules.match(/:focus-visible\s*\{([^}]*)\}/)?.[1] ?? "";
-    expect(rule).toContain("outline:");
-    expect(Number.parseFloat(valueOf("--focus-ring-width"))).toBeGreaterThanOrEqual(2);
-    expect(Number.parseFloat(valueOf("--focus-ring-offset"))).toBeGreaterThan(0);
+    const intoHex = (declaration: string): string => declaration.replace(/var\((--[a-z0-9-]+)\)/g, (_, name: string) => valueOf(name));
+    expect(intoHex(/outline:\s*([^;]+);/.exec(rule)?.[1] ?? "")).toBe(`2px solid ${valueOf("--focus")}`);
+    expect(intoHex(/outline-offset:\s*([^;]+);/.exec(rule)?.[1] ?? "")).toBe("2px");
   });
 
   it("reveals the skip link on focus", () => {
@@ -375,12 +344,12 @@ describe("focus and motion in the stylesheet", () => {
         continue;
       }
       const duration = chain(motion)[1];
-      if (!duration || !reduce.includes(`${duration}: var(--primitive-duration-0)`)) {
+      if (!duration || !reduce.includes(`${duration}: var(--dur-0)`)) {
         uncollapsed.push(`${motion} → ${duration ?? "nothing"} is not collapsed by the media block`);
       }
     }
     expect(uncollapsed).toEqual([]);
-    expect(reduce).toContain("transition-duration: var(--primitive-duration-0) !important");
+    expect(reduce).toContain("transition-duration: var(--dur-0) !important");
     expect(reduce).toContain("animation: none !important");
   });
 
@@ -388,8 +357,14 @@ describe("focus and motion in the stylesheet", () => {
     expect(css + rules).not.toMatch(/@keyframes|scroll-behavior/);
   });
 
-  it("declares the colour scheme and never hides a scrollbar", () => {
-    expect(css).toContain("color-scheme: dark");
+  // The sheet ships two themes, so the scheme is a property of the block that states it: light on the
+  // root, dark in both dark blocks, and light again on the explicit override. A block that states one
+  // theme's values under the other theme's scheme is the defect this holds.
+  it("declares the colour scheme in the block that states the theme, and never hides a scrollbar", () => {
+    expect(css).toMatch(/:root \{\s*color-scheme: light;/);
+    expect(/:root\[data-theme="dark"\] \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "").toContain("color-scheme: dark");
+    expect(/@media \(prefers-color-scheme: dark\)[\s\S]*?:root:not\(\[data-theme="light"\]\) \{([\s\S]*?)\n  \}/.exec(css)?.[1] ?? "").toContain("color-scheme: dark");
+    expect(css).toMatch(/:root\[data-theme="light"\] \{ color-scheme: light; \}/);
     expect(css + rules).not.toMatch(/scrollbar-width:\s*none/);
     expect(css + rules).not.toMatch(/::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
   });
