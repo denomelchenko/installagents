@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { assertNoLink, writeAtomic } from "./store.js";
+import { existsSync, readFileSync } from "node:fs";
+import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import { dirname } from "node:path";
 
 /**
@@ -55,8 +55,9 @@ export function readState(path: string): UserState | null {
 
 export function writeState(path: string, state: UserState): void {
   assertNoLink(path);
-  mkdirSync(dirname(path), { recursive: true });
+  privateDir(dirname(path));
   writeAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
+  privateFile(path);
 }
 
 /** Drop the record for a destination: the hub removed what it put there. */

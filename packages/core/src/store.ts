@@ -167,6 +167,26 @@ export function assertNoLink(path: string): void {
 }
 
 /**
+ * A directory only its owner may enter: the state root and the store's own, whatever the umask is.
+ * A write that reopened a directory the person had closed would be a write they did not ask for, so
+ * only a directory this call creates is chmodded (S1.4).
+ */
+export function privateDir(dir: string): void {
+  const created = !existsSync(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (created) chmodSync(dir, 0o700);   // a directory that already exists is the person's, not a default to correct
+}
+
+/**
+ * A service file is its owner's alone. Group and other lose every bit; the owner's own choice is kept,
+ * so a file a person tightened stays tightened and the mode that travelled through the rename is not
+ * overwritten on every write (S1.4).
+ */
+export function privateFile(path: string): void {
+  if ((statSync(path).mode & 0o777) & 0o077) chmodSync(path, 0o600);
+}
+
+/**
  * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final
  * path leaves a short file under a name that claims a hash it no longer holds, and every later reader
  * believes it — the store's whole indexing scheme is "the name is the digest".
@@ -202,8 +222,9 @@ export class Store {
     this.root = root;
     assertNoLink(join(root, "blobs"));
     assertNoLink(join(root, "trees"));
-    mkdirSync(join(root, "blobs"), { recursive: true });
-    mkdirSync(join(root, "trees"), { recursive: true });
+    privateDir(root);
+    privateDir(join(root, "blobs"));
+    privateDir(join(root, "trees"));
   }
   private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
   /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
@@ -212,7 +233,7 @@ export class Store {
     const path = this.blobPath(d);
     assertNoLink(path);
     const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
-    if (held === null || sha256(held) !== d) writeAtomic(path, bytes);
+    if (held === null || sha256(held) !== d) { writeAtomic(path, bytes); privateFile(path); }
     return d;
   }
   get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
@@ -229,6 +250,7 @@ export class Store {
     const path = join(this.root, "trees", d);
     assertNoLink(path);
     writeAtomic(path, JSON.stringify(record));
+    privateFile(path);
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
@@ -237,7 +259,8 @@ export class Store {
   putMeta(digest: Digest, meta: Metadata): void {
     const path = join(this.root, "meta", `${digest}.json`);
     assertNoLink(path);
-    mkdirSync(dirname(path), { recursive: true });
+    privateDir(dirname(path));
     writeAtomic(path, JSON.stringify(meta));
+    privateFile(path);
   }
 }

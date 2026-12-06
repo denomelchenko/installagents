@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
@@ -97,7 +97,7 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
   const deadline = Date.now() + 2000;
   for (;;) {
     try {
-      mkdirSync(dirname(path), { recursive: true });
+      privateDir(dirname(path));   // the state root is born 0700 here, before any writer reaches it
       writeFileSync(path, String(process.pid), { flag: "wx" });
       break;
     } catch (error) {
@@ -823,6 +823,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const value = grantAt(which);
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
+      }
+      // A service file wider than its owner is reported and never repaired: the person chose the file,
+      // and a read verb that chmods is a write. It is not a matrix state, so it leaves the exit alone (S1.4).
+      for (const which of grantScopes) {
+        for (const [label, path] of [["grant", grantPath(deps, which)], ["lock", lockPath(deps, which)], ["state", statePath(deps, which)]] as const) {
+          const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+          if (mode === undefined || (mode & 0o777 & 0o077) === 0) continue;
+          deps.out(`${label} (${which}): mode 0${(mode & 0o777).toString(8)} is wider than 0600; chmod 600 ${path}`);
+        }
       }
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.

@@ -1343,6 +1343,35 @@ describe("the grant", () => {
     expect(w.lines.join("\n")).toContain("--confirm");
   });
 
+  // S1.4: the store is the other half — its root and every directory under it 0700, every record 0600.
+  it("writes the store directories 0700 and every store record 0600", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const state = join(w.home, ".installagents");
+    expect(statSync(state).mode & 0o777).toBe(0o700);
+    for (const file of ["lock.json", "state.json"]) expect(statSync(join(state, file)).mode & 0o777).toBe(0o600);
+    for (const dir of ["store", "store/blobs", "store/trees", "store/meta"]) {
+      expect(statSync(join(state, dir)).mode & 0o777).toBe(0o700);
+    }
+    for (const sub of ["store/blobs", "store/trees", "store/meta"]) {
+      for (const name of readdirSync(join(state, sub))) {
+        expect(statSync(join(state, sub, name)).mode & 0o777, `${sub}/${name}`).toBe(0o600);
+      }
+    }
+  });
+
+  // S1.4: a wider mode is named and never repaired — the person chose that file and `doctor` is a read.
+  // It is not a matrix state, so it leaves the exit code at 0.
+  it("doctor names a wider mode without fixing it, and still exits 0", async () => {
+    const w = world();
+    const path = writeGrantFile(w);
+    chmodSync(path, 0o644);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("0644");
+    expect(w.lines.join("\n")).toContain(`chmod 600 ${path}`);
+    expect(statSync(path).mode & 0o777).toBe(0o644);
+  });
+
   it("authorize refuses without a terminal and writes nothing", async () => {
     const w = world();
     expect(await runCli(["authorize", "--source", w.skill], deps(w))).toBe(EXIT.needsHuman);
@@ -1409,6 +1438,15 @@ describe("authorize at a terminal", () => {
     expect(w.lines.join("\n")).toContain("until 2030-01-01");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+  });
+
+  // S1.4: 0700/0600 is a promise about the disk, not about the umask, so it is measured on the disk.
+  // The state root is created by the first write and the grant is the only file `authorize` writes.
+  it("writes the state root 0700 and the grant 0600", async () => {
+    const w = world();
+    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex"], terminal(w, () => w.skill))).toBe(EXIT.clean);
+    expect(statSync(join(w.home, ".installagents")).mode & 0o777).toBe(0o700);
+    expect(statSync(grantPath(w)).mode & 0o777).toBe(0o600);
   });
 
   // S1.1: a project's grant lives in the user root and is bound to the project's canonical path, so
