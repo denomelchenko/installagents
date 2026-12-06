@@ -1559,6 +1559,31 @@ describe("the durable record", () => {
     }
   });
 
+  // S1.9: `readState` was `readJsonFile` and nothing else, so every field was trusted downstream —
+  // `{"version":9}` read as current, `target: 5` threw a TypeError out of a public verb, and a `state`
+  // outside the enum was simply not "committed". Five shapes, each answered by one sentence naming the
+  // file or the field, and never a stack.
+  const damaged: ReadonlyArray<readonly [string, string, RegExp]> = [
+    ["not JSON", "{ not json", /cannot read the record at .*state\.json/],
+    ["version 9", '{"version":9}', /version 1 is required/],
+    ["records is not an array", '{"version":1,"records":{}}', /records must be an array/],
+    ["target is a number", '{"version":1,"records":[{"target":5,"digest":"a","state":"committed","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.target/],
+    ["state outside the enum", '{"version":1,"records":[{"target":"/x","digest":"a","state":"done","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.state/],
+  ];
+  for (const [why, body, sentence] of damaged) {
+    it(`answers a damaged state (${why}) with one sentence and exit 5`, async () => {
+      const w = world();
+      expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+      writeFileSync(statePath(w), body);
+      w.lines = [];
+      expect(await runCli(["list"], deps(w))).toBe(EXIT.needsHuman);
+      const out = w.lines.join("\n");
+      expect(out).toMatch(sentence);
+      expect(out).not.toContain("TypeError");
+      expect(out).not.toMatch(/\n\s+at /);
+    });
+  }
+
   it("answers a damaged export manifest with a sentence", async () => {
     const w = world();
     const out = mkdtempSync(join(tmpdir(), "out-"));

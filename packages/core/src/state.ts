@@ -49,8 +49,27 @@ export function readJsonFile<T>(path: string): T | null {
   }
 }
 
+/**
+ * The record, or a sentence naming the field that is not one. Every field is read downstream without a
+ * second look, so a version this build does not know, a `records` that is not an array, or a record
+ * whose destination is a number used to reach a public verb as a `TypeError` and exit 1 (S1.9).
+ */
 export function readState(path: string): UserState | null {
-  return readJsonFile<UserState>(path);
+  const raw = readJsonFile<unknown>(path);
+  if (raw === null) return null;
+  const bad = (why: string): RecordError => new RecordError(`cannot read the record at ${path}: ${why}`);
+  const state = raw as Partial<UserState>;
+  if (state?.version !== 1) throw bad("version 1 is required");
+  const records = state.records;
+  if (!Array.isArray(records)) throw bad("records must be an array");
+  records.forEach((r, i) => {
+    if (!r || typeof r !== "object") throw bad(`records[${i}] must be an object`);
+    if (typeof r.target !== "string" || r.target.length === 0) throw bad(`records[${i}].target must be a non-empty path`);
+    if (typeof r.digest !== "string") throw bad(`records[${i}].digest must be a string`);
+    if (r.state !== "intent" && r.state !== "committed") throw bad(`records[${i}].state must be intent or committed`);
+    if (typeof r.at !== "string" || Number.isNaN(Date.parse(r.at))) throw bad(`records[${i}].at must be an ISO 8601 instant`);
+  });
+  return state as UserState;
 }
 
 export function writeState(path: string, state: UserState): void {
