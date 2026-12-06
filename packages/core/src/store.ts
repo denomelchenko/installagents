@@ -88,6 +88,27 @@ export function readMeta(root: string, digest: Digest): Metadata | null {
   }
 }
 
+/** One segment of a record's path: a name, never `.` or `..`, never a separator. */
+function isName(segment: string): boolean {
+  return segment.length > 0 && segment !== "." && segment !== ".." && !/[/\\\0]/.test(segment);
+}
+
+/**
+ * Why one entry cannot be replayed, or null. A record is replayed with `join(dest, path)`, so its paths
+ * are the one place it could leave the destination, its digests the one place it could name bytes no
+ * blob holds, and its mode the one place it could call a file a link (S1.2).
+ */
+function brokenRule(entry: TreeRecord[number], index: number): string | null {
+  if (!entry.path.split("/").every(isName)) {
+    return `entry ${index} path "${entry.path}" leaves the tree: every segment is a name, with no .., no separator and no leading /`;
+  }
+  if (entry.mode !== "file" && entry.mode !== "symlink") return `entry ${index} mode "${String(entry.mode)}" is neither file nor symlink`;
+  if (entry.mode === "file" && !/^[0-9a-f]{64}$/.test(entry.digest ?? "")) {
+    return `entry ${index} digest "${String(entry.digest)}" is not 64 lowercase hex`;
+  }
+  return null;
+}
+
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
 export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
   const path = join(root, "trees", digest);
@@ -95,8 +116,15 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
-    return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
+    if (!Array.isArray(record) || !record.every((f) => f?.mode === "symlink" || typeof f?.digest === "string")) return null;
+    for (const [i, f] of record.entries()) {
+      const problem = brokenRule(f, i);
+      if (problem) throw new StoreError(`cannot replay the tree record at ${path}: ${problem}`);
+    }
+    return record;
   } catch (error) {
+    // A record that breaks a rule is not a read that failed: the sentence it carries names the rule.
+    if (error instanceof StoreError) throw error;
     const cause = (error as NodeJS.ErrnoException).code;
     // A record that will not parse cannot be replayed, which is this function's answer. A record that
     // could not be opened is a different fact, and the caller has to be able to tell them apart.

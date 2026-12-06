@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { adapters, claudeCode, codex } from "../src/registry.js";
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -90,6 +90,18 @@ describe("the escape guard the copies dropped", () => {
       await expect(row.materialize(linked("demo", "../../outside"), t!)).rejects.toThrow(/escapes the destination/);
     });
   }
+
+  // S1.2's second line of defence: the record is validated where it is read, and a path that got
+  // through still cannot resolve outside the destination — the same check a link's target already gets.
+  it("refuses a file path that resolves outside the destination", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const [t] = codex.targets("user", { home });
+    const escaped = resolve(join(home, ".agents", "skills", "demo"), "../../../../outside/pwned.txt");
+    rmSync(escaped, { force: true });          // a red run of this case leaves the file it is about
+    const forged = { name: "demo", digest: "a".repeat(64), files: [{ path: "../../../../outside/pwned.txt", mode: "file" as const, content: enc("x") }] };
+    await expect(codex.materialize(forged, t!)).rejects.toThrow(/escapes the destination/);
+    expect(existsSync(escaped)).toBe(false);
+  });
 
   it("still writes a symlink that resolves inside the destination", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));

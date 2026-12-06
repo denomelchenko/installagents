@@ -876,7 +876,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         record = store.readTreeRecord(entry.digest);
       } catch (error) {
         if (!(error instanceof StoreError)) throw error;
-        record = null;
+        deps.out(error.message);   // the rule the record broke, which the read already named
+        return EXIT.needsHuman;
       }
       if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
       // A blob that exists and cannot be read is not a missing blob: `store.get` names the cause now,

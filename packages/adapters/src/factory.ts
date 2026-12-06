@@ -43,14 +43,18 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {
       const dest = join(t.base, a.name);
       mkdirSync(dest, { recursive: true });
+      const base = resolve(dest);
       for (const f of a.files) {
         const p = join(dest, f.path);
+        // Second line of defence behind the record reader that validates a path: a name that resolves
+        // outside the destination names no file this install may write (S1.2).
+        if (!resolve(p).startsWith(`${base}/`)) throw new Error(`artifact path escapes the destination: ${f.path}`);
         mkdirSync(dirname(p), { recursive: true });
         if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
         else {
           const target = f.target ?? "";
           const resolved = resolve(dest, target);
-          if (!resolved.startsWith(`${resolve(dest)}/`)) throw new Error(`artifact link escapes the destination: ${f.path}`);
+          if (!resolved.startsWith(`${base}/`)) throw new Error(`artifact link escapes the destination: ${f.path}`);
           symlinkSync(target, p);
         }
       }

@@ -241,6 +241,34 @@ it("keeps the mode of the file it replaces", () => {
   // The other half of S1.3: a link on a directory sends every blob the store writes somewhere else,
   // and the store's own writes are service writes. `writeAtomic` above keeps following a link; this
   // refuses before it is reached.
+  // S1.2: the record is a repair's only input — `materialize` joins each path onto the destination — so
+  // a path that climbs out of the tree, a digest that is not a digest and a mode that is not one of the
+  // two are refused where the record is read, each naming the rule it broke.
+  it("refuses a tree record that breaks the replay rules, naming the rule", () => {
+    const root = mkdtempSync(join(tmpdir(), "record-"));
+    mkdirSync(join(root, "trees"), { recursive: true });
+    const at = (record: unknown) => {
+      writeFileSync(join(root, "trees", "d"), JSON.stringify(record));
+      return readTreeRecordAt(root, "d");
+    };
+    const digest = "a".repeat(64);
+    const rules: ReadonlyArray<readonly [unknown, RegExp]> = [
+      [[{ path: "../../../../outside/pwned.txt", mode: "file", digest }], /path/],
+      [[{ path: "/etc/passwd", mode: "file", digest }], /path/],
+      [[{ path: "a//b", mode: "file", digest }], /path/],
+      [[{ path: "SKILL.md", mode: "file", digest: "abc" }], /digest/],
+      [[{ path: "SKILL.md", mode: "file", digest: "A".repeat(64) }], /digest/],
+      [[{ path: "SKILL.md", mode: "directory", digest }], /mode/],
+    ];
+    for (const [record, rule] of rules) {
+      expect(() => at(record), JSON.stringify(record)).toThrow(StoreError);
+      expect(() => at(record), JSON.stringify(record)).toThrow(rule);
+    }
+    expect(at([{ path: "SKILL.md", mode: "file" }])).toBe(null);        // the record from before per-file digests
+    expect(at({ version: 1 })).toBe(null);                              // not a record at all
+    expect(at([{ path: "SKILL.md", mode: "file", digest }, { path: "a/b", mode: "symlink", target: "../SKILL.md" }])).toHaveLength(2);
+  });
+
   it("refuses a store whose directory is a symlink, and writes nothing through it", () => {
     const outside = mkdtempSync(join(tmpdir(), "outside-"));
     const root = mkdtempSync(join(tmpdir(), "linked-"));

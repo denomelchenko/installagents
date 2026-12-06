@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
@@ -471,6 +471,35 @@ describe("cli", () => {
     w.lines = [];
     expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain(`the store cannot replay ${w.name}'s tree; reinstall from a source`);
+  });
+
+  // S1.2: the store record is a repair's only input, and `repair` used to replay whatever paths it
+  // found. A record that leaves the tree is refused where it is read, and the sentence names the rule.
+  it("refuses a store record whose path leaves the tree, and writes nothing there", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const tree = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
+    const record = JSON.parse(readFileSync(tree, "utf8")) as { path: string }[];
+    record[0]!.path = "../../../../outside/pwned.txt";
+    writeFileSync(tree, JSON.stringify(record));
+    const escaped = resolve(join(w.home, ".agents", "skills", w.name), "../../../../outside/pwned.txt");
+    rmSync(escaped, { force: true });                    // a red run of this case leaves the file it is about
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain('path "../../../../outside/pwned.txt"');
+    expect(existsSync(escaped)).toBe(false);
+  });
+
+  // S1.2: the new rule refuses the forged entry, not the format — an untouched record still replays.
+  it("replays an untouched store record and restores a deleted file", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const file = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    rmSync(file);
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(file, "utf8")).toBe("# demo");
   });
 
   // F2 of the Task 1 review: the digest re-check had no case, so deleting it left the suite green.
