@@ -1318,6 +1318,21 @@ describe("the grant", () => {
     expect(w.lines.join("\n")).toContain("source");
   });
 
+  // A service file is written at the name the door's answer was checked against, so a link standing
+  // there sends the lock's bytes somewhere no door ever looked (S1.3). `writeAtomic` follows a link on
+  // purpose — the store's own records are allowed to live behind one — so the refusal belongs to the
+  // service writers, and the link's target is never created.
+  it("refuses to write the lock through a symlink, and the target is never created", async () => {
+    const w = world();
+    const outside = join(w.home, "elsewhere", "lock.json");
+    mkdirSync(dirname(outside), { recursive: true });                                // outside the state root
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    symlinkSync(outside, join(w.home, ".installagents", "lock.json"));
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("symlink");
+    expect(existsSync(outside)).toBe(false);
+  });
+
   it("revocation by deleting the file stops the next write", async () => {
     const w = world();
     const path = writeGrantFile(w);

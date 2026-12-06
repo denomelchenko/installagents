@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { WRITE_VERBS, type WriteVerb } from "./authorise.js";
 import { isInstant } from "./lock.js";
-import { writeAtomic } from "./store.js";
+import { assertNoLink, writeAtomic } from "./store.js";
 
 /**
  * The capability a person grants once, deliberately. One file per scope, beside the lock and the
@@ -102,6 +102,7 @@ export function readGrant(path: string, boundTo: string | null = null): Grant | 
 }
 
 export function writeGrant(path: string, grant: Grant): void {
+  assertNoLink(path);
   mkdirSync(dirname(path), { recursive: true });
   writeAtomic(path, `${JSON.stringify(grant, null, 2)}\n`);
 }

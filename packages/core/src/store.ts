@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import type { Dirent } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
@@ -135,6 +135,38 @@ export function listStore(root: string): StoreContents {
 }
 
 /**
+ * The directory a service file must stay inside: the state root above it, or its own when a caller
+ * keeps its records elsewhere. A link *below* that line sends a `lock.json` somewhere no door granted,
+ * so it is refused; a link above it — `/var` on macOS, a person's own symlinked home — is how the
+ * machine is laid out, and refusing it would refuse every write on that machine (S1.3).
+ */
+function serviceRoot(path: string): string {
+  const dir = resolve(dirname(path));
+  for (let at = dir; dirname(at) !== at; at = dirname(at)) if (basename(at) === ".installagents") return at;
+  return dir;
+}
+
+/**
+ * A service file is written at its own name and nowhere else. `writeAtomic` deliberately follows a
+ * symlink, because the store's records have to keep working behind one, so the refusal lives here,
+ * where grant, lock, state and the store's own writes call it (S1.3). A parent directory that does
+ * not exist yet is not a refusal: the caller's `mkdirSync` makes it a real directory.
+ */
+export function assertNoLink(path: string): void {
+  const root = serviceRoot(path);
+  const chain = [path];
+  for (let at = resolve(dirname(path)); ; at = dirname(at)) {
+    chain.push(at);
+    if (at === root || dirname(at) === at) break;
+  }
+  for (const p of chain) {
+    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new StoreError(`refused: ${p} is a symlink, and ${basename(path)} is a service file the hub writes at its own path`);
+    }
+  }
+}
+
+/**
  * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final
  * path leaves a short file under a name that claims a hash it no longer holds, and every later reader
  * believes it — the store's whole indexing scheme is "the name is the digest".
@@ -168,6 +200,8 @@ export class Store {
   readonly root: string;
   constructor(root: string) {
     this.root = root;
+    assertNoLink(join(root, "blobs"));
+    assertNoLink(join(root, "trees"));
     mkdirSync(join(root, "blobs"), { recursive: true });
     mkdirSync(join(root, "trees"), { recursive: true });
   }
@@ -176,6 +210,7 @@ export class Store {
   put(bytes: Uint8Array): Digest {
     const d = sha256(bytes);
     const path = this.blobPath(d);
+    assertNoLink(path);
     const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
     if (held === null || sha256(held) !== d) writeAtomic(path, bytes);
     return d;
@@ -191,7 +226,9 @@ export class Store {
         : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
     );
     const d = this.treeDigest(files);
-    writeAtomic(join(this.root, "trees", d), JSON.stringify(record));
+    const path = join(this.root, "trees", d);
+    assertNoLink(path);
+    writeAtomic(path, JSON.stringify(record));
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
@@ -199,6 +236,7 @@ export class Store {
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {
     const path = join(this.root, "meta", `${digest}.json`);
+    assertNoLink(path);
     mkdirSync(dirname(path), { recursive: true });
     writeAtomic(path, JSON.stringify(meta));
   }

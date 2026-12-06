@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { writeAtomic } from "./store.js";
+import { assertNoLink, writeAtomic } from "./store.js";
 import { dirname } from "node:path";
 
 /**
@@ -54,6 +54,7 @@ export function readState(path: string): UserState | null {
 }
 
 export function writeState(path: string, state: UserState): void {
+  assertNoLink(path);
   mkdirSync(dirname(path), { recursive: true });
   writeAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
 }

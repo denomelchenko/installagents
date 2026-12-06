@@ -238,6 +238,18 @@ it("keeps the mode of the file it replaces", () => {
     expect(readFileSync(path, "utf8")).toBe("new");               // and read back through it
   });
 
+  // The other half of S1.3: a link on a directory sends every blob the store writes somewhere else,
+  // and the store's own writes are service writes. `writeAtomic` above keeps following a link; this
+  // refuses before it is reached.
+  it("refuses a store whose directory is a symlink, and writes nothing through it", () => {
+    const outside = mkdtempSync(join(tmpdir(), "outside-"));
+    const root = mkdtempSync(join(tmpdir(), "linked-"));
+    symlinkSync(outside, join(root, "blobs"));
+    expect(() => new Store(root)).toThrow(StoreError);
+    expect(() => new Store(root)).toThrow(/symlink/);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
   it("reports a record it cannot read as that, not as bad JSON", () => {
     const root = mkdtempSync(join(tmpdir(), "unreadable-"));
     mkdirSync(join(root, "meta"), { recursive: true });
