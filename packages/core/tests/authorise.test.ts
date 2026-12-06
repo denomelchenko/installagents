@@ -22,6 +22,7 @@ const grantFor = (sources: string[], over: Partial<Grant> = {}): Grant => ({
   operations: ["install", "update"],
   expiresAt: null,
   grantedAt: "2026-10-29T00:00:00.000Z",
+  projectRoot: null,
   ...over,
 });
 const write = (source: string, targets: string[] = ["codex"], verb: WriteRequest["verb"] = "install"): WriteRequest => ({

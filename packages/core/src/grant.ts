@@ -11,6 +11,10 @@ import { writeAtomic } from "./store.js";
  * The lock's no-dates rule does not reach this file. That rule exists so a lock is reproducible; a
  * grant is the record of a human act, so it carries `grantedAt` and may carry `expiresAt`.
  *
+ * A project grant is the one record that may be read by a write into a directory it does not sit in,
+ * so it names the one project it was granted for: a file that ships inside a repository cannot speak
+ * for the project it arrived in (S1.1).
+ *
  * This module owns the file and the comparison-on-canonical-paths rule. The decision itself stays in
  * `askDoor`, so no verb can grow its own version of it.
  */
@@ -26,6 +30,8 @@ export interface Grant {
   expiresAt: string | null;
   /** ISO 8601 instant the person acted. */
   grantedAt: string;
+  /** The canonical project root this grant is bound to, or null for a grant on the user root. */
+  projectRoot: string | null;
 }
 
 export class GrantError extends Error {}
@@ -43,7 +49,13 @@ export function canonical(path: string): string {
   }
 }
 
-export function readGrant(path: string): Grant | null {
+/**
+ * The grant at `path`, or null when there is none. `boundTo` is the canonical project root the caller
+ * writes in — null for the user root — and a grant bound to another project answers null rather than
+ * an error: a permission for one checkout must not speak for another, and that is not a damaged file
+ * (S1.1). A file with no `projectRoot` predates the binding and reads as a user-root grant.
+ */
+export function readGrant(path: string, boundTo: string | null = null): Grant | null {
   if (!existsSync(path)) return null;
   let raw: unknown;
   try {
@@ -72,6 +84,12 @@ export function readGrant(path: string): Grant | null {
   if (typeof grant.grantedAt !== "string" || Number.isNaN(Date.parse(grant.grantedAt))) {
     fail("grantedAt must be an ISO 8601 instant");
   }
+  const bound = grant.projectRoot ?? null;
+  if (bound !== null && (typeof bound !== "string" || bound.length === 0)) {
+    fail("projectRoot must be null or a project path");
+  }
+  const projectRoot = bound === null ? null : canonical(bound);
+  if (projectRoot !== (boundTo === null ? null : canonical(boundTo))) return null;
   return {
     version: 1,
     sources: (grant.sources as string[]).map(canonical),
@@ -79,6 +97,7 @@ export function readGrant(path: string): Grant | null {
     operations: [...(grant.operations as WriteVerb[])],
     expiresAt: grant.expiresAt as string | null,
     grantedAt: grant.grantedAt as string,
+    projectRoot,
   };
 }
 

@@ -6,10 +6,10 @@ import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
 import { askDoor } from "../../core/src/authorise.js";
-import { canonical, readGrant } from "../../core/src/grant.js";
+import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT, runCli } from "../../cli/src/index.js";
+import { EXIT, readScopeGrant, runCli, stateRoot } from "../../cli/src/index.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -39,7 +39,7 @@ export const TOOLS: ToolSpec[] = [
 ];
 
 export function createHubTools(deps: HubDeps) {
-  const stateDir = (scope: Scope): string => join(scope === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const stateDir = (scope: Scope): string => stateRoot(deps, scope);
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
   // matrix built from the home lock alone hid it from every tool (finding 6).
@@ -61,8 +61,8 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
-  /** The grant that authorises a write, read from the root the write lands in; a damaged one throws. */
-  const grantAt = (scope: Scope = "user") => readGrant(join(stateDir(scope), "grant.json"));
+  /** The grant that authorises a write in the scope the write lands in; a damaged one throws. */
+  const grantAt = (scope: Scope = "user") => readScopeGrant(deps, scope);
   /**
    * The destinations a write would touch in one root, which is what the refusal names.
    * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
+import { canonical } from "../../core/src/grant.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
 
 function world() {
@@ -25,6 +27,18 @@ function grantFor(home: string, sources: string[], operations: ("install" | "rem
   }, null, 2));
 }
 
+// S1.1: a project grant is the user root's record, one file per canonical project path, and it names
+// the project it was granted for.
+function projectGrantFor(home: string, projectRoot: string, sources: string[], operations: ("install" | "remove" | "update")[] = ["install", "remove", "update"]) {
+  const dir = join(home, ".installagents", "projects");
+  mkdirSync(dir, { recursive: true });
+  const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
+  writeFileSync(join(dir, `${key}.json`), JSON.stringify({
+    version: 1, sources, targets: ALL_TARGETS, operations,
+    expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: canonical(projectRoot),
+  }, null, 2));
+}
+
 function mcpFixture() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
@@ -40,12 +54,29 @@ describe("mcp tools", () => {
     expect(TOOLS).toHaveLength(8);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
+  // S1.1: a repository that ships `.installagents/grant.json` carried the permission for its own
+  // install, because the grant was read out of the root the write lands in.
+  it("never reads a grant the project carries inside itself", async () => {
+    const w = world();
+    mkdirSync(join(w.projectRoot, ".installagents"), { recursive: true });
+    writeFileSync(join(w.projectRoot, ".installagents", "grant.json"), JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ALL_TARGETS, operations: ["install", "remove", "update"],
+      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }, null, 2));
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
   // The same directory can be both roots (`projectRoot: process.cwd()` with `home` set to it), and
   // then one lock backs both scopes: reinstalling there is the same-root path, not a second root.
   it("allows a project install when both roots are one directory", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.home, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.home });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const second = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
@@ -57,7 +88,7 @@ describe("mcp tools", () => {
   it("refuses a second root for a name it already holds, and names the root", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     const first = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(first.exit).toBe(EXIT.clean);
@@ -94,12 +125,12 @@ describe("mcp tools", () => {
   // able to act on it. It reads only the user lock and never passes `--project`, so it answers
   // "not ours" about an entry the same tool just showed the caller.
   // D-35: a project grant that installs must also remove what it installed. The entry lives in the
-  // project root, so the door has to read that root's grant — asking the user root refuses a call the
-  // CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
+  // project root, so the door has to read that project's grant — asking the user root refuses a call
+  // the CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
   it("removes what a project-only grant installed", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    grantFor(w.projectRoot, [w.skill], ["install", "remove"]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(installed.exit).toBe(EXIT.clean);
     const removed = await hub.call("hub_remove", { name: w.name });
@@ -110,9 +141,9 @@ describe("mcp tools", () => {
   it("removes an artifact that lives in the project root", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    // The CLI's own door reads the project root's grant when it writes there, and `hub_remove`
-    // drives the CLI per scope: a remove in the project needs a grant a person wrote there too.
-    grantFor(w.projectRoot, [w.skill]);
+    // The CLI's own door reads the project's grant when it writes there, and `hub_remove` drives the
+    // CLI per scope: a remove in the project needs a grant a person wrote for that project too.
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], cliDeps)).toBe(EXIT.clean);
@@ -148,7 +179,7 @@ describe("mcp tools", () => {
   // that `hub_list` shows and `hub_remove` can already remove.
   it("installs into the project root when asked", async () => {
     const w = world();
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(0);
     const listed = await hub.call("hub_list");

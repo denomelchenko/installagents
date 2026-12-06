@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
@@ -33,7 +33,7 @@ export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5
  * install whose lock sat in the project while its store sat in `$HOME` would be half-scoped, and
  * would still write into the caller's home, which is the one thing `--project` exists to prevent.
  */
-function stateRoot(deps: CliDeps, scope: "user" | "project"): string {
+export function stateRoot(deps: Pick<CliDeps, "home" | "projectRoot">, scope: "user" | "project"): string {
   return scope === "user" ? join(deps.home, ".installagents") : join(deps.projectRoot, ".installagents");
 }
 
@@ -45,8 +45,20 @@ function statePath(deps: CliDeps, scope: Scope): string {
   return join(stateRoot(deps, scope), "state.json");
 }
 
-function grantPath(deps: CliDeps, scope: Scope): string {
-  return join(stateRoot(deps, scope), "grant.json");
+/**
+ * A project grant is the user root's record, not the project's: a permission sitting inside the
+ * project would be a permission the project grants itself, so a clone would arrive carrying it
+ * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
+ */
+export function grantPath(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Scope): string {
+  if (scope === "user") return join(stateRoot(deps, "user"), "grant.json");
+  const key = createHash("sha256").update(canonical(deps.projectRoot)).digest("hex").slice(0, 12);
+  return join(stateRoot(deps, "user"), "projects", `${key}.json`);
+}
+
+/** The grant that authorises a write in this scope; a project grant must name this project. */
+export function readScopeGrant(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Scope): Grant | null {
+  return readGrant(grantPath(deps, scope), scope === "project" ? canonical(deps.projectRoot) : null);
 }
 
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
@@ -211,7 +223,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const grantAt = (which: Scope): Grant | null | undefined => {
     try {
-      return readGrant(grantPath(deps, which));
+      return readScopeGrant(deps, which);
     } catch (error) {
       if (error instanceof GrantError) { deps.out(error.message); return undefined; }
       throw error;
@@ -494,7 +506,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         rl.close();
       }
       if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
-      const value: Grant = { version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt, grantedAt: new Date().toISOString() };
+      const value: Grant = {
+        version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt,
+        grantedAt: new Date().toISOString(),
+        // The record says which project it was granted for: the file sits in the user root, and the
+        // path it is filed under is what a write into that project is checked against (S1.1).
+        projectRoot: scope === "project" ? canonical(deps.projectRoot) : null,
+      };
       writeGrant(file, value);
       deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
       deps.out("a grant on a directory covers whatever is put in it later");

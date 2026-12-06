@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -1203,8 +1204,12 @@ describe("mcp install", () => {
 });
 
 describe("the grant", () => {
+  // A project grant is the user root's record, keyed by the project's canonical path (S1.1), so the
+  // fixture computes the same name the CLI does rather than writing where the CLI will not look.
   const grantPath = (w: World, scope: "user" | "project" = "user"): string =>
-    join(scope === "user" ? w.home : w.projectRoot, ".installagents", "grant.json");
+    scope === "user"
+      ? join(w.home, ".installagents", "grant.json")
+      : join(w.home, ".installagents", "projects", `${createHash("sha256").update(canonical(w.projectRoot)).digest("hex").slice(0, 12)}.json`);
   const writeGrantFile = (w: World, over: Record<string, unknown> = {}, scope: "user" | "project" = "user"): string => {
     const path = grantPath(w, scope);
     mkdirSync(dirname(path), { recursive: true });
@@ -1215,6 +1220,7 @@ describe("the grant", () => {
       operations: ["install", "update"],
       expiresAt: null,
       grantedAt: "2026-10-29T00:00:00.000Z",
+      projectRoot: scope === "project" ? canonical(w.projectRoot) : null,
       ...over,
     };
     writeFileSync(path, `${JSON.stringify(grant, null, 2)}\n`);
@@ -1275,6 +1281,31 @@ describe("the grant", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("confirm");
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  // A clone arrives carrying whatever the repository ships. A grant inside the project is the project
+  // authorising its own install, which is the one thing the door exists to prevent (S1.1).
+  it("never reads a grant a project carries inside itself", async () => {
+    const w = world();
+    const inRepo = join(w.projectRoot, ".installagents", "grant.json");
+    mkdirSync(dirname(inRepo), { recursive: true });
+    writeFileSync(inRepo, `${JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install"],
+      expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z",
+    }, null, 2)}\n`);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  // The path says where to look, the field says what the record authorises: a grant filed in this
+  // project's slot but bound to another one answers nothing, and is neither deleted nor repaired.
+  it("reads no grant bound to another project, and leaves the file alone", async () => {
+    const w = world();
+    const other = mkdtempSync(join(tmpdir(), "other-"));
+    const path = writeGrantFile(w, { projectRoot: canonical(other) }, "project");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(path)).toBe(true);
   });
 
   it("refuses a symlink that resolves outside the granted root", async () => {
@@ -1363,6 +1394,42 @@ describe("authorize at a terminal", () => {
     expect(w.lines.join("\n")).toContain("until 2030-01-01");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+  });
+
+  // S1.1: a project's grant lives in the user root and is bound to the project's canonical path, so
+  // the verb a person runs is the only thing that writes it — the project directory never carries
+  // its own permission.
+  it("authorize --project writes in the user root, and the project install obeys it", async () => {
+    const w = world();
+    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], terminal(w, () => w.skill))).toBe(EXIT.clean);
+    expect(existsSync(join(w.projectRoot, ".installagents", "grant.json"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  // Revocation has to find the file the write path created, or a permission a person revoked goes on
+  // working: `--revoke` answers clean either way, so only the following refusal proves it.
+  it("revokes a project grant, and the next project write refuses", async () => {
+    const w = world();
+    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], terminal(w, () => w.skill))).toBe(EXIT.clean);
+    expect(await runCli(["authorize", "--revoke", "--project"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  // One checkout, one identity: a project reached through a symlink and the same project reached
+  // through a `..` path are one root, so a grant written through one is read through the other.
+  it("gives a symlinked project and a `..` path one grant identity", async () => {
+    const w = world();
+    const link = join(mkdtempSync(join(tmpdir(), "link-")), "proj");
+    symlinkSync(w.projectRoot, link);
+    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], { ...terminal(w, () => w.skill), projectRoot: link })).toBe(EXIT.clean);
+    mkdirSync(join(w.projectRoot, "nested"));
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], { ...deps(w), projectRoot: `${w.projectRoot}/nested/..` })).toBe(EXIT.clean);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 
   it("refuses a bare date as an expiry and writes no grant", async () => {
