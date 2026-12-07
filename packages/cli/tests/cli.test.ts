@@ -822,6 +822,18 @@ describe("cli", () => {
     expect(w.lines.join("\n")).not.toMatch(/\n\s+at /);
   });
 
+  // The same policy one layer down: `install` caught every error it met and dressed it as one
+  // sentence plus exit 5. Only the six named classes are the hub's to phrase; a store path that is a
+  // file is none of them, so the defect reaches the caller instead of reading like a refusal.
+  it("lets an unnamed error inside install escape instead of dressing it as a refusal", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "store"), "not a directory\n");
+    await expect(runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).rejects.toThrow();
+    expect(w.lines).toEqual([]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
   // t10's W-1, both halves, in the three positions a caller can write the flag. It used to be read
   // as `rest[i + 1]`, so the trailing form the usage line advertises had nothing after it and read
   // as absent — the scope stayed "user" and the bytes went to the caller's home while the command
@@ -1155,6 +1167,8 @@ describe("prune", () => {
     expect(out).toMatch(/^would delete 3 files \(\d+ bytes\); rerun with --confirm to prune$/m);
     // S1.6: a count is not a preview. Every path it would take is named, with its size.
     expect(out.match(/^ {2}\/\S+ \(\d+ bytes\)$/gm)).toHaveLength(3);
+    // S1.14: `prune` names no harness of its own, so the command names the lock's — and the store.
+    expect(out).toContain(`to authorise this write: installagents authorize --source ${canonical(join(w.home, ".installagents", "store"))} --targets codex --operations prune --scope user`);
     expect(storeFiles(w.home)).toEqual(before);
   });
 
@@ -1539,6 +1553,78 @@ describe("the grant", () => {
     expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("operation");
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  // S1.14: a refusal that is only a missing grant ends with the command that would authorise this
+  // very write. The proof is the round trip: the line as printed, run, makes the same install
+  // succeed, which is what makes it the command rather than a plausible sentence.
+  it("ends a refusal with the authorize command, and running it authorises the write", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const printed = w.lines.at(-1)!;
+    expect(printed).toBe(
+      `to authorise this write: installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`,
+    );
+    const argv = printed.replace(/^to authorise this write: /, "").split(" ").slice(1);
+    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  // The line is ready to paste, which means it is quoted the way the shell needs: a source path the
+  // shell would split stays one word, and the quoted line still runs.
+  it("quotes a source path the shell would split, and the quoted command still runs", async () => {
+    const w = world();
+    const spaced = join(mkdtempSync(join(tmpdir(), "spaced-")), "my skills", "demo");
+    mkdirSync(spaced, { recursive: true });
+    writeFileSync(join(spaced, "SKILL.md"), "# spaced");
+    expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const printed = w.lines.at(-1)!;
+    expect(printed).toContain(`--source '${canonical(spaced)}'`);
+    const argv = (printed.replace(/^to authorise this write: /, "").match(/'[^']*'|\S+/g) ?? [])
+      .map((word) => word.replace(/^'/, "").replace(/'$/, ""))
+      .slice(1);
+    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(spaced) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+  });
+
+  // The command is the fix for one reason only. A source outside every granted root needs the grant
+  // edited, not a new one, so that refusal keeps its own sentence and carries no command.
+  it("keeps a refusal that is not a missing grant free of the command", async () => {
+    const w = world();
+    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
+    writeGrantFile(w);
+    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toContain("grant refused (user)");
+    expect(out).not.toContain("to authorise this write");
+  });
+
+  // S1.1's minor, closed here: a project grant answers for exactly one project, and every line that
+  // names it says which one — the refusal, the line that says what allowed the write, and `doctor`.
+  it("names the bound project path in a project-scope refusal and in the granted line", async () => {
+    const w = world();
+    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
+    // No grant at all: the command names the root it would authorise for, which is the project.
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.at(-1)).toContain("--scope project");
+    w.lines = [];
+    writeGrantFile(w, {}, "project");
+    expect(await runCli(["install", outside, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`grant refused (project ${canonical(w.projectRoot)}):`);
+    expect(w.lines.join("\n")).not.toContain("to authorise this write");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`authorised by grant (project ${canonical(w.projectRoot)}):`);
+  });
+
+  it("names the bound project path in doctor's grant line", async () => {
+    const w = world();
+    writeGrantFile(w, {}, "project");
+    expect(await runCli(["doctor", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`grant (project ${canonical(w.projectRoot)}):`);
   });
 
   it("refuses an expired grant and names the instant", async () => {

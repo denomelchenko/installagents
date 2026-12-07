@@ -64,9 +64,16 @@ export function mergeEntries(
 export function writeLock(path: string, lock: Lockfile): void {
   assertNoDates(lock);
   assertNoLink(path);
-  privateDir(dirname(path));                        // writeAtomic does not create the parent
-  writeAtomic(path, `${JSON.stringify(lock, null, 2)}\n`);
-  privateFile(path);
+  try {
+    privateDir(dirname(path));                        // writeAtomic does not create the parent
+    writeAtomic(path, `${JSON.stringify(lock, null, 2)}\n`);
+    privateFile(path);
+  } catch (error) {
+    // A lock the hub cannot write is a refusal with one sentence, not a bare `EISDIR` out of a public
+    // verb: the call that asked can answer a named error, and it has nothing for a defect (S1.14).
+    const cause = (error as NodeJS.ErrnoException).code ?? String(error);
+    throw new LockError(`cannot write the lock at ${path}: ${cause}`);
+  }
 }
 /**
  * A key that reads as a date. `...At` is the shape a JavaScript date field usually takes, and the

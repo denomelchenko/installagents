@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Grant } from "./grant.js";
 import type { McpServer } from "./manifest.js";
 import type { TreeFile } from "./store.js";
@@ -70,6 +71,28 @@ export interface Refusal {
   preview: WriteRequest;
   /** The refused value, so the person can fix the grant in one edit. */
   detail?: string;
+}
+
+/**
+ * One word as the shell needs it: quoted only when it would otherwise be split. A path with a space
+ * is one argument, and the line stays something a person can paste (S1.14).
+ */
+const shellWord = (value: string): string => (/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`);
+
+/**
+ * The command that would authorise the write a door just refused, with the paths and lists that
+ * write asked for (S1.14). `fill` supplies an axis a request carries none of — a `remove` names no
+ * source, a `prune` no harness — and null is the honest answer when the command could not run:
+ * `authorize` refuses a source that is not a directory, and a grant to no harness names nothing.
+ */
+export function authorizeCommand(
+  request: WriteRequest,
+  fill: { source?: string; targets?: readonly string[] } = {},
+): string | null {
+  const source = request.source ?? fill.source;
+  const targets = request.targets?.length ? request.targets : fill.targets;
+  if (source === undefined || !existsSync(source) || !targets?.length) return null;
+  return `installagents authorize --source ${shellWord(source)} --targets ${shellWord(targets.join(","))} --operations ${request.verb} --scope ${request.scope}`;
 }
 
 /**

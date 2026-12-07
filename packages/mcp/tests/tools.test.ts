@@ -345,6 +345,29 @@ describe("mcp tools", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
+  // the same command, word for word, so the two surfaces cannot drift apart — and it appears only on
+  // a missing grant, never on a refusal whose fix is a different one.
+  it("returns the authorize command a refusal would print at the CLI", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const command = (answer.data as { authorize: string }).authorize;
+    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+    const lines: string[] = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
+    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    // A grant that covers the install but not the operation is a refusal with a different reason.
+    grantFor(w.home, [w.skill], []);
+    const operations = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(operations.ok).toBe(false);
+    expect(operations.data).not.toHaveProperty("authorize");
+  });
+
   it("answers an unconfirmed install with the preview and no bytes", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });

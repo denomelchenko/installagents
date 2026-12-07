@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
-import { askDoor, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
+import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -148,7 +148,10 @@ export function createHubTools(deps: HubDeps) {
         const content = artifact.server ? previewLaunch(artifact.server) : { tree: previewTree(tree, treeDigest(tree)) };
         const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids, ...content }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview } }, lines };
+          // A tool surface has no terminal, so the line the CLI would print comes back as a field —
+          // and only a missing grant has one: the rest need a grant edited, not a new one (S1.14).
+          const authorize = answer.reason === "not-confirmed" ? authorizeCommand(answer.preview) : null;
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
@@ -170,7 +173,9 @@ export function createHubTools(deps: HubDeps) {
         for (const { scope, entry } of found) {
           const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
           if (!door.allowed) {
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, scope, destinations: door.preview.destinations } }, lines };
+            // `remove` names no source, so the command names the one the entry came from.
+            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview, { source: canonical(entry.ref) }) : null;
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, scope, destinations: door.preview.destinations }, ...(authorize ? { authorize } : {}) }, lines };
           }
           answers.set(scope, door);
         }
@@ -210,7 +215,8 @@ export function createHubTools(deps: HubDeps) {
           if (!door.allowed) {
             // The same refusal `hub_install` gives: the door's own preview, which names the
             // destinations, plus the digests this move takes the entry from and to.
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to } }, lines };
+            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview) : null;
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
           }
           doors.push(door);
         }

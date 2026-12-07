@@ -7,7 +7,7 @@ import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../cor
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
-import { WRITE_VERBS, askDoor, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -25,6 +25,16 @@ export interface CliDeps {
   ask?: (question: string) => Promise<string>;
 }
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
+
+/**
+ * Whether the hub named this error, so a verb may phrase it and a person can act on the sentence.
+ * Only these six are ours: anything else is a defect, and it belongs to `main`, which rethrows it so
+ * the process still exits 1 with its stack instead of dressing a bug as a refusal (S1.9, S1.14).
+ */
+function named(error: unknown): error is Error {
+  return error instanceof StoreError || error instanceof RecordError || error instanceof LockError
+    || error instanceof GrantError || error instanceof ManifestError || error instanceof ConfigError;
+}
 
 /**
  * Everything the hub records for a scope lives under one directory: the lock that says what was
@@ -109,7 +119,7 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
       // reaches the deadline, or the loop spins without one.
       const held = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
       if (held !== undefined && Date.now() - held > 30_000 && !holderAlive(path)) rmSync(path, { force: true }); // a killed writer's file
-      if (Date.now() > deadline) throw new Error("another install is running; try again in a moment");
+      if (Date.now() > deadline) throw new LockError("another install is running; try again in a moment");
       await new Promise((r) => setTimeout(r, 25));
     }
   }
@@ -229,23 +239,44 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       throw error;
     }
   };
+  /**
+   * How a grant is named in one line: the root it authorises, and — for a project grant — the
+   * canonical project it is bound to, which is the one thing that says which checkout it speaks for
+   * (S1.1). Every line that names a grant reads it from here, so they cannot disagree.
+   */
+  const grantTag = (which: Scope, value: Grant | null): string => (value?.projectRoot ? `project ${value.projectRoot}` : which);
   /** The grant in words, one line, for `doctor`. */
   const grantWords = (value: Grant | null, which: Scope): string => {
     if (!value) return `grant (${which}): none; every write needs --confirm`;
     const until = value.expiresAt === null
       ? "until revoked"
       : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
-    return `grant (${which}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
+    return `grant (${grantTag(which, value)}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
   };
   /**
    * What allowed a write that was not confirmed, so the record answers why it happened by itself.
    * Read from the answer's own preview, which is the request the door was asked about: the branch
    * that acts and the branch that refuses render the same fields.
    */
-  const grantedLine = (answer: Allowed): void => {
+  const grantedLine = (answer: Allowed, grant: Grant | null): void => {
     if (answer.by !== "grant") return;
     const { verb, source, targets } = answer.preview;
-    deps.out(`authorised by grant: ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
+    deps.out(`authorised by grant (${grantTag(answer.preview.scope, grant)}): ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
+  };
+  /**
+   * The tail every refusal shares: the axis a grant refused on — with the root, and for a project
+   * grant the project, it refused for — the promise that nothing moved, and, when the refusal is
+   * only a missing grant, the command that would authorise this very write (S1.14). A refusal with
+   * another reason keeps its own sentence and gets no command: its fix edits a grant, it does not
+   * write one.
+   */
+  const refusalLines = (answer: Refusal, grant: Grant | null, nothing: string, fill: { source?: string; targets?: readonly string[] } = {}): string[] => {
+    const command = answer.reason === "not-confirmed" ? authorizeCommand(answer.preview, fill) : null;
+    return [
+      ...(answer.reason.startsWith("grant-") ? [`grant refused (${grantTag(answer.preview.scope, grant)}): ${answer.detail}`] : []),
+      nothing,
+      ...(command ? [`to authorise this write: ${command}`] : []),
+    ];
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
   const stateAt = (which: Scope): UserState | null | undefined => {
@@ -292,12 +323,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
     if (!answer.allowed) {
-      for (const line of previewLines(answer.preview, bool("--show-env") ? server.env : undefined)) deps.out(line);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+      for (const line of [
+        ...previewLines(answer.preview, bool("--show-env") ? server.env : undefined),
+        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
-    grantedLine(answer);
+    grantedLine(answer, grant);
     try {
       return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
         const current = readLock(lockFile) ?? { version: 1, entries: [] };
@@ -339,7 +371,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.clean;
       }));
     } catch (error) {
-      deps.out(error instanceof Error ? error.message : String(error));
+      if (!named(error)) throw error;   // the six the hub phrases; a defect belongs to `main` (S1.14)
+      deps.out(error.message);
       return EXIT.needsHuman;
     }
   };
@@ -379,9 +412,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+      for (const line of [
+        `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+        ...refusalLines(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, { source: canonical(entry.ref) }),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
     // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names
@@ -408,9 +442,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+      for (const line of [
+        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
     // A repair touches one site per harness, and each write hands back its undo. Without this, a
@@ -602,12 +637,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
       const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
       if (!answer.allowed) {
-        for (const line of previewLines(answer.preview)) deps.out(line);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+        for (const line of [
+          ...previewLines(answer.preview),
+          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer);
+      grantedLine(answer, grant);
       try {
         return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
@@ -692,11 +728,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             }
             if (state) writeState(statePath(deps, scope), state);
             else rmSync(statePath(deps, scope), { force: true });
-            throw error;
+            // The verb met this one at its own copy — a directory that refuses the write, a rename it
+            // cannot do — so it phrases it here: a named error goes up to the catch that answers the
+            // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
+            if (named(error)) throw error;
+            deps.out(error instanceof Error ? error.message : String(error));
+            return EXIT.needsHuman;
           }
         }));
       } catch (error) {
-        deps.out(error instanceof Error ? error.message : String(error));
+        if (!named(error)) throw error;   // a store that is not a directory, a bug: `main` exits 1
+        deps.out(error.message);
         return EXIT.needsHuman;
       }
     }
@@ -797,12 +839,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (grant === undefined) return EXIT.needsHuman;
       const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+        for (const line of [
+          `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+          ...refusalLines(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, { source: canonical(entry.ref) }),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer);
+      grantedLine(answer, grant);
       await writeAllowed(answer, async () => {
         for (const { adapter, target, dest } of destinations) {
           if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
@@ -942,12 +985,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (grant === undefined) return EXIT.needsHuman;
       const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+        for (const line of [
+          `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer);
+      grantedLine(answer, grant);
       await writeAllowed(answer, async () => {
         for (const { adapter, target, dest } of destinations) {
           // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
@@ -1030,8 +1074,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           );
           if (!answer.allowed) {
             const owed = answer.preview.deletes ?? [];
-            for (const line of pruneLines(owed, `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`)) deps.out(line);
-            if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
+            const targets = [...new Set((which === "user" ? user : project).entries.flatMap((e) => e.targets))];
+            const total = `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`;
+            for (const line of pruneLines(owed, total).slice(0, -1)) deps.out(line);   // every file, then the sentence
+            for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
             return EXIT.needsHuman;
           }
           answers.push(answer);
@@ -1057,7 +1103,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
           : await withWriterLock(lockPath(deps, stores[0]!), run);
       } catch (error) {
-        deps.out(error instanceof Error ? error.message : String(error));
+        if (!named(error)) throw error;   // a held writer lock is named; a defect belongs to `main`
+        deps.out(error.message);
         return EXIT.needsHuman;
       }
     }
@@ -1111,8 +1158,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   try {
     return await runCli(argv, deps);
   } catch (error) {
-    if (!(error instanceof StoreError) && !(error instanceof RecordError) && !(error instanceof LockError)
-      && !(error instanceof GrantError) && !(error instanceof ManifestError) && !(error instanceof ConfigError)) throw error;
+    if (!named(error)) throw error;
     deps.out(error.message);
     return EXIT.needsHuman;
   }
