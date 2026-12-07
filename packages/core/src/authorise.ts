@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
-import type { Grant } from "./grant.js";
+import { statSync } from "node:fs";
+import { canonical, type Grant } from "./grant.js";
 import type { McpServer } from "./manifest.js";
 import type { TreeFile } from "./store.js";
 
@@ -82,17 +82,26 @@ const shellWord = (value: string): string => (/^[\w@%+=:,./-]+$/.test(value) ? v
 /**
  * The command that would authorise the write a door just refused, with the paths and lists that
  * write asked for (S1.14). `fill` supplies an axis a request carries none of — a `remove` names no
- * source, a `prune` no harness — and null is the honest answer when the command could not run:
- * `authorize` refuses a source that is not a directory, and a grant to no harness names nothing.
+ * source, a `prune` no harness — and null is the honest answer when the command would not run:
+ * `authorize` requires an existing *directory* as its source, and a grant naming no harness grants
+ * nothing.
+ *
+ * A project grant is filed under the directory `authorize` is run in, and a project-scope write is
+ * answered by the grant filed for its project, so the line moves there first: pasted from any other
+ * checkout it would silently grant that one, and this project's write would stay refused.
  */
 export function authorizeCommand(
   request: WriteRequest,
-  fill: { source?: string; targets?: readonly string[] } = {},
+  fill: { source?: string; targets?: readonly string[]; projectRoot?: string } = {},
 ): string | null {
   const source = request.source ?? fill.source;
   const targets = request.targets?.length ? request.targets : fill.targets;
-  if (source === undefined || !existsSync(source) || !targets?.length) return null;
-  return `installagents authorize --source ${shellWord(source)} --targets ${shellWord(targets.join(","))} --operations ${request.verb} --scope ${request.scope}`;
+  if (source === undefined || statSync(source, { throwIfNoEntry: false })?.isDirectory() !== true) return null;
+  if (!targets?.length) return null;
+  const command = `installagents authorize --source ${shellWord(source)} --targets ${shellWord(targets.join(","))} --operations ${request.verb} --scope ${request.scope}`;
+  if (request.scope !== "project") return command;
+  if (fill.projectRoot === undefined) return null;   // a line naming no project would grant the wrong one
+  return `cd ${shellWord(canonical(fill.projectRoot))} && ${command}`;
 }
 
 /**

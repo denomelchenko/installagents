@@ -397,6 +397,10 @@ describe("cli", () => {
     const out = w.lines.join("\n");
     expect(out).toContain(`foreign: ${foreign}`);
     expect(out).toContain("the hub did not install this");
+    // One directory several harnesses share is one artifact, not one per harness.
+    expect(w.lines.filter((line) => line.startsWith("foreign: "))).toEqual([
+      `foreign: ${foreign} - the hub did not install this; the lock names nothing here, so no verb will touch it`,
+    ]);
   });
 
   // S1.13: a writer file is the one thing that says an install is running, and a killed writer leaves
@@ -1663,6 +1667,37 @@ describe("the grant", () => {
     writeFileSync(join(dir, "SKILL.md"), "# grant demo");
     return dir;
   };
+  /**
+   * The one quoting form `shellWord` emits, read back as argv: a `'...'` run, and the `'\''` that
+   * closes and reopens one around an apostrophe. The spaced-path case's old `/'[^']*'|\S+/g` splitter
+   * read `'it'\''s'` as three words, so a name holding an apostrophe could not be reassembled.
+   */
+  const shellWords = (line: string): string[] => {
+    const words: string[] = [];
+    let word = "";
+    let quoted = false;
+    let started = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (c === "\\" && line[i + 1] === "'") { word += "'"; i++; started = true; continue; }
+      if (c === "'") { quoted = !quoted; started = true; continue; }
+      if (!quoted && c === " ") { if (started) { words.push(word); word = ""; started = false; } continue; }
+      word += c;
+      started = true;
+    }
+    if (started) words.push(word);
+    return words;
+  };
+
+  /**
+   * The argv a printed command line asks for: past the hub's prefix and, for a project refusal, past
+   * the `cd <project> && ` that has to happen first, then past the program name.
+   */
+  const commandArgv = (printed: string): string[] => {
+    const words = shellWords(printed.replace(/^to authorise this write: /, ""));
+    const at = words[0] === "cd" ? words.indexOf("&&") + 1 : 0;
+    return words.slice(at + 1);
+  };
 
   it("a covering grant writes without confirmation, and says the grant allowed it", async () => {
     const w = world();
@@ -1727,24 +1762,92 @@ describe("the grant", () => {
     expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     const printed = w.lines.at(-1)!;
     expect(printed).toContain(`--source '${canonical(spaced)}'`);
-    const argv = (printed.replace(/^to authorise this write: /, "").match(/'[^']*'|\S+/g) ?? [])
-      .map((word) => word.replace(/^'/, "").replace(/'$/, ""))
-      .slice(1);
+    const argv = commandArgv(printed);
     expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(spaced) })).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.clean);
   });
 
-  // The command is the fix for one reason only. A source outside every granted root needs the grant
-  // edited, not a new one, so that refusal keeps its own sentence and carries no command.
-  it("keeps a refusal that is not a missing grant free of the command", async () => {
+  // S1.14: every refusal ends with the command that fixes its own axis, and for a `grant-` one that
+  // is the value the refusal already holds. A source outside every granted root names that source, and
+  // the proof is the round trip: the printed line, run, makes the same refused write succeed.
+  it("ends a source refusal with the command for that source, and running it authorises the write", async () => {
     const w = world();
     const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
-    writeGrantFile(w);
+    writeGrantFile(w);   // covers w.skill, not `outside`
     expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     const out = w.lines.join("\n");
-    expect(out).toContain("grant refused (user)");
-    expect(out).not.toContain("to authorise this write");
+    expect(out).toContain("grant refused (user): the source");
+    const printed = w.lines.at(-1)!;
+    expect(printed).toBe(
+      `to authorise this write: installagents authorize --source ${canonical(outside)} --targets codex --operations install --scope user`,
+    );
+    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => canonical(outside) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", outside.split("/").pop()!, "SKILL.md"))).toBe(true);
+  });
+
+  // The same round trip for the operation axis: the grant covers the source and the harness and only
+  // the verb is missing, so the command names that verb and nothing else.
+  it("ends an operation refusal with the command for that operation, and running it authorises the write", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeGrantFile(w, { operations: ["install"] });
+    w.lines = [];
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toContain("grant refused (user): the operation remove");
+    const printed = w.lines.at(-1)!;
+    expect(printed).toBe(
+      `to authorise this write: installagents authorize --source ${canonical(w.skill)} --targets codex --operations remove --scope user`,
+    );
+    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  // A grant to a directory whose name holds an apostrophe: the printed word has to survive both the
+  // quoting and the reading back, which is what `shellWords` above does and the old splitter did not.
+  it("quotes a source whose name holds an apostrophe, and the quoted word reassembles", async () => {
+    const w = world();
+    const spaced = join(mkdtempSync(join(tmpdir(), "apostrophe-")), "it's");
+    mkdirSync(spaced, { recursive: true });
+    writeFileSync(join(spaced, "SKILL.md"), "# apostrophe");
+    // The directory's name is not an artifact name, so the write names one; the source keeps the
+    // apostrophe, which is the word under test.
+    const argv = ["install", spaced, "--target", "codex", "--name", "apostrophe"];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+    const path = canonical(spaced);
+    const printed = w.lines.at(-1)!;
+    expect(printed).toContain(`--source '${path.replace(/'/g, `'\\''`)}'`);
+    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => path })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "apostrophe", "SKILL.md"))).toBe(true);
+  });
+
+  // A project grant is filed under the directory `authorize` runs in, so the refusal has to say where
+  // to run it: pasted from another checkout, the bare command silently grants that checkout instead.
+  it("moves a project-scope refusal to its project, and a paste elsewhere grants another", async () => {
+    const w = world();
+    const elsewhere = mkdtempSync(join(tmpdir(), "elsewhere-"));
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    const printed = w.lines.at(-1)!;
+    expect(printed).toBe(
+      `to authorise this write: cd ${canonical(w.projectRoot)} && installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope project`,
+    );
+    const argv = commandArgv(printed);
+    // The same words run where the line says to, and not where it does not: a paste in another
+    // checkout writes a grant for that checkout, and this project's write stays refused.
+    expect(await runCli(argv, { ...deps(w), projectRoot: elsewhere, isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 
   // S1.1's minor, closed here: a project grant answers for exactly one project, and every line that
@@ -1759,7 +1862,10 @@ describe("the grant", () => {
     writeGrantFile(w, {}, "project");
     expect(await runCli(["install", outside, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain(`grant refused (project ${canonical(w.projectRoot)}):`);
-    expect(w.lines.join("\n")).not.toContain("to authorise this write");
+    // The command names the source it must authorise, and the project it must be filed for.
+    expect(w.lines.at(-1)).toBe(
+      `to authorise this write: cd ${canonical(w.projectRoot)} && installagents authorize --source ${canonical(outside)} --targets codex --operations install --scope project`,
+    );
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain(`authorised by grant (project ${canonical(w.projectRoot)}):`);

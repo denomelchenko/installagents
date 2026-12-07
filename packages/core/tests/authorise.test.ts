@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Allowed, WRITE_VERBS, askDoor, writeAllowed, type WriteRequest } from "../src/authorise.js";
+import { Allowed, WRITE_VERBS, askDoor, authorizeCommand, writeAllowed, type WriteRequest } from "../src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../src/grant.js";
 
 const request: WriteRequest = {
@@ -82,6 +82,30 @@ describe("askDoor", () => {
     expect(refusal.allowed).toBe(false);
     expect(refusedWrite).toBeTypeOf("function");
     expect(unaskedWrite).toBeTypeOf("function");
+  });
+});
+
+// S1.14: the command is only a fix if `authorize` would run it. It requires an existing *directory*
+// as its source, so a path that is a file, or is gone, has no command to print.
+describe("authorizeCommand", () => {
+  it("mints a command only for a source authorize would accept", () => {
+    const dir = tempDir();
+    const file = join(dir, "not-a-directory");
+    writeFileSync(file, "x");
+    expect(authorizeCommand({ ...request, source: dir })).toContain(`--source ${dir} `);
+    expect(authorizeCommand({ ...request, source: file })).toBeNull();
+    expect(authorizeCommand({ ...request, source: join(dir, "gone") })).toBeNull();
+  });
+
+  // A project grant is filed under the directory `authorize` runs in, so a project-scope line that
+  // named no project would grant whatever checkout the person happens to be in.
+  it("moves a project-scope command to its project, and none at all without one", () => {
+    const source = tempDir();
+    const project = tempDir();
+    const command = authorizeCommand({ ...request, source, scope: "project" }, { projectRoot: project });
+    // `shellWord` quotes only what the shell would split, so a plain temp path stays bare.
+    expect(command).toBe(`cd ${canonical(project)} && installagents authorize --source ${source} --targets openhands --operations install --scope project`);
+    expect(authorizeCommand({ ...request, source, scope: "project" })).toBeNull();
   });
 });
 

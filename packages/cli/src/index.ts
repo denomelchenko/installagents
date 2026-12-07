@@ -265,13 +265,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   /**
    * The tail every refusal shares: the axis a grant refused on — with the root, and for a project
-   * grant the project, it refused for — the promise that nothing moved, and, when the refusal is
-   * only a missing grant, the command that would authorise this very write (S1.14). A refusal with
-   * another reason keeps its own sentence and gets no command: its fix edits a grant, it does not
-   * write one.
+   * grant the project, it refused for — the promise that nothing moved, and the command that would
+   * authorise this very write (S1.14). Every axis a grant can refuse on is one a grant can carry, so
+   * the command names the values the refusal holds; null answers a request no grant could fix (a
+   * source that is not a directory any more), and then the sentence stands alone.
    */
   const refusalLines = (answer: Refusal, grant: Grant | null, nothing: string, fill: { source?: string; targets?: readonly string[] } = {}): string[] => {
-    const command = answer.reason === "not-confirmed" ? authorizeCommand(answer.preview, fill) : null;
+    // `authorize` files a project grant under the directory it runs in, so the line carries the move.
+    const command = authorizeCommand(answer.preview, { ...fill, projectRoot: deps.projectRoot });
     return [
       ...(answer.reason.startsWith("grant-") ? [`grant refused (${grantTag(answer.preview.scope, grant)}): ${answer.detail}`] : []),
       nothing,
@@ -945,9 +946,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       for (const state of ROW_STATES) deps.out(`${state} ${rows.filter((r) => r.state === state).length}`);
       // A destination at a hub root the hub's own record does not name is somebody else's artifact: it
       // did not put it there and no verb will touch it, so a person should not have to guess which rows
-      // are the hub's (S1.13).
-      for (const r of rows.filter((row) => row.origin === "foreign")) {
-        note(`foreign: ${r.path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
+      // are the hub's (S1.13). A base several harnesses share is one row each and one path, so the
+      // line is printed once per path.
+      for (const path of new Set(rows.filter((row) => row.origin === "foreign").map((row) => row.path))) {
+        note(`foreign: ${path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
       }
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.

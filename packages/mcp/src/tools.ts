@@ -162,9 +162,10 @@ export function createHubTools(deps: HubDeps) {
         const content = artifact.server ? previewLaunch(artifact.server) : { tree: previewTree(tree, treeDigest(tree)) };
         const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids, ...content }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
-          // A tool surface has no terminal, so the line the CLI would print comes back as a field —
-          // and only a missing grant has one: the rest need a grant edited, not a new one (S1.14).
-          const authorize = answer.reason === "not-confirmed" ? authorizeCommand(answer.preview) : null;
+          // A tool surface has no terminal, so the line the CLI would print comes back as a field for
+          // a missing grant; a grant-axis refusal names its axis in `reason` (S1.14). The project root
+          // travels with the command, because a project grant is filed under the directory it runs in.
+          const authorize = answer.reason === "not-confirmed" ? authorizeCommand(answer.preview, { projectRoot: deps.projectRoot }) : null;
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
@@ -188,7 +189,7 @@ export function createHubTools(deps: HubDeps) {
           const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
-            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview, { source: canonical(entry.ref) }) : null;
+            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot }) : null;
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
           }
           answers.set(scope, door);
@@ -237,7 +238,7 @@ export function createHubTools(deps: HubDeps) {
           if (!door.allowed) {
             // The same refusal `hub_install` gives: the door's own preview, which names the
             // destinations, plus the digests this move takes the entry from and to.
-            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview) : null;
+            const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview, { projectRoot: deps.projectRoot }) : null;
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
           }
           doors.push(door);
