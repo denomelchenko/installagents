@@ -582,6 +582,48 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(true);
   });
 
+  // C2.1: the two facts that permit replacing a destination are a committed record and the bytes it
+  // describes. A directory swapped in after the install satisfies the first and not the second, and
+  // replacing it destroys work the hub never wrote — `repair` did exactly that with exit 0.
+  it("refuses to repair over a destination whose bytes the record no longer describes", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`refused: ${dest} holds files the hub never wrote`);
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
+  });
+
+  it("repairs over a swapped destination only with --force, and says what it destroys", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`replacing ${dest}: 1 file`);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("refuses to install over a swapped destination instead of replacing it", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.join("\n")).toContain("holds files the hub never wrote");
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine");
+  });
+
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.

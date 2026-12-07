@@ -153,6 +153,40 @@ function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile,
   return null;
 }
 
+/**
+ * C2.1: the only question worth asking before a destination is replaced is whether anything in it is
+ * the hub's. Three facts answer yes: the bytes still hash to the recorded digest; the directory is
+ * empty, so nothing is destroyed; or it carries a path the artifact itself names, which is what a
+ * damaged copy of our own install looks like. A directory holding only files the artifact never had is
+ * somebody else's, whatever the record says — the record commits a destination, not its contents, and
+ * `repair` and `install` both used to delete that directory and exit 0. `--force` is the way through,
+ * and it prints what it destroys first.
+ */
+function assertOwnedTarget(
+  dest: string,
+  expected: string,
+  artifactPaths: ReadonlySet<string>,
+  force: boolean,
+  out: (line: string) => void,
+): boolean {
+  if (!existsSync(dest)) return true;
+  let present: TreeFile[];
+  try {
+    present = readTree(dest, TREE_CEILING);
+  } catch {
+    present = [];   // unreadable: the caller's own read will name the cause
+  }
+  if (present.length === 0) return true;
+  if (treeDigest(present) === expected) return true;
+  if (present.some((f) => artifactPaths.has(f.path))) return true;
+  if (!force) {
+    out(`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`);
+    return false;
+  }
+  out(`replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`);
+  return true;
+}
+
 /** The previous copy a failed install restores: the store already holds every blob it names. */
 function replay(store: Store, digest: string): TreeFile[] | null {
   const record = store.readTreeRecord(digest);
@@ -670,6 +704,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
             return EXIT.conflict;
           }
+          // C2.1: a recorded destination is not a permission to overwrite its contents.
+          const installing = new Set(files.map((f) => f.path));
+          for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
+            if (!assertOwnedTarget(dest, digest, installing, bool("--force"), deps.out)) return EXIT.conflict;
+          }
           // The sweep waits until here on purpose: a refused or previewed install must not delete a
           // temp that is the only evidence of what a killed install left, and the writer lock is
           // what makes a temp older than the window nobody's work in progress. A temp's mtime does
@@ -814,6 +853,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           }
           destinations.push({ adapter, target, dest });
         }
+      }
+      // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact
+      // never named is the person's now, and deleting it would take their work with no undo.
+      const removingByDigest = (() => {
+        try {
+          return new Set((new Store(join(stateRoot(deps, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
+        } catch {
+          return new Set<string>();
+        }
+      })();
+      for (const { dest } of destinations) {
+        if (!assertOwnedTarget(dest, entry.digest, removingByDigest, bool("--force"), deps.out)) return EXIT.needsHuman;
       }
       // A destination the adapters no longer list keeps its record and still reads as ours. The
       // record names it; its bytes matching the lock's digest are what makes deleting it safe, so a
@@ -1026,6 +1077,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
           destinations.push({ adapter, target, dest });
         }
+      }
+      // C2.1: `repair` puts back a damaged copy of this artifact, so a mismatched digest is expected.
+      // A destination holding only files the artifact never named is not that copy.
+      const repairing = new Set(record.map((f) => f.path));
+      for (const { dest } of destinations) {
+        if (!assertOwnedTarget(dest, entry.digest, repairing, bool("--force"), deps.out)) return EXIT.needsHuman;
       }
       // Same floor as install: the destinations are named, nothing is replaced until the call says so.
       const grant = grantAt(scope);
