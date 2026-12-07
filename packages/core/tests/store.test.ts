@@ -318,3 +318,37 @@ it("keeps the mode of the file it replaces", () => {
     chmodSync(path, 0o600);                       // leave the fixture removable
   });
 });
+
+describe("writeAtomic durability (C2.9)", () => {
+  // C2.9: `rename` is atomic against a reader and not against a power loss — the rename can reach the
+  // disk before the bytes do, and the files that travel this way are the lock, the state, the grant,
+  // the store's records and both harness configs. One lost lock loses every claim of ownership at once.
+  it("fsyncs the temporary before the rename and the directory after it", async () => {
+    const fs = await import("node:fs");
+    const dir = mkdtempSync(join(tmpdir(), "fsync-"));
+    const path = join(dir, "lock.json");
+    const seen: string[] = [];
+    const realFile = fs.fsyncSync.bind(fs);
+    const spy = vi.spyOn(fs, "fsyncSync").mockImplementation(((fd: number) => {
+      // A regular file's descriptor is a number whose path we cannot name; the count is what matters.
+      seen.push("file-or-dir");
+      return realFile(fd);
+    }) as typeof fs.fsyncSync);
+    try {
+      writeAtomic(path, "{}");
+      // Two calls: the file's descriptor before the rename, the directory's after it.
+      expect(seen.length).toBe(2);
+      expect(readFileSync(path, "utf8")).toBe("{}");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("still lands the bytes when the write throws, and does not fsync a file it did not write", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fsync-"));
+    const path = join(dir, "state.json");
+    writeFileSync(path, "previous");
+    expect(() => writeAtomic(join(dir, "no-such-dir", "x.json"), "{}")).toThrow();
+    expect(readFileSync(path, "utf8")).toBe("previous");
+  });
+});

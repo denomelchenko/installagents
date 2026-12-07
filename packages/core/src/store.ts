@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { Dirent, Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
@@ -253,7 +253,14 @@ export function writeAtomic(path: string, data: string | Uint8Array): void {
   try {
     writeFileSync(tmp, data);
     if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
+    // C2.9: a rename is atomic against a reader and not against a power loss, and the lock, the state,
+    // the grant, the store's records and both harness configs all arrive this way. The bytes are flushed
+    // before the rename, and the directory entry after it, or the rename itself can be the thing lost.
+    const bytes = openSync(tmp, "r");
+    try { fsyncSync(bytes); } finally { closeSync(bytes); }
     renameSync(tmp, dest);
+    const entry = openSync(dirname(dest), "r");
+    try { fsyncSync(entry); } finally { closeSync(entry); }
   } catch (error) {
     // The removal is the last thing that can throw; when it does, the write's error is still the one a
     // person needs, so the cleanup is not allowed to replace it.
