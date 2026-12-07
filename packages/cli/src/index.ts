@@ -544,6 +544,31 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     return removed;
   };
 
+  // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
+  // nothing ever settles. `doctor` counted it; `remove` refused the bytes as "not ours". Every
+  // transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
+  // a destination that is gone, or that holds something else, has its record dropped rather than left
+  // as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
+  const settleIntents = (scope: Scope, store: Store): number => {
+    const state = readState(statePath(deps, scope));
+    if (!state) return 0;
+    let settled = 0;
+    for (const record of [...state.records]) {
+      if (record.state !== "intent") continue;
+      let matches = false;
+      try {
+        matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
+      } catch {
+        matches = false;
+      }
+      // A server's intent names a config file, not a tree, so the digest check does not apply to it.
+      const present = existsSync(record.target);
+      if (matches) { if (commitIntent(statePath(deps, scope), record.target, record.digest)) settled++; continue; }
+      if (!present) { forgetTarget(statePath(deps, scope), record.target); settled++; }
+    }
+    return settled;
+  };
+
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
@@ -759,6 +784,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // lock, not the timestamp, is the guarantee.
           for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
           sweepTemps([scope]);
+          settleIntents(scope, new Store(join(stateRoot(deps, scope), "store")));
           // Bytes are written from here on: the store is built on the first write, not by
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).

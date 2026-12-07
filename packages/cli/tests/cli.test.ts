@@ -778,6 +778,50 @@ describe("cli", () => {
     expect(readFileSync(config, "utf8")).not.toContain("my.server");
   });
 
+  // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
+  // nothing ever settles. `doctor` counted the stale record and moved on; `remove` refused the bytes as
+  // "not ours" because no committed record named them. Every transaction now settles it: the pairs are
+  // the bytes the intent names (commit it), or no bytes at all (drop the record).
+  it("settles a killed install's intent instead of leaving an orphan", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const stateFile = join(w.home, ".installagents", "state.json");
+    // The kill's exact aftermath: bytes on disk, an intent for them, no commit.
+    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; records: { target: string; state: string }[] };
+    recorded.records = recorded.records.map((r) => (r.target === dest ? { ...r, state: "intent" } : r));
+    writeFileSync(stateFile, JSON.stringify(recorded, null, 2));
+    // `doctor` reports the pair as an uncommitted record and settles nothing, which is what the row
+    // means by "counted and never driven to a state".
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).not.toBe(EXIT.clean);
+    // A later transaction settles the pair, and the destination becomes something `remove` can prove.
+    const other = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    expect(await runCli(["install", other, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const settled = (JSON.parse(readFileSync(stateFile, "utf8")) as { records: { target: string; state: string }[] })
+      .records.filter((r) => r.target === dest);
+    expect(settled.length).toBe(1);
+    expect(settled[0]!.state).toBe("committed");
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(dest)).toBe(false);
+  });
+
+  it("drops an intent whose bytes never landed rather than keeping a claim for nothing", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const stateFile = join(w.home, ".installagents", "state.json");
+    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; records: { target: string; state: string }[] };
+    recorded.records = recorded.records.map((r) => (r.target === dest ? { ...r, state: "intent" } : r));
+    writeFileSync(stateFile, JSON.stringify(recorded, null, 2));
+    rmSync(dest, { recursive: true, force: true });   // the kill landed before the rename
+    const other = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    expect(await runCli(["install", other, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const after = JSON.parse(readFileSync(stateFile, "utf8")) as { records: { target: string }[] };
+    expect(after.records.some((r) => r.target === dest)).toBe(false);
+  });
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.
