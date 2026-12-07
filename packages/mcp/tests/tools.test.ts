@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -435,6 +435,33 @@ describe("mcp tools", () => {
     expect(Buffer.byteLength(secret)).not.toBe(secret.length);
     expect(JSON.stringify(answer.data)).not.toContain(secret);
     expect(existsSync(join(home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
+  // S1.7: `hub_update` reinstalled through `install <ref>`, and `install` named the artifact after
+  // the directory it was handed — so an update of `notes` from a ref whose basename is not `notes`
+  // wrote a second entry under that basename and left the first one where it was.
+  it("updates an entry under its own name, whatever its ref is called", async () => {
+    const w = world();
+    const box = mkdtempSync(join(tmpdir(), "box-"));
+    const secret = join(box, "secret");
+    cpSync(w.skill, secret, { recursive: true });
+    writeFileSync(join(secret, "SKILL.md"), "# newer");
+    grantFor(w.home, [w.skill, secret], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    // The entry keeps its name; the source it now points at is a directory called something else.
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
+    expect(lock.entries.map((e) => e.name)).toEqual([w.name]);
+    lock.entries[0]!.ref = secret;
+    writeFileSync(lockFile, JSON.stringify(lock));
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.exit).toBe(EXIT.clean);
+    const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.map((e) => e.name)).toEqual([w.name]);           // one entry, still `notes`
+    expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# newer");
+    expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
   });
 
   it("previews the config file for an MCP artifact and installs it once a grant covers it", async () => {

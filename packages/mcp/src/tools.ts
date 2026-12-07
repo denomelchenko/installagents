@@ -200,14 +200,21 @@ export function createHubTools(deps: HubDeps) {
         const moving = plan.filter((p) => p.to !== p.from);
         const doors: Allowed[] = [];
         for (const p of moving) {
-          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
+          // The source axis is the entry's own ref, canonical: an update reads that tree, so it is
+          // the path a grant has to cover.
+          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), source: canonical(p.entry.ref), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
           if (!door.allowed) {
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, from, to } }, lines };
+            // The same refusal `hub_install` gives: the door's own preview, which names the
+            // destinations, plus the digests this move takes the entry from and to.
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to } }, lines };
           }
           doors.push(door);
         }
         for (const [i, p] of moving.entries()) {
-          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]));
+          // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
+          // second entry called `secret` and leave `notes` where it was. A name the lock already holds
+          // as another kind is `install`'s own conflict answer (exit 2).
+          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };

@@ -972,6 +972,24 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
   });
 
+  // S1.7: `install` names the artifact after the directory it is given, so a caller that already owns
+  // the name — `hub_update`, reinstalling from a ref whose basename is not the entry's — had no way to
+  // say it. `--name` is that way, and `assertArtifactName` still judges the value it is given.
+  it("installs under the name it is given, not the directory's", async () => {
+    const w = world();
+    const secret = join(mkdtempSync(join(tmpdir(), "box-")), "secret");
+    cpSync(w.skill, secret, { recursive: true });
+    expect(await runCli(["install", secret, "--target", "codex", "--name", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.map((e) => e.name)).toEqual([w.name]);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
+    // The same value is judged like any other name: one path segment, or nothing is written.
+    w.lines = [];
+    expect(await runCli(["install", secret, "--target", "codex", "--name", "../escape", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("one path segment");
+  });
+
   it("answers a damaged metadata record with a sentence, not a stack", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

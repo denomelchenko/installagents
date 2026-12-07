@@ -535,7 +535,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
-      const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
+      // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
+      // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
+      // instead of letting the directory decide. `assertArtifactName` judges the value either way.
+      const name = flag("--name") ?? dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
       // S1.12: a write names the harness it lands in. A default would write into one nobody named.
       const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -1063,7 +1066,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
+      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
       return EXIT.needsHuman;
   }
   } catch (error) {
