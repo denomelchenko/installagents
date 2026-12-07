@@ -36,15 +36,21 @@ node dist/cli/src/bin.js list                     # matrix: artifact × harness,
 node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
 node dist/cli/src/bin.js doctor                   # what needs repair
 node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
-node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes no lock can reach; previews unless --confirm
+node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes nothing names; previews unless --confirm
 node dist/cli/src/bin.js export --out dist/site   # static site
 node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
 node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once, in a terminal
 ```
 
 `--target` takes a comma-separated list of harness ids, or a single one, and names the harnesses the
-write lands in; without it the command refuses and lists the ids it knows. The artifact is named after the directory you point it at, which is the name
-`list`, `remove` and `verify` then use.
+write lands in; without it the command refuses and lists the ids it knows. The artifact is named
+after the directory you point it at, which is the name `list`, `remove` and `verify` then use, and
+`--name <name>` says that name outright — which is how an update reinstalls from a source directory
+that is called something else.
+
+`--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
+the preview names the key and the length of its value in bytes, never the value itself, and a tool
+surface has no such flag at all.
 
 By default a run touches two places under your home directory, which is what the rows above show.
 The harness roots get the skill itself — `~/.agents/skills/<name>/` for `codex` and `openhands`,
@@ -63,10 +69,12 @@ installed artifact rather than with how many are installed. An artifact larger t
 before it is read, so a wrong path costs the ceiling rather than the tree.
 
 `install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
-lock and the store — inside the current project instead of your home directory. It is read in
-every position after the install directory: `install <dir> --target codex --project --confirm`, `install <dir>
---project --target codex --confirm` and `install <dir> --target codex --scope project --confirm` all exit `0`, put both
-roots under the project and leave your home untouched. The one ordering the usage line does not print is refused
+lock and the store — inside the current project instead of your home directory. It is read in every
+position after the install directory:
+`install <dir> --target codex --project --confirm`,
+`install <dir> --project --target codex --confirm` and
+`install <dir> --target codex --scope project --confirm` all exit `0`, put both roots under the
+project and leave your home untouched. The one ordering the usage line does not print is refused
 rather than guessed at: `install --project <dir>`, with the flag ahead of the directory, exits `5`
 and writes nothing.
 
@@ -79,12 +87,13 @@ temporary a killed install left in a harness root, or `1` for a missing artifact
 
 A write asks for `--confirm` unless a person has granted it first. `authorize` writes that grant, and
 it runs in a terminal only: it names the sources (a root, or any path under it), the harness ids, the
-operations — `install` and `update` by default, and `remove` or `repair` only if you write them — and
-an optional expiry, `--expires 2026-11-01T00:00:00Z`. It prints the grant and asks you to type the
-source path back; with stdin not a terminal it refuses. That refusal is a barrier against an automated
-call, not a guarantee against a shell, which can always write `~/.installagents/grant.json` by hand.
-`authorize --revoke` deletes the file, and deleting it by hand is the same act. `doctor` prints the
-grant in words, so a permission given three weeks ago is not forgotten.
+operations — `install` and `update` by default, and `remove`, `repair` or `prune` only if you write
+them — and an optional expiry, `--expires 2026-11-01T00:00:00Z`. It prints the grant and asks you to
+type the source path back; with stdin not a terminal it refuses. That refusal is a barrier against an
+automated call, not a guarantee against a shell, which can always write
+`~/.installagents/grant.json` by hand. `authorize --revoke` deletes the file, and deleting it by hand
+is the same act. `doctor` prints the grant in words, so a permission given three weeks ago is not
+forgotten.
 
 A grant on a directory covers whatever is put in it later, and that is the honest limit: a grant to
 install a skill is a grant to run its code with the agent's privileges. The source list is the only
