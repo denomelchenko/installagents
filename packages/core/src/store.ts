@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import type { Dirent } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
 
@@ -24,6 +24,20 @@ export class StoreError extends Error {}
  * tool reads the entry's ref (D-57).
  */
 export const TREE_CEILING = 64 * 1024 * 1024;
+
+/**
+ * What an entry that is neither a regular file nor a link is, in the words a refusal uses. A FIFO has
+ * size 0 and a read on one waits for a writer that may never come, so this name is the whole answer a
+ * person gets (S1.10).
+ */
+function specialKind(stats: Stats): string {
+  if (stats.isFIFO()) return "fifo";
+  if (stats.isSocket()) return "socket";
+  if (stats.isCharacterDevice()) return "character device";
+  if (stats.isBlockDevice()) return "block device";
+  if (stats.isDirectory()) return "directory";
+  return "special file";
+}
 
 /**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
@@ -50,8 +64,12 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
       } else {
         // The size is read before the bytes: a ceiling tested after `readFileSync` has already paid
         // for the file, so a 100 MB blob would peak above the ceiling it is meant to enforce.
-        let size: number;
-        try { size = statSync(p).size; } catch (error) { fail(path, error); return; }
+        let stats: Stats;
+        try { stats = statSync(p); } catch (error) { fail(path, error); return; }
+        // A FIFO, a socket and a device are not tree entries, and `readFileSync` on a FIFO waits for a
+        // writer that may never come — the size the ceiling reads is 0 (S1.10).
+        if (!stats.isFile()) throw new StoreError(`cannot read ${p} in the tree at ${dir}: it is a ${specialKind(stats)}, and only a regular file or a link is a tree entry`);
+        const size = stats.size;
         if (total + size > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         let content: Uint8Array;
         try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }

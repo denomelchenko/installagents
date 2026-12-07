@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Store, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
@@ -66,6 +67,34 @@ it("keeps the mode of the file it replaces", () => {
     } finally {
       chmodSync(join(dir, "sub"), 0o755);   // so the temp directory can be removed on any platform
     }
+  });
+
+  // S1.10: a FIFO has size 0, so it passes the ceiling, and `readFileSync` on one waits for a writer
+  // that may never come. Since S1.5 the preview reads the tree before the door, so `install <dir>`
+  // with no grant — the path an agent can always reach — was a hang. The write end is held open for a
+  // moment, so a regression is a wrong answer inside the case rather than a blocked suite: a
+  // synchronous read cannot be interrupted by an in-process timer, so the guard is the bounded writer
+  // plus the per-case timeout, not a race.
+  it("refuses a fifo in a tree instead of waiting on it", { timeout: 15_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "tree-"));
+    const fifo = join(dir, "pipe");
+    const made = spawnSync("mkfifo", [fifo]);
+    expect(made.status, "mkfifo is part of the POSIX platform this product targets").toBe(0);
+    writeFileSync(join(dir, "SKILL.md"), "# demo");
+    // Opened write-only and closed after a second: with no reader the shell blocks at the redirect,
+    // so the file is opened and closed around the read below, whatever it does.
+    const writer = spawn("sh", ["-c", 'sleep 1 > "$1"', "sh", fifo], { stdio: "ignore" });
+    let thrown: unknown = null;
+    try {
+      readTree(dir);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      writer.kill();
+    }
+    expect(thrown, "readTree must refuse the fifo, not read it").toBeInstanceOf(StoreError);
+    expect((thrown as Error).message).toContain(fifo);
+    expect((thrown as Error).message).toContain("fifo");
   });
 
   it("reports an unreadable tree record as unreadable, not as absent", () => {

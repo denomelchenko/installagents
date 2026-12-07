@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -947,6 +947,27 @@ describe("cli", () => {
     expect(w.lines.join("\n")).toContain("symlink");
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
     expect(existsSync(join(dir, "lock.json"))).toBe(false);
+  });
+
+  // S1.10: since S1.5 the preview reads the tree before the door, so a FIFO in the directory reached
+  // the one path an agent can always take — `install <dir>` with no grant — and hung there. The write
+  // end is held open for a moment, so a regression is a wrong answer inside the case rather than a
+  // blocked suite: a synchronous read cannot be interrupted by an in-process timer.
+  it("refuses a fifo in the artifact and writes nothing, without waiting on it", { timeout: 15_000 }, async () => {
+    const w = world();
+    const fifo = join(w.skill, "pipe");
+    const made = spawnSync("mkfifo", [fifo]);
+    expect(made.status, "mkfifo is part of the POSIX platform this product targets").toBe(0);
+    const writer = spawn("sh", ["-c", 'sleep 1 > "$1"', "sh", fifo], { stdio: "ignore" });
+    try {
+      expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    } finally {
+      writer.kill();
+    }
+    expect(w.lines.join("\n")).toContain(fifo);
+    expect(w.lines.join("\n")).toContain("fifo");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
   });
 
   it("answers a damaged metadata record with a sentence, not a stack", async () => {
