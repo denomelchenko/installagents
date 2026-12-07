@@ -624,6 +624,40 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine");
   });
 
+  // C2.4: one drifted row used to return before the missing branch ran, so `verify` showed the first
+  // thing it found and nothing else; and `unreadable` — a state `buildMatrix` already reports — was
+  // never printed by the verb whose job is to report it.
+  it("prints every failing state in one run, not the first one it meets", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const other = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    expect(await runCli(["install", other, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const drifted = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    writeFileSync(drifted, "# edited by hand");
+    rmSync(join(w.home, ".agents", "skills", other.split("/").pop()!), { recursive: true, force: true });
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.drift);
+    const out = w.lines.join("\n");
+    expect(out).toContain(`drift: ${w.name} @ codex`);
+    expect(out).toContain(`missing: ${other.split("/").pop()} @ codex`);
+  });
+
+  it("names an unreadable row instead of leaving it to list", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    chmodSync(dest, 0o000);
+    w.lines = [];
+    try {
+      const code = await runCli(["verify"], deps(w));
+      expect(w.lines.join("\n")).toContain(`unreadable: ${w.name} @ codex`);
+      expect(code).toBe(EXIT.missing);
+    } finally {
+      chmodSync(dest, 0o755); // the fixture must leave the directory removable
+    }
+  });
+
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.

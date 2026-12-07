@@ -797,10 +797,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "verify": {
       const rows = readRows();
       if (!rows) return EXIT.needsHuman;
+      // C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
+      // drifted row, so every missing and unreadable line behind it was never printed — a person fixed
+      // what they were shown, ran again, and only then learned the rest. `unreadable` had no branch at
+      // all, though `buildMatrix` reports it and the store's own sentence is on the row.
       const drift = rows.filter((r) => r.state === "drift");
       const missing = rows.filter((r) => r.state === "missing");
-      if (drift.length) { for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`); return EXIT.drift; }
-      if (missing.length) { for (const r of missing) deps.out(`missing: ${r.name} @ ${r.harness}`); return EXIT.missing; }
+      const unreadable = rows.filter((r) => r.state === "unreadable");
+      for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`);
+      for (const r of missing) deps.out(`missing: ${r.name} @ ${r.harness}`);
+      for (const r of unreadable) deps.out(`unreadable: ${r.name} @ ${r.harness}${r.reason ? ` — ${r.reason}` : ""}`);
+      if (drift.length) return EXIT.drift;
+      if (missing.length || unreadable.length) return EXIT.missing;
       deps.out(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
       return EXIT.clean;
     }
