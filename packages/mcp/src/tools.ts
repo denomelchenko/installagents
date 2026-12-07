@@ -101,8 +101,12 @@ export function createHubTools(deps: HubDeps) {
       case "hub_install": {
         const dir = String(args["path"] ?? "");
         if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
-        const targets = String(args["target"] ?? "codex");
+        const targets = String(args["target"] ?? "");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
+        // S1.12: the caller names the harness; a default would write into one nobody named.
+        if (!ids.length) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+        }
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
@@ -185,6 +189,12 @@ export function createHubTools(deps: HubDeps) {
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
+        // S1.12: an entry that names no harness has nothing to update into, and a guess would be a
+        // write into a harness nobody named.
+        const untargeted = plan.find((p) => p.entry.targets.length === 0);
+        if (untargeted) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_update needs the harnesses ${untargeted.entry.name} was installed for, and the lock names none; the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+        }
         // D-33: the grant is read from the root each write lands in, so a project entry is not
         // judged against the user root's grant — and one root's refusal does not stop the other.
         const moving = plan.filter((p) => p.to !== p.from);

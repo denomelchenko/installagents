@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
+import { adapters } from "../../adapters/src/registry.js";
 import { canonical } from "../../core/src/grant.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
 
@@ -273,6 +274,40 @@ describe("mcp tools", () => {
     expect(JSON.stringify(answer.data)).toMatch(/larger than/);
     expect(answer.data).not.toMatchObject({ needsConfirmation: true });
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // S1.12: hub_install defaulted the target to codex, so an agent's call wrote into a harness the
+  // person never named. The refusal names the harnesses the hub knows.
+  it("refuses hub_install with no target, and names the harnesses", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    for (const adapter of adapters) expect(error).toContain(adapter.id);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // S1.12: an update of an entry that names no harness drove `install --target ""`, and the CLI's own
+  // refusal was the only thing between it and a guess about where the bytes belong.
+  it("refuses to update an entry that names no harness, and names the harnesses", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+    lock.entries[0]!.targets = [];
+    writeFileSync(lockFile, JSON.stringify(lock));
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    for (const adapter of adapters) expect(error).toContain(adapter.id);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
   it("answers an unconfirmed install with the preview and no bytes", async () => {

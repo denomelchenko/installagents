@@ -483,7 +483,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out("authorize requires --source <dir> naming an existing directory");
         return EXIT.needsHuman;
       }
-      const targets = (flag("--targets") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      // S1.12: a grant covers the harnesses the person names, and a default covers one they did not.
+      const targets = (flag("--targets") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!targets.length) {
+        deps.out(`authorize requires --targets: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
+        return EXIT.needsHuman;
+      }
       const unknownTarget = targets.filter((id) => !adapterById(id));
       if (unknownTarget.length) { deps.out(`unknown harness: ${unknownTarget.join(",")}`); return EXIT.needsHuman; }
       const operations = (flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean);
@@ -526,7 +531,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
-      const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      // S1.12: a write names the harness it lands in. A default would write into one nobody named.
+      const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!targets.length) {
+        deps.out(`install requires --target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
+        return EXIT.needsHuman;
+      }
       // D-38: only the manifest decides the shape of this install, so only the manifest is read before
       // the door — the rest of the tree costs memory, and a refused install must not spend it.
       const manifest = join(dir, "manifest.json");

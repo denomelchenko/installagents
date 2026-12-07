@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import { recordIntent } from "../../core/src/state.js";
@@ -399,6 +400,19 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
+  // S1.12: with no --target the install went into codex, so a person agreed to a write into a harness
+  // nobody named. The refusal names the harnesses the hub knows and writes nothing.
+  it("refuses an install that names no harness, and names the harnesses", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    for (const adapter of adapters) expect(out).toContain(adapter.id);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+  });
+
   it("writes nothing until the remove is confirmed", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -738,10 +752,12 @@ describe("cli", () => {
   // reported success. Read in any other position it did set the project scope, and then died on
   // `writeLock` because `<projectRoot>/.installagents/` was never created.
   it("--project is read where it stands, and writes bytes and lock into the project", async () => {
+    // Every position names its harness now that `--target` is required (S1.12); the positions are the
+    // point of this case, and `--scope project` stands in for the flag as the third arrangement.
     const positions: ReadonlyArray<readonly string[]> = [
-      ["--project"],
       ["--target", "codex", "--project"],
       ["--project", "--target", "codex"],
+      ["--target", "codex", "--scope", "project"],
     ];
     for (const tail of positions) {
       const w = world();
@@ -770,7 +786,7 @@ describe("cli", () => {
   // the path the install test above never touches. Same throwaways, same two roots asserted.
   it("--project scopes the read-only verbs and remove too", async () => {
     const w = world();
-    expect(await runCli(["install", w.skill, "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
 
     w.lines = [];
     expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
@@ -1491,6 +1507,15 @@ describe("the grant", () => {
 describe("authorize at a terminal", () => {
   const grantPath = (w: World): string => join(w.home, ".installagents", "grant.json");
   const terminal = (w: World, answer: () => string) => ({ ...deps(w), isTTY: true, ask: async () => answer() });
+
+  // S1.12: a grant written with no --targets covered codex, a harness nobody named.
+  it("authorize refuses without --targets and names the harnesses", async () => {
+    const w = world();
+    expect(await runCli(["authorize", "--source", w.skill], terminal(w, () => w.skill))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    for (const adapter of adapters) expect(out).toContain(adapter.id);
+    expect(existsSync(grantPath(w))).toBe(false);
+  });
 
   it("writes the grant the person confirmed, and the next write obeys it", async () => {
     const w = world();

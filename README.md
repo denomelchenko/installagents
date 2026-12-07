@@ -42,8 +42,8 @@ node dist/cli/src/bin.js serve                    # local host for the same view
 node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once, in a terminal
 ```
 
-`--target` takes a comma-separated list of harness ids, or a single one; without it the command
-defaults to `codex`. The artifact is named after the directory you point it at, which is the name
+`--target` takes a comma-separated list of harness ids, or a single one, and names the harnesses the
+write lands in; without it the command refuses and lists the ids it knows. The artifact is named after the directory you point it at, which is the name
 `list`, `remove` and `verify` then use.
 
 By default a run touches two places under your home directory, which is what the rows above show.
@@ -64,9 +64,9 @@ before it is read, so a wrong path costs the ceiling rather than the tree.
 
 `install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
 lock and the store — inside the current project instead of your home directory. It is read in
-every position after the install directory: `install <dir> --project --confirm`, `install <dir> --project
---target codex --confirm` and `install <dir> --target codex --project --confirm` all exit `0`, put both roots under the
-project and leave your home untouched. The one ordering the usage line does not print is refused
+every position after the install directory: `install <dir> --target codex --project --confirm`, `install <dir>
+--project --target codex --confirm` and `install <dir> --target codex --scope project --confirm` all exit `0`, put both
+roots under the project and leave your home untouched. The one ordering the usage line does not print is refused
 rather than guessed at: `install --project <dir>`, with the flag ahead of the directory, exits `5`
 and writes nothing.
 
