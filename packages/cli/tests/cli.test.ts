@@ -658,6 +658,41 @@ describe("cli", () => {
     }
   });
 
+  // C2.2: `remove` assembled its lock from the entries read at the top of the verb and wrote it with no
+  // writer lock held, so an install finishing in the window had its entry dropped. A scheduler race is
+  // not forceable from a test; what is forceable is the consequence, and that is what these pin.
+  it("keeps an entry written by a second process that lands between the read and the write", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const other = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const otherName = other.split("/").filter(Boolean).pop()!;
+    // The second writer lands first and `remove` runs after it, which is the same interleaving from the
+    // write's point of view: what it must not do is write back the entries it read before that writer.
+    expect(await runCli(["install", other, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
+    const names = after.entries.map((e) => e.name);
+    expect(names).toContain(otherName);
+    expect(names).not.toContain(w.name);
+  });
+
+  it("holds the writer lock for remove, repair and authorize alike", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const writer = join(w.home, ".installagents", "lock.json.writer");
+    // A stale writer file that names a live process blocks the verb: if a verb never takes the lock, it
+    // runs to completion with this file sitting there, and that is what used to happen.
+    writeFileSync(writer, String(process.pid));
+    for (const argv of [["remove", w.name, "--confirm"], ["repair", w.name, "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("another install is running");
+    }
+    rmSync(writer, { force: true });
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+  });
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.

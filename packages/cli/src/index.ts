@@ -457,15 +457,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // it is a state that disagrees with itself. Each removal hands back its undo, so a failed lock
     // write puts the config back rather than leaving half a removal behind.
     const undone: Array<() => void> = [];
-    writeAllowed(answer, () => {
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       try {
         for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
-        writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+        const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
+        writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
       } catch (error) {
         for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
         throw error;
       }
-    });
+    }));
     deps.out(`removed ${name}`);
     return EXIT.clean;
   };
@@ -545,7 +546,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
-        rmSync(file, { force: true });
+        await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { rmSync(file, { force: true }); });
         deps.out(`revoked the grant at ${file}`);
         return EXIT.clean;
       }
@@ -597,7 +598,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // path it is filed under is what a write into that project is checked against (S1.1).
         projectRoot: scope === "project" ? canonical(deps.projectRoot) : null,
       };
-      writeGrant(file, value);
+      // C2.2: the grant file is written under the same writer lock as the lock and the state, so a
+      // re-issue cannot interleave with a verb reading it, and two grants to one project cannot merge
+      // half of each. It is a transaction like any other write.
+      await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { writeGrant(file, value); });
       deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
       deps.out("a grant on a directory covers whatever is put in it later");
       return EXIT.clean;
@@ -906,17 +910,28 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       grantedLine(answer, grant);
-      await writeAllowed(answer, async () => {
-        for (const { adapter, target, dest } of destinations) {
-          if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-          forgetTarget(statePath(deps, scope), dest);
-        }
-        for (const path of stale) {
-          rmSync(path, { recursive: true, force: true });
-          forgetTarget(statePath(deps, scope), path);
-        }
-        writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
-      });
+      try {
+        await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+          for (const { adapter, target, dest } of destinations) {
+            if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+            forgetTarget(statePath(deps, scope), dest);
+          }
+          for (const path of stale) {
+            rmSync(path, { recursive: true, force: true });
+            forgetTarget(statePath(deps, scope), path);
+          }
+          // C2.2: the entries are read again under the lock. `locks` was read at the top of the verb, and
+          // an install that finished since then has an entry this write would otherwise drop.
+          const current = readLock(lockFile) ?? { version: 1, entries: [] };
+          writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+        }));
+      } catch (error) {
+        // The writer lock is a sentence a person can act on, like every other named refusal: waiting for
+        // a pid to exit is not a defect, so it never reaches `main` as a stack (S1.9's rule, one verb on).
+        if (!named(error)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
+      }
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }
@@ -1104,16 +1119,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       grantedLine(answer, grant);
-      await writeAllowed(answer, async () => {
-        for (const { adapter, target, dest } of destinations) {
-          // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-          // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
-          const tmp = join(target.base, `.hub-${randomUUID()}`);
-          await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
-          rmSync(dest, { recursive: true, force: true });
-          renameSync(tmp, dest);
-        }
-      });
+      try {
+        await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+          for (const { adapter, target, dest } of destinations) {
+            // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+            // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
+            const tmp = join(target.base, `.hub-${randomUUID()}`);
+            await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
+            rmSync(dest, { recursive: true, force: true });
+            renameSync(tmp, dest);
+          }
+        }));
+      } catch (error) {
+        if (!named(error)) throw error;   // a held writer lock is a sentence, not a stack
+        deps.out(error.message);
+        return EXIT.needsHuman;
+      }
       deps.out(`repaired ${name}`);
       return EXIT.clean;
     }
