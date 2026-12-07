@@ -7,7 +7,7 @@ import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
-import { WRITE_VERBS, askDoor, previewLaunch, previewLines, previewTree, writeAllowed, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -237,9 +237,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
     return `grant (${which}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
   };
-  /** What allowed a write that was not confirmed, so the record answers why it happened by itself. */
-  const grantedLine = (by: "confirmation" | "grant", verb: string, source?: string, targets?: readonly string[]): void => {
-    if (by !== "grant") return;
+  /**
+   * What allowed a write that was not confirmed, so the record answers why it happened by itself.
+   * Read from the answer's own preview, which is the request the door was asked about: the branch
+   * that acts and the branch that refuses render the same fields.
+   */
+  const grantedLine = (answer: Allowed): void => {
+    if (answer.by !== "grant") return;
+    const { verb, source, targets } = answer.preview;
     deps.out(`authorised by grant: ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
@@ -292,7 +297,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
       return EXIT.needsHuman;
     }
-    grantedLine(answer.by, "install", source, targets);
+    grantedLine(answer);
     try {
       return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
         const current = readLock(lockFile) ?? { version: 1, entries: [] };
@@ -599,7 +604,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "install", source, targets);
+      grantedLine(answer);
       try {
         return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
@@ -794,7 +799,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "remove", undefined, entry.targets);
+      grantedLine(answer);
       await writeAllowed(answer, async () => {
         for (const { adapter, target, dest } of destinations) {
           if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
@@ -913,7 +918,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "repair", undefined, entry.targets);
+      grantedLine(answer);
       await writeAllowed(answer, async () => {
         for (const { adapter, target, dest } of destinations) {
           // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
@@ -936,6 +941,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A store that does not exist holds nothing and its lock file lives under the state root, so
       // taking that lock would write a directory into a home a preview promised to leave alone.
       const stores = visited.filter((which) => existsSync(join(stateRoot(deps, which), "store")));
+      /** The preview and the record of a prune: every path it takes with its size, then the total. */
+      const pruneLines = (files: readonly PreviewDelete[], total: string): string[] =>
+        [...files.map((f) => `  ${f.path} (${f.size} bytes)`), total];
       const run = async (): Promise<number> => {
         // Re-read behind the lock: an install that finished since the top of the verb has named a
         // digest this prune would otherwise delete.
@@ -943,8 +951,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const project = readLockOrRefuse("project");
         if (!user || !project) return EXIT.needsHuman;
         const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
-        const records: string[] = []; // trees and meta: what no lock names
-        const blobs: string[] = []; // blobs: what no readable tree a lock names names
+        // A committed state record names the digest the hub put down, and it outlives the lock entry
+        // it was written beside: that copy is the only one `repair` could ever replay, so it is a
+        // reference too (S1.6).
+        for (const which of ["user", "project"] as const) {
+          const state = stateAt(which);
+          if (state === undefined) return EXIT.needsHuman;
+          for (const record of state?.records ?? []) named.add(record.digest);
+        }
+        const records: { scope: Scope; path: string }[] = []; // trees and meta: what nothing names
+        const blobs: { scope: Scope; path: string }[] = []; // blobs: what no readable tree names
         let unreadable: string | null = null;
         for (const which of stores) {
           const root = join(stateRoot(deps, which), "store");
@@ -962,24 +978,41 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // blobs are unknown, so the blob half would be a guess. The other lock's digests are the
           // other store's business — it is where that entry's records live.
           for (const digest of own) if (!readable.has(digest)) unreadable ??= digest;
-          for (const digest of held.meta) if (!named.has(digest)) records.push(join(root, "meta", `${digest}.json`));
-          for (const digest of held.trees) if (!named.has(digest)) records.push(join(root, "trees", digest));
-          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push(join(root, "blobs", digest));
+          for (const digest of held.meta) if (!named.has(digest)) records.push({ scope: which, path: join(root, "meta", `${digest}.json`) });
+          for (const digest of held.trees) if (!named.has(digest)) records.push({ scope: which, path: join(root, "trees", digest) });
+          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push({ scope: which, path: join(root, "blobs", digest) });
         }
         // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
         // prune leaves extra bytes, never a record pointing at a blob that is gone. A named record
         // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
-        const doomed = unreadable ? records : [...records, ...blobs];
-        const bytes = doomed.reduce((sum, path) => sum + statSync(path).size, 0);
-        // The bytes this deletes are the request. Until S1.6 gives prune its own verb and source axis,
-        // a confirmation is the only authority it has — and no byte goes without the door's answer.
-        const answer = askDoor({ verb: "remove", name: "store", scope, destinations: doomed }, { confirmed, grant: null });
-        if (!answer.allowed) {
-          deps.out(`would delete ${doomed.length} files (${bytes} bytes); rerun with --confirm to prune`);
-          return EXIT.needsHuman;
+        const doomed = (unreadable ? records : [...records, ...blobs])
+          .map((f) => ({ scope: f.scope, path: f.path, size: statSync(f.path).size }));
+        // S1.6: `prune` is its own verb, asked once per scope that holds bytes, each against its own
+        // root's grant, and nothing is deleted until every one of them has answered. The source axis
+        // is the store it would empty — this write names no single artifact to name instead.
+        const answers: Allowed[] = [];
+        for (const which of stores.length ? stores : [scope]) {
+          const files = doomed.filter((f) => f.scope === which).map(({ path, size }) => ({ path, size }));
+          const grant = grantAt(which);
+          if (grant === undefined) return EXIT.needsHuman;
+          const answer = askDoor(
+            { verb: "prune", name: "store", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
+            { confirmed, grant },
+          );
+          if (!answer.allowed) {
+            const owed = answer.preview.deletes ?? [];
+            for (const line of pruneLines(owed, `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`)) deps.out(line);
+            if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
+            return EXIT.needsHuman;
+          }
+          answers.push(answer);
         }
-        writeAllowed(answer, () => { for (const path of doomed) rmSync(path, { force: true }); });
-        deps.out(`pruned ${doomed.length} files (${bytes} bytes)`);
+        for (const answer of answers) {
+          writeAllowed(answer, (allowed) => { for (const file of allowed.preview.deletes ?? []) rmSync(file.path, { force: true }); });
+        }
+        // The record of what went is the list the doors allowed, not a second count of the same bytes.
+        const taken = answers.flatMap((a) => a.preview.deletes ?? []);
+        for (const line of pruneLines(taken, `pruned ${taken.length} files (${taken.reduce((sum, f) => sum + f.size, 0)} bytes)`)) deps.out(line);
         if (unreadable) {
           deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);
           return EXIT.needsHuman;

@@ -50,7 +50,7 @@ describe("askDoor", () => {
     expect(answer.by).toBe("confirmation");
   });
   it("lists every writing verb in the order the usage line names them", () => {
-    expect([...WRITE_VERBS]).toEqual(["install", "remove", "repair", "update"]);
+    expect([...WRITE_VERBS]).toEqual(["install", "remove", "repair", "update", "prune"]);
   });
   it("mints an answer only through the door", () => {
     const answer = askDoor(request, { confirmed: true });
@@ -62,10 +62,10 @@ describe("askDoor", () => {
     expect(forged).not.toBe(answer);
   });
 
-  // S1.11: `Allowed` was minted and read by nobody, so "a verb that writes without asking fails to
-  // compile" was decorative. `writeAllowed` is the one way to a write, and its argument is the answer:
-  // a refusal, or a request that never met the door, has nothing it may pass. The directives below are
-  // the guard — the compiler is what keeps a writing verb from shipping the way `prune` did.
+  // S1.11: `Allowed` was minted and read by nobody. The true claim is narrower than the old one:
+  // `writeAllowed` is the one way a write that goes through it can be built, and its argument is the
+  // answer — a refusal, or a request that never met the door, has nothing it may pass. A verb that
+  // calls `rmSync` itself bypasses all of this and compiles; only review and the tests catch that.
   it("lets nothing but the door's answer start a write", () => {
     const answer = askDoor(request, { confirmed: true });
     expect(answer.allowed).toBe(true);

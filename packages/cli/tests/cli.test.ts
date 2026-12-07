@@ -447,9 +447,11 @@ describe("cli", () => {
     for (const verb of WRITE_VERBS) {
       if (verb === "update") continue; // no CLI verb: `update` is answered by the hub_update tool
       w.lines = [];
-      const argv = verb === "install" ? ["install", w.skill, "--target", "codex"] : [verb, w.name];
+      // `prune` names no artifact, so its answer is the store and the paths it would take, not a name.
+      const argv = verb === "install" ? ["install", w.skill, "--target", "codex"] : verb === "prune" ? ["prune"] : [verb, w.name];
       expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
-      expect(w.lines.join("\n")).toContain(`would ${verb} ${w.name} `);
+      expect(w.lines.join("\n"), verb).toContain(verb === "prune" ? "would delete " : `would ${verb} ${w.name} `);
+      if (verb === "prune") expect(w.lines.join("\n")).toContain("rerun with --confirm to prune");
     }
   });
 
@@ -1077,7 +1079,10 @@ describe("prune", () => {
     const before = storeFiles(w.home);
     w.lines = [];
     expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toMatch(/^would delete 3 files \(\d+ bytes\); rerun with --confirm to prune$/);
+    const out = w.lines.join("\n");
+    expect(out).toMatch(/^would delete 3 files \(\d+ bytes\); rerun with --confirm to prune$/m);
+    // S1.6: a count is not a preview. Every path it would take is named, with its size.
+    expect(out.match(/^ {2}\/\S+ \(\d+ bytes\)$/gm)).toHaveLength(3);
     expect(storeFiles(w.home)).toEqual(before);
   });
 
@@ -1090,7 +1095,7 @@ describe("prune", () => {
     writeFileSync(join(w.home, ".installagents", "store", "meta", ".DS_Store"), "");
     w.lines = [];
     expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
     expect(existsSync(storeFile(w.home, "meta", ".DS_Store"))).toBe(true); // not a record of ours
   });
 
@@ -1102,7 +1107,7 @@ describe("prune", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
     expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false);
     expect(existsSync(storeFile(w.home, "meta", `${superseded}.json`))).toBe(false);
     expect(storeFiles(w.home).size).toBe(4);
@@ -1123,7 +1128,7 @@ describe("prune", () => {
     expect(storeFiles(w.home).size).toBe(7); // remove reclaims nothing; the bytes stay until a prune
     w.lines = [];
     expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/^pruned 7 files \(\d+ bytes\)$/);
+    expect(w.lines.join("\n")).toMatch(/^pruned 7 files \(\d+ bytes\)$/m);
     expect(storeFiles(w.home).size).toBe(0);
   });
 
@@ -1195,10 +1200,62 @@ describe("prune", () => {
     };
     w.lines = [];
     expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
     expect(treeFiles(skills)).toEqual(before.skills);
     expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(before.lock);
     expect(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")).toBe(before.state);
+  });
+
+  // S1.6: the reference set was the two locks, so a lock entry that was lost made the store's copy
+  // of that version look unreferenced — the store `repair` would have to replay from, deleted as if
+  // nothing named it. A committed state record names the same digest, and it is the durable record of
+  // what the hub put down: it is a reference too.
+  it("keeps the store copy a state record still names when its lock entry is gone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const digest = lockedDigest(w.home);
+    const before = storeFiles(w.home);
+    writeFileSync(join(w.home, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries: [] }));
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(storeFiles(w.home)).toEqual(before);
+    expect(existsSync(storeFile(w.home, "trees", digest))).toBe(true);
+    expect(existsSync(storeFile(w.home, "meta", `${digest}.json`))).toBe(true);
+  });
+
+  // S1.6: prune asked the door as `remove` with no grant, so a grant that covered removing one
+  // artifact silently covered emptying the store, and its preview named a count rather than the
+  // bytes it would take. The verb is its own, its source axis is the store it empties, and the
+  // preview names every path with its size.
+  it("is its own verb, asks the door per scope, and names every path it takes", async () => {
+    const w = world();
+    const grantFile = (operations: string[]): void => {
+      const path = join(w.home, ".installagents", "grant.json");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify({
+        version: 1, sources: [canonical(join(w.home, ".installagents"))], targets: ["codex"], operations,
+        expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+      }));
+    };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const superseded = lockedDigest(w.home);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const before = storeFiles(w.home);
+    const owed = [storeFile(w.home, "trees", superseded), storeFile(w.home, "meta", `${superseded}.json`)];
+    const sized = owed.map((path) => `${path} (${statSync(path).size} bytes)`);
+    grantFile(["install", "remove"]);
+    w.lines = [];
+    expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("the operation prune is not granted");
+    expect(storeFiles(w.home)).toEqual(before);
+    grantFile(["prune"]);
+    w.lines = [];
+    expect(await runCli(["prune"], deps(w))).toBe(EXIT.clean);
+    const out = w.lines.join("\n");
+    expect(out).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
+    for (const line of sized) expect(out).toContain(line);
+    for (const path of owed) expect(existsSync(path)).toBe(false);
   });
 });
 

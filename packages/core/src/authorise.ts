@@ -10,10 +10,10 @@ import type { TreeFile } from "./store.js";
  * or is revoked. The decision itself lives here and only here; `grant.ts` owns the file and the
  * canonical-path comparison.
  */
-export type WriteVerb = "install" | "remove" | "repair" | "update";
+export type WriteVerb = "install" | "remove" | "repair" | "update" | "prune";
 
 /** The door's inventory, in the order the usage line names the verbs. */
-export const WRITE_VERBS: readonly WriteVerb[] = ["install", "remove", "repair", "update"];
+export const WRITE_VERBS: readonly WriteVerb[] = ["install", "remove", "repair", "update", "prune"];
 
 export interface WriteRequest {
   verb: WriteVerb;
@@ -27,6 +27,8 @@ export interface WriteRequest {
   targets?: readonly string[];
   /** The tree the write would copy. Absent for a registration, which copies nothing (S1.5). */
   tree?: PreviewTree;
+  /** The records a verb that empties a store would delete, each with its size (S1.6). */
+  deletes?: readonly PreviewDelete[];
   /** The launch an `mcp_server` artifact registers; `env` carries lengths, never values (S1.5). */
   command?: string;
   args?: readonly string[];
@@ -45,6 +47,12 @@ export interface PreviewFile {
 export interface PreviewTree {
   files: readonly PreviewFile[];
   digest: string;
+}
+
+/** A record a store-wide verb would delete: its path, and its size in bytes. */
+export interface PreviewDelete {
+  path: string;
+  size: number;
 }
 
 /** An env key and the length of its value. The value never enters the preview a surface keeps. */
@@ -66,9 +74,11 @@ export interface Refusal {
 
 /**
  * The only value a writing branch may act on. The constructor is private, so the one place an
- * `Allowed` is minted is `askDoor`; a new verb that writes without asking fails to compile instead of
- * shipping the way `repair` did. It carries the preview it was asked about, so the branch that acts and
- * the branch that refuses render the same answer.
+ * `Allowed` is minted is `askDoor`, and `writeAllowed` needs one: a write that goes through it cannot
+ * be built without an answer. It does not follow that no verb can write unasked — a call to `rmSync`
+ * compiles — so the type is the shape of the answer, not a proof that everyone asked. It carries the
+ * preview it was asked about, so the branch that acts and the branch that refuses render the same
+ * answer.
  */
 export class Allowed {
   readonly allowed: true = true;
@@ -107,11 +117,11 @@ export function previewLaunch(server: McpServer): { command: string; args: reado
   return {
     command: server.command,
     args: server.args ?? [],
-    env: Object.entries(server.env ?? {}).map(([key, value]) => ({ key, length: value.length })),
+    env: Object.entries(server.env ?? {}).map(([key, value]) => ({ key, length: Buffer.byteLength(value) })),
   };
 }
 
-const PREPOSITION: Record<WriteVerb, string> = { install: "into", remove: "from", repair: "into", update: "into" };
+const PREPOSITION: Record<WriteVerb, string> = { install: "into", remove: "from", repair: "into", update: "into", prune: "from" };
 
 /**
  * The preview a person reads before saying yes: what lands where, every file with its size, the tree

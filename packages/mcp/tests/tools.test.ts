@@ -416,7 +416,8 @@ describe("mcp tools", () => {
   it("previews the launch of an mcp_server and no env value", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
-    const secret = randomBytes(16).toString("hex");
+    // A value that is not ASCII: the preview counts bytes, and `String.length` counts characters.
+    const secret = `ключ-${randomBytes(16).toString("hex")}`;
     writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
       kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
       targets: ["cursor"], provenance: { source: artifact },
@@ -430,7 +431,8 @@ describe("mcp tools", () => {
     const preview = (answer.data as { preview: { command: string; args: string[]; env: { key: string; length: number }[] } }).preview;
     expect(preview.command).toBe("node");
     expect(preview.args).toEqual(["-e", "console.log(1)"]);
-    expect(preview.env).toEqual([{ key: "ANTHROPIC_API_KEY", length: secret.length }]);
+    expect(preview.env).toEqual([{ key: "ANTHROPIC_API_KEY", length: Buffer.byteLength(secret) }]);
+    expect(Buffer.byteLength(secret)).not.toBe(secret.length);
     expect(JSON.stringify(answer.data)).not.toContain(secret);
     expect(existsSync(join(home, ".cursor", "mcp.json"))).toBe(false);
   });
