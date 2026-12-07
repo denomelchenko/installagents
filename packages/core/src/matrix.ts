@@ -7,7 +7,13 @@ import { readStoredServer } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
 import { StoreError, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
-export type RowState = "symlink" | "copy" | "missing" | "drift" | "unreadable";
+/**
+ * Every state a row can carry, in the type's own order, and the type read off the list: a surface
+ * that counts states iterates this, so no state can be added to the type and missed by a summary
+ * (D-59, S1.13).
+ */
+export const ROW_STATES = ["symlink", "copy", "missing", "drift", "unreadable"] as const;
+export type RowState = (typeof ROW_STATES)[number];
 
 /**
  * D-59: what counts as a failing row. One predicate instead of six copies of

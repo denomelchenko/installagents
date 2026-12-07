@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
+import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
@@ -826,15 +826,41 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
       }
-      // A service file wider than its owner is reported and never repaired: the person chose the file,
-      // and a read verb that chmods is a write. It is not a matrix state, so it leaves the exit alone (S1.4).
+      // A service file, a store directory or a blob wider than its owner is reported and never
+      // repaired: the person chose the mode, a read verb that chmods is a write, and a wider mode is
+      // not a matrix state, so it leaves the exit alone (S1.4).
+      const wider = (label: string, path: string, limit: number): void => {
+        const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+        // 0600 and 0700 differ only in the owner's bit, which is theirs to set: what is wider than
+        // either is a group or other bit, and that is the one test both promises share.
+        if (mode === undefined || (mode & 0o777 & 0o077) === 0) return;
+        deps.out(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
+      };
       for (const which of grantScopes) {
         for (const [label, path] of [["grant", grantPath(deps, which)], ["lock", lockPath(deps, which)], ["state", statePath(deps, which)]] as const) {
-          const mode = statSync(path, { throwIfNoEntry: false })?.mode;
-          if (mode === undefined || (mode & 0o777 & 0o077) === 0) continue;
-          deps.out(`${label} (${which}): mode 0${(mode & 0o777).toString(8)} is wider than 0600; chmod 600 ${path}`);
+          wider(`${label} (${which})`, path, 0o600);
+        }
+        // The directories those files sit in carry the same promise one level up: the state root and
+        // the store's own are 0700, so a 0755 one is a door nobody opened (S1.13).
+        const root = stateRoot(deps, which);
+        const store = join(root, "store");
+        for (const dir of [root, store, ...["blobs", "trees", "meta"].map((sub) => join(store, sub))]) wider(`directory (${which})`, dir, 0o700);
+        // A blob a lock can still replay is the copy `repair` puts back, so its mode is the store's
+        // promise too; bytes no record names are `prune`'s business, not a mode to report (S1.13).
+        for (const digest of new Set(locks[which].entries.map((e) => e.digest))) {
+          let record: TreeRecord | null;
+          try { record = readTreeRecordAt(store, digest); }
+          catch (error) {
+            if (!(error instanceof StoreError)) throw error;
+            deps.out(error.message);   // a record that breaks a rule is a sentence, not a skipped file
+            return EXIT.needsHuman;
+          }
+          for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600);
         }
       }
+      // One count per state, zero included, in the type's own order: a summary that left a state out
+      // reads as "there are none" where it means "this verb never looked" (S1.13).
+      for (const state of ROW_STATES) deps.out(`${state} ${rows.filter((r) => r.state === state).length}`);
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.
       const seen = new Set(rows.map((r) => r.path));

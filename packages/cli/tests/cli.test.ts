@@ -321,6 +321,60 @@ describe("cli", () => {
     expect(lines.join("\n")).toContain(leftover);
   });
 
+  // S1.13: the matrix reports five states and `doctor` counted none of them, so a summary a person
+  // read could not tell "there are none" from "this verb does not look at that one".
+  it("counts every state the matrix can report, in the type's own order", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,dsh", "--confirm"], deps(w))).toBe(EXIT.clean);
+    rmSync(join(w.home, ".dsh", "skills", w.name), { recursive: true });                       // missing
+    const second = mkdtempSync(join(tmpdir(), "second-"));
+    writeFileSync(join(second, "SKILL.md"), "# second");
+    expect(await runCli(["install", second, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    // drift: the lock records one digest and the bytes are another.
+    writeFileSync(join(w.home, ".claude", "skills", second.split("/").pop()!, "SKILL.md"), "# changed");
+    // symlink: a link at a destination no lock names.
+    symlinkSync(join(w.home, ".claude", "skills", w.name), join(w.home, ".claude", "skills", "linked"));
+    // unreadable: the tree is over the ceiling `readTree` refuses past.
+    const big = join(w.home, ".dsh", "skills", "big");
+    mkdirSync(big, { recursive: true });
+    writeFileSync(join(big, "SKILL.md"), "# big");
+    writeFileSync(join(big, "blob.bin"), "");
+    truncateSync(join(big, "blob.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync only
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(w.lines.filter((line) => /^(symlink|copy|missing|drift|unreadable) \d+$/.test(line))).toEqual([
+      "symlink 1", "copy 1", "missing 1", "drift 1", "unreadable 1",
+    ]);
+  });
+
+  // A state with no row still prints: "copy 0" is a count, an absent line is a silence.
+  it("prints all five counts as zero on a home that holds nothing", async () => {
+    const w = world();
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.filter((line) => /^(symlink|copy|missing|drift|unreadable) \d+$/.test(line))).toEqual([
+      "symlink 0", "copy 0", "missing 0", "drift 0", "unreadable 0",
+    ]);
+  });
+
+  // S1.13: the promise is 0700 for the state root and the store's own directories, 0600 for a blob
+  // `repair` can still put back. `doctor` named a wider service file and neither of those.
+  it("names a wider state root and a reusable blob, and fixes neither", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dir = join(w.home, ".installagents");
+    const blob = join(dir, "store", "blobs", readdirSync(join(dir, "store", "blobs"))[0]!);
+    chmodSync(dir, 0o755);
+    chmodSync(blob, 0o644);
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    const out = w.lines.join("\n");
+    expect(out).toContain("0755");
+    expect(out).toContain(`chmod 700 ${dir}`);
+    expect(out).toContain(`chmod 600 ${blob}`);
+    expect(statSync(dir).mode & 0o777).toBe(0o755);
+    expect(statSync(blob).mode & 0o777).toBe(0o644);
+  });
+
   it("installs, verifies, lists, detects drift and removes", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
