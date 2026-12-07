@@ -364,8 +364,8 @@ describe("mcp tools", () => {
   });
 
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
-  // the same command, word for word, so the two surfaces cannot drift apart — and it appears only on
-  // a missing grant, never on a refusal whose fix is a different one.
+  // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
+  // grant can fix, the operation axis included.
   it("returns the authorize command a refusal would print at the CLI", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
@@ -379,11 +379,48 @@ describe("mcp tools", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
     expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
-    // A grant that covers the install but not the operation is a refusal with a different reason.
+    // A grant that covers the install but not the operation is a refusal with a different reason, and
+    // the command is the one that adds that operation — the values the refusal holds, source included.
     grantFor(w.home, [w.skill], []);
     const operations = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(operations.ok).toBe(false);
-    expect(operations.data).not.toHaveProperty("authorize");
+    expect((operations.data as { authorize: string }).authorize).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+  });
+
+  // S1.14: every refusal ends with its command, whichever axis refused. A grant that covers another
+  // source is one a command can widen, so the tool answers with the field the CLI prints — built from
+  // the values the refusal holds, which name the source and the operation that was asked for.
+  it("returns the authorize command on a grant-source refusal too", async () => {
+    const w = world();
+    grantFor(w.home, [w.projectRoot]);   // a grant for some other directory: the source is outside it
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const command = (answer.data as { authorize: string }).authorize;
+    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+    const lines: string[] = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
+    // The CLI answers the same request on the source axis, and prints the command the tool returned.
+    expect(lines.some((line) => line.startsWith("grant refused (user): the source"))).toBe(true);
+    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // A refusal no command can fix keeps holding none: the record itself is unreadable, so the answer is
+  // the sentence and exit 5, and an `authorize` line would name a grant the tool never read.
+  it("carries no authorize field on a refusal no command can fix", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "grant.json"), "{ not json");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(String((answer.data as { error: string }).error)).toContain("cannot read the grant");
+    expect(answer.data).not.toHaveProperty("authorize");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("answers an unconfirmed install with the preview and no bytes", async () => {
