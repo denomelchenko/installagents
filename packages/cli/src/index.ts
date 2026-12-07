@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
@@ -93,6 +93,9 @@ function holderAlive(path: string): boolean {
  */
 async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
   const path = WRITER(lockFile);
+  // The writer file is a service path like the lock it guards, so a link planted at this name is
+  // refused here: `wx` answers EEXIST on it while `stat` follows the link and answers ENOENT (S1.3).
+  assertNoLink(path);
   const deadline = Date.now() + 2000;
   for (;;) {
     try {
@@ -101,13 +104,11 @@ async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Prom
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let held: number;
-      try {
-        held = statSync(path).mtimeMs;
-      } catch {
-        continue; // the holder released it between the attempt and the read: try to take it again
-      }
-      if (Date.now() - held > 30_000 && !holderAlive(path)) { rmSync(path, { force: true }); continue; } // a killed writer's file
+      // A holder that released the file between the attempt and the read leaves no mtime to age, and
+      // a file that cannot be removed leaves the same one behind: every path below the `wx` attempt
+      // reaches the deadline, or the loop spins without one.
+      const held = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (held !== undefined && Date.now() - held > 30_000 && !holderAlive(path)) rmSync(path, { force: true }); // a killed writer's file
       if (Date.now() > deadline) throw new Error("another install is running; try again in a moment");
       await new Promise((r) => setTimeout(r, 25));
     }
@@ -722,7 +723,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A config destination is the file itself, not a child of a skills root, so the directory
       // branch below does not apply and the dated state never records it.
       // A config the person cannot parse is the state `remove` exists to get them out of, so it is
-      // answered with the sentence rather than thrown into `bin.ts`, which has no `catch`.
+      // answered here with the sentence: `main` is the last resort, and a caller that runs `runCli`
+      // directly (the MCP tools) has nothing above this catch at all.
       if (entry.kind === "mcp_server") {
         try { return await removeServer(name, entry); }
         catch (error) {
@@ -1033,6 +1035,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   }
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
+    deps.out(error.message);
+    return EXIT.needsHuman;
+  }
+}
+
+/**
+ * The process-level door. A refusal the hub named — the only errors whose message is a sentence a
+ * person can act on — answers here as one line and exit 5; everything else is rethrown, so a defect
+ * still exits 1 with its stack instead of being dressed as a refusal (S1.9).
+ */
+export async function main(argv: string[], deps: CliDeps): Promise<number> {
+  try {
+    return await runCli(argv, deps);
+  } catch (error) {
+    if (!(error instanceof StoreError) && !(error instanceof RecordError) && !(error instanceof LockError)
+      && !(error instanceof GrantError) && !(error instanceof ManifestError) && !(error instanceof ConfigError)) throw error;
     deps.out(error.message);
     return EXIT.needsHuman;
   }

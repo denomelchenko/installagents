@@ -9,7 +9,7 @@ import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import { recordIntent } from "../../core/src/state.js";
-import { EXIT, runCli } from "../src/index.js";
+import { EXIT, main, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
 function world(): World {
@@ -746,6 +746,26 @@ describe("cli", () => {
     expect(bin).toContain("process.exitCode");
   });
 
+  // The entry point is the process-level door, and only the hub's own refusals are its to answer: a
+  // named error is one sentence and exit 5, and anything else is a defect that has to reach node as
+  // a stack and exit 1. It caught everything before, so an `fs` error a verb does not name — and the
+  // line the stack would have named — read exactly like a refusal a person could act on.
+  it("the entry point answers a named error and lets a defect escape", async () => {
+    const w = world();
+    // A file where the export's destination directory should be: `export` rethrows it, because it is
+    // not one of the four errors it answers, and nothing above it may dress it as a refusal.
+    const blocked = join(w.home, "blocked");
+    writeFileSync(blocked, "not a directory\n");
+    await expect(main(["export", "--out", blocked], deps(w))).rejects.toThrow();
+
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".installagents", "state.json"), '{"version":9}');
+    w.lines = [];
+    expect(await main(["list"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/cannot read the record at .*state\.json: version 1 is required/);
+    expect(w.lines.join("\n")).not.toMatch(/\n\s+at /);
+  });
+
   // t10's W-1, both halves, in the three positions a caller can write the flag. It used to be read
   // as `rest[i + 1]`, so the trailing form the usage line advertises had nothing after it and read
   // as absent — the scope stayed "user" and the bytes went to the caller's home while the command
@@ -910,6 +930,23 @@ describe("cli", () => {
     utimesSync(writer, old, old);
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  // S1.3's class on the one service path the writer lock hid: `${lockFile}.writer`. A dangling link
+  // planted at that name (a cloned repo ships `.installagents/lock.json.writer`) makes `wx` answer
+  // EEXIST while `statSync` answers ENOENT, and the branch that saw ENOENT skipped both the deadline
+  // and the sleep — `install --confirm` never came back.
+  it("refuses a writer file that is a symlink, and installs nothing", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    symlinkSync(join(w.home, "planted.json"), join(dir, "lock.json.writer"));
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("lock.json.writer");
+    expect(w.lines.join("\n")).toContain("symlink");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(dir, "lock.json"))).toBe(false);
   });
 
   it("answers a damaged metadata record with a sentence, not a stack", async () => {
@@ -1632,10 +1669,12 @@ describe("the durable record", () => {
   // file or the field, and never a stack.
   const damaged: ReadonlyArray<readonly [string, string, RegExp]> = [
     ["not JSON", "{ not json", /cannot read the record at .*state\.json/],
+    ["the document is null", "null", /cannot read the record at .*state\.json: version 1 is required/],
     ["version 9", '{"version":9}', /version 1 is required/],
     ["records is not an array", '{"version":1,"records":{}}', /records must be an array/],
     ["target is a number", '{"version":1,"records":[{"target":5,"digest":"a","state":"committed","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.target/],
     ["state outside the enum", '{"version":1,"records":[{"target":"/x","digest":"a","state":"done","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.state/],
+    ["at is not an instant", '{"version":1,"records":[{"target":"x","digest":"a","state":"committed","at":"2026"}]}', /records\[0\]\.at must be an ISO 8601 instant/],
   ];
   for (const [why, body, sentence] of damaged) {
     it(`answers a damaged state (${why}) with one sentence and exit 5`, async () => {

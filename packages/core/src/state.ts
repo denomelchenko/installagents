@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
+import { isInstant } from "./lock.js";
 import { dirname } from "node:path";
 
 /**
@@ -56,7 +57,9 @@ export function readJsonFile<T>(path: string): T | null {
  */
 export function readState(path: string): UserState | null {
   const raw = readJsonFile<unknown>(path);
-  if (raw === null) return null;
+  // `null` answers both "no file" and "a file whose document is `null`": only the absent one is
+  // "nothing recorded", so a document without a version is answered below rather than skipped.
+  if (raw === null && !existsSync(path)) return null;
   const bad = (why: string): RecordError => new RecordError(`cannot read the record at ${path}: ${why}`);
   const state = raw as Partial<UserState>;
   if (state?.version !== 1) throw bad("version 1 is required");
@@ -67,7 +70,7 @@ export function readState(path: string): UserState | null {
     if (typeof r.target !== "string" || r.target.length === 0) throw bad(`records[${i}].target must be a non-empty path`);
     if (typeof r.digest !== "string") throw bad(`records[${i}].digest must be a string`);
     if (r.state !== "intent" && r.state !== "committed") throw bad(`records[${i}].state must be intent or committed`);
-    if (typeof r.at !== "string" || Number.isNaN(Date.parse(r.at))) throw bad(`records[${i}].at must be an ISO 8601 instant`);
+    if (!isInstant(r.at)) throw bad(`records[${i}].at must be an ISO 8601 instant`);
   });
   return state as UserState;
 }
