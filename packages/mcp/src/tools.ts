@@ -29,7 +29,7 @@ export interface TrustAxes {
 
 export const TOOLS: ToolSpec[] = [
   { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask." },
-  { name: "hub_inspect", description: "Call this before installing anything: it returns an artifact's manifest and its four trust axes with evidence, so you can decide whether it is safe to use." },
+  { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use." },
   { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root." },
   { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record." },
   { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes." },

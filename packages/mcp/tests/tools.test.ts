@@ -620,3 +620,20 @@ describe("mcp tools", () => {
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeTruthy();
   });
 });
+describe("a tool's words match its payload (C2.8)", () => {
+  // C2.8: `hub_inspect` promised "an artifact's manifest" and returned the lock entry. An agent that
+  // reads the description to decide what it will get is misled by it, and nothing compared the two.
+  it("describes what hub_inspect actually returns", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);   // a write needs a grant a person wrote (D-33)
+    const tools = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await tools.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    const inspect = await tools.call("hub_inspect", { name: w.name });
+    const data = inspect.data as Record<string, unknown>;
+    // The three fields the description may name, and the ones it must not promise.
+    expect(Object.keys(data).sort()).toEqual(["entry", "rows", "trust"]);
+    expect(data).not.toHaveProperty("manifest");
+    const description = TOOLS.find((t) => t.name === "hub_inspect")!.description;
+    expect(description).not.toContain("manifest");
+  });
+});
