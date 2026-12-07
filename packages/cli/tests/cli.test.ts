@@ -9,7 +9,8 @@ import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import { recordIntent } from "../../core/src/state.js";
-import { EXIT, main, runCli } from "../src/index.js";
+import { EXIT, commitApplied, main, runCli } from "../src/index.js";
+import { readTree as readTreeOf, treeDigest as treeDigestOf } from "../../core/src/store.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
 function world(): World {
@@ -711,6 +712,45 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe(before);
   });
 
+  // C2.7: `writeAtomic`'s temporary is `<dest>.<pid>.tmp`, and only the catch removes it — a SIGKILL
+  // between the write and the rename leaves it. Nothing swept the state root, so they accumulated.
+  it("sweeps a killed writer's *.tmp out of the state root on the next transaction", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const stale = join(dir, "lock.json.4242.tmp");
+    writeFileSync(stale, "{}");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(stale)).toBe(false);
+    // A temp belonging to the lock a live verb holds is not stale, so nothing is taken mid-write.
+    expect(readdirSync(dir).some((n) => n.endsWith(".tmp"))).toBe(false);
+  });
+
+  // C2.6: `commitIntent` answers about the record it finds and says nothing about the disk, and its
+  // answer was dropped entirely. A destination that changed under the write was committed as the hub's.
+  it("refuses to commit destination bytes that no longer match", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const dest = join(w.home, ".agents", "skills", "probe");
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "SKILL.md"), "# what the install wrote");
+    const written = treeDigestOf(readTreeOf(dest));
+    const state = join(dir, "state.json");
+    // An intent, then the destination changes under the write: this is the window the defect lived in.
+    recordIntent(state, dest, written);
+    writeFileSync(join(dest, "SKILL.md"), "changed under the write");
+    expect(commitApplied(state, dest, written)).toBe(false);
+    const after = JSON.parse(readFileSync(state, "utf8")) as { records: { target: string; state: string }[] };
+    expect(after.records.find((r) => r.target === dest)?.state).toBe("intent");
+    // The matching case still commits, so the guard is not a blanket refusal.
+    const clean = join(w.home, ".agents", "skills", "clean");
+    mkdirSync(clean, { recursive: true });
+    writeFileSync(join(clean, "SKILL.md"), "# clean");
+    const cleanDigest = treeDigestOf(readTreeOf(clean));
+    recordIntent(state, clean, cleanDigest);
+    expect(commitApplied(state, clean, cleanDigest)).toBe(true);
+  });
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.

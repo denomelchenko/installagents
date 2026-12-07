@@ -154,6 +154,23 @@ function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile,
 }
 
 /**
+ * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
+ * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
+ */
+export function commitApplied(statePath: string, dest: string, digest: string): boolean {
+  let matches = false;
+  try {
+    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
+  } catch {
+    matches = false;
+  }
+  // The bytes answer first: committing a record for bytes that changed under the write would leave a
+  // claim no later verb can prove, which is worse than no claim at all.
+  if (!matches) return false;
+  return commitIntent(statePath, dest, digest);
+}
+
+/**
  * C2.1: the only question worth asking before a destination is replaced is whether anything in it is
  * the hub's. Three facts answer yes: the bytes still hash to the recorded digest; the directory is
  * empty, so nothing is destroyed; or it carries a path the artifact itself names, which is what a
@@ -510,6 +527,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
 
+  // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL
+  // between the write and the rename leaves it, and nothing swept them. Called only while the writer
+  // lock is held, which is what makes "no live writer owns this" true rather than a guess.
+  const sweepTemps = (scopes: readonly Scope[]): number => {
+    let removed = 0;
+    for (const scope of scopes) {
+      const dir = stateRoot(deps, scope);
+      let names: string[];
+      try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
+      for (const name of names) {
+        if (!name.endsWith(".tmp")) continue;
+        try { rmSync(join(dir, name), { force: true }); removed++; } catch { /* another writer's file */ }
+      }
+    }
+    return removed;
+  };
+
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
@@ -724,6 +758,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // not advance while bytes go into an existing file, so a slow install looks killed — the
           // lock, not the timestamp, is the guarantee.
           for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
+          sweepTemps([scope]);
           // Bytes are written from here on: the store is built on the first write, not by
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
@@ -759,7 +794,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // The lock is the claim, and the state commits only after it: a claim whose lock failed
           // would name bytes nothing can remove.
           writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-          for (const { dest } of applied) commitIntent(statePath(deps, scope), dest, digest);
+          // C2.6: the intent commits only when the destination still hashes to what was written. The
+          // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
+          // changed under it printed `installed` with no ownership ever recorded.
+          for (const { dest } of applied) {
+            if (!commitApplied(statePath(deps, scope), dest, digest)) {
+              throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
+            }
+          }
           deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
           return EXIT.clean;
           } catch (error) {
