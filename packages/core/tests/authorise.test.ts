@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
+import { Allowed, WRITE_VERBS, askDoor, writeAllowed, type WriteRequest } from "../src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../src/grant.js";
 
 const request: WriteRequest = {
@@ -58,8 +58,30 @@ describe("askDoor", () => {
     // The guard is the compiler: make the constructor public and this directive becomes unused,
     // which fails `pnpm typecheck`. The runtime tail only keeps the case from being empty.
     // @ts-expect-error -- a private constructor cannot be called from outside the module
-    const forged = (): Allowed => new Allowed();
+    const forged = (): Allowed => new Allowed("confirmation", request);
     expect(forged).not.toBe(answer);
+  });
+
+  // S1.11: `Allowed` was minted and read by nobody, so "a verb that writes without asking fails to
+  // compile" was decorative. `writeAllowed` is the one way to a write, and its argument is the answer:
+  // a refusal, or a request that never met the door, has nothing it may pass. The directives below are
+  // the guard — the compiler is what keeps a writing verb from shipping the way `prune` did.
+  it("lets nothing but the door's answer start a write", () => {
+    const answer = askDoor(request, { confirmed: true });
+    expect(answer.allowed).toBe(true);
+    if (!answer.allowed) return;
+    // The answer carries the preview it was asked about, which is what a surface renders (S1.5).
+    expect(answer.preview).toEqual(request);
+    expect(writeAllowed(answer, (allowed) => allowed.preview.name)).toBe("alpha");
+
+    const refusal = askDoor(request, { confirmed: false, grant: null });
+    // @ts-expect-error -- a refusal is not an answer: only `Allowed` reaches a write
+    const refusedWrite = (): number => writeAllowed(refusal, () => 0);
+    // @ts-expect-error -- a request is not an answer either: nobody has allowed it
+    const unaskedWrite = (): number => writeAllowed(request, () => 0);
+    expect(refusal.allowed).toBe(false);
+    expect(refusedWrite).toBeTypeOf("function");
+    expect(unaskedWrite).toBeTypeOf("function");
   });
 });
 

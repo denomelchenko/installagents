@@ -8,7 +8,7 @@ import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
-import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, writeAllowed, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -294,7 +294,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     grantedLine(answer.by, "install", source, targets);
     try {
-      return await withWriterLock(lockFile, async () => {
+      return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
         const current = readLock(lockFile) ?? { version: 1, entries: [] };
         const previous = current.entries.find((e) => e.name === name);
         if (previous && previous.kind !== "mcp_server") {
@@ -332,7 +332,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
         return EXIT.clean;
-      });
+      }));
     } catch (error) {
       deps.out(error instanceof Error ? error.message : String(error));
       return EXIT.needsHuman;
@@ -383,13 +383,15 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // it is a state that disagrees with itself. Each removal hands back its undo, so a failed lock
     // write puts the config back rather than leaving half a removal behind.
     const undone: Array<() => void> = [];
-    try {
-      for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
-      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
-    } catch (error) {
-      for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-      throw error;
-    }
+    writeAllowed(answer, () => {
+      try {
+        for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
+        writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+    });
     deps.out(`removed ${name}`);
     return EXIT.clean;
   };
@@ -410,12 +412,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // failure on the second site left the first written — a config that half agrees with the lock,
     // which is the same disagreement `removeServer` guards against from the other direction.
     const undone: Array<() => void> = [];
-    try {
-      for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
-    } catch (error) {
-      for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
-      throw error;
-    }
+    writeAllowed(answer, () => {
+      try {
+        for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+    });
     deps.out(`repaired ${name}`);
     return EXIT.clean;
   };
@@ -607,7 +611,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       }
       try {
-        return await withWriterLock(lockFile, async () => {
+        return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
           // has finished since, and a merge built on it would drop that writer's entry.
           const current = readLock(lockFile) ?? { version: 1, entries: [] };
@@ -695,7 +699,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             else rmSync(statePath(deps, scope), { force: true });
             throw error;
           }
-        });
+        }));
       } catch (error) {
         deps.out(error instanceof Error ? error.message : String(error));
         return EXIT.needsHuman;
@@ -803,15 +807,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       grantedLine(answer.by, "remove", undefined, entry.targets);
-      for (const { adapter, target, dest } of destinations) {
-        if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-        forgetTarget(statePath(deps, scope), dest);
-      }
-      for (const path of stale) {
-        rmSync(path, { recursive: true, force: true });
-        forgetTarget(statePath(deps, scope), path);
-      }
-      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+      await writeAllowed(answer, async () => {
+        for (const { adapter, target, dest } of destinations) {
+          if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+          forgetTarget(statePath(deps, scope), dest);
+        }
+        for (const path of stale) {
+          rmSync(path, { recursive: true, force: true });
+          forgetTarget(statePath(deps, scope), path);
+        }
+        writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
+      });
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }
@@ -920,14 +926,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       grantedLine(answer.by, "repair", undefined, entry.targets);
-      for (const { adapter, target, dest } of destinations) {
-        // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-        // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
-        const tmp = join(target.base, `.hub-${randomUUID()}`);
-        await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
-        rmSync(dest, { recursive: true, force: true });
-        renameSync(tmp, dest);
-      }
+      await writeAllowed(answer, async () => {
+        for (const { adapter, target, dest } of destinations) {
+          // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+          // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
+          const tmp = join(target.base, `.hub-${randomUUID()}`);
+          await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
+          rmSync(dest, { recursive: true, force: true });
+          renameSync(tmp, dest);
+        }
+      });
       deps.out(`repaired ${name}`);
       return EXIT.clean;
     }
@@ -975,11 +983,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
         const doomed = unreadable ? records : [...records, ...blobs];
         const bytes = doomed.reduce((sum, path) => sum + statSync(path).size, 0);
-        if (!confirmed) {
+        // The bytes this deletes are the request. Until S1.6 gives prune its own verb and source axis,
+        // a confirmation is the only authority it has — and no byte goes without the door's answer.
+        const answer = askDoor({ verb: "remove", name: "store", scope, destinations: doomed }, { confirmed, grant: null });
+        if (!answer.allowed) {
           deps.out(`would delete ${doomed.length} files (${bytes} bytes); rerun with --confirm to prune`);
           return EXIT.needsHuman;
         }
-        for (const path of doomed) rmSync(path, { force: true });
+        writeAllowed(answer, () => { for (const path of doomed) rmSync(path, { force: true }); });
         deps.out(`pruned ${doomed.length} files (${bytes} bytes)`);
         if (unreadable) {
           deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);

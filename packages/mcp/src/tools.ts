@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
-import { askDoor } from "../../core/src/authorise.js";
+import { askDoor, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -144,7 +144,7 @@ export function createHubTools(deps: HubDeps) {
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]);
+        const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
         return exit === EXIT.clean
           ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
@@ -163,7 +163,7 @@ export function createHubTools(deps: HubDeps) {
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { name, destinations: answer.preview.destinations } }, lines };
         }
         for (const { scope } of found) {
-          const exit = await cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]);
+          const exit = await writeAllowed(answer, () => cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
@@ -183,16 +183,17 @@ export function createHubTools(deps: HubDeps) {
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
         // D-33: the grant is read from the root each write lands in, so a project entry is not
         // judged against the user root's grant — and one root's refusal does not stop the other.
-        for (const p of plan) {
-          if (p.to === p.from) continue;
+        const moving = plan.filter((p) => p.to !== p.from);
+        const doors: Allowed[] = [];
+        for (const p of moving) {
           const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
           if (!door.allowed) {
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, from, to } }, lines };
           }
+          doors.push(door);
         }
-        for (const p of plan) {
-          if (p.to === p.from) continue;
-          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]);
+        for (const [i, p] of moving.entries()) {
+          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };

@@ -39,19 +39,29 @@ export interface Refusal {
 /**
  * The only value a writing branch may act on. The constructor is private, so the one place an
  * `Allowed` is minted is `askDoor`; a new verb that writes without asking fails to compile instead of
- * shipping the way `repair` did.
+ * shipping the way `repair` did. It carries the preview it was asked about, so the branch that acts and
+ * the branch that refuses render the same answer.
  */
 export class Allowed {
   readonly allowed: true = true;
-  private constructor(readonly by: "confirmation" | "grant") {}
+  private constructor(readonly by: "confirmation" | "grant", readonly preview: WriteRequest) {}
 }
 
 /** The only minting site. Not exported: an exported factory would hand the brand back to every caller. */
-function mint(by: "confirmation" | "grant"): Allowed {
+function mint(request: WriteRequest, by: "confirmation" | "grant"): Allowed {
   // A private constructor is callable only inside the class body, so the single minting site names it
   // through one local cast; nothing outside this function can.
-  const Mint = Allowed as unknown as new (by: "confirmation" | "grant") => Allowed;
-  return new Mint(by);
+  const Mint = Allowed as unknown as new (by: "confirmation" | "grant", preview: WriteRequest) => Allowed;
+  return new Mint(by, request);
+}
+
+/**
+ * The one way a caller may reach a write. Its argument is the door's answer, so a call site that never
+ * asked has nothing to pass and a refusal has nothing it may act on; the body runs with the answer in
+ * hand, and `preview` is what a person was shown.
+ */
+export function writeAllowed<T>(answer: Allowed, body: (allowed: Allowed) => T): T {
+  return body(answer);
 }
 
 export type WriteAnswer = Allowed | Refusal;
@@ -67,7 +77,7 @@ export function askDoor(
   opts: { confirmed: boolean; grant?: Grant | null; now?: Date },
 ): WriteAnswer {
   // The floor: a deliberate confirmation never needs a grant, and a dead grant cannot take it away.
-  if (opts.confirmed) return mint("confirmation");
+  if (opts.confirmed) return mint(request, "confirmation");
   const grant = opts.grant;
   if (!grant) return { allowed: false, reason: "not-confirmed", preview: request };
   const now = (opts.now ?? new Date()).getTime();
@@ -89,5 +99,5 @@ export function askDoor(
   if (!grant.operations.includes(request.verb)) {
     return { allowed: false, reason: "grant-operation", preview: request, detail: `the operation ${request.verb} is not granted` };
   }
-  return mint("grant");
+  return mint(request, "grant");
 }
