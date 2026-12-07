@@ -5,7 +5,7 @@ import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
 import { readStoredServer } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
-import { StoreError, readTree, TREE_CEILING, treeDigest } from "./store.js";
+import { StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
 /**
  * Every state a row can carry, in the type's own order, and the type read off the list: a surface
@@ -87,8 +87,15 @@ export function buildMatrix(
           const isLink = stat.isSymbolicLink();
           // A base is shared with the harness that owns it, so a plain file beside the artifacts is
           // not one: `~/.agents/skills` carries a sources note, and reading it as a tree crashed
-          // every verb that builds the matrix.
-          if (!isLink && !stat.isDirectory()) continue;
+          // every verb that builds the matrix. Anything else that is not a directory or a link — a
+          // fifo, a socket, a device — cannot be read, and skipping it was the one answer `list` may
+          // not give: it reported nothing where the base holds something unreadable (S1.10).
+          if (!isLink && !stat.isDirectory()) {
+            if (!stat.isFile()) {
+              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: ownership(dated, path) === "hub" ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
+            }
+            continue;
+          }
           // D-59: bounded, and the failure lands on the row. One directory the hub cannot read (over the
           // ceiling, or a permission it does not have) used to throw out of `buildMatrix` and remove the
           // whole view, including rows that were perfectly readable.

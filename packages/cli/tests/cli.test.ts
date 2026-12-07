@@ -1038,6 +1038,34 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
   });
 
+  // S1.10 names a FIFO in the destination as well as in the source. A FIFO dropped into a skills base
+  // is neither an artifact nor a plain file beside one, and skipping it made `list` silent about a
+  // path it could not read. It is a row with the store's own sentence, and `list` still answers at
+  // once: the write end is held open for a moment so a read that waited shows as a wrong answer.
+  it("lists a fifo in a skills directory as unreadable, without waiting on it", { timeout: 15_000 }, async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const fifo = join(w.home, ".agents", "skills", "pipe");
+    const made = spawnSync("mkfifo", [fifo]);
+    expect(made.status, "mkfifo is part of the POSIX platform this product targets").toBe(0);
+    const writer = spawn("sh", ["-c", 'sleep 1 > "$1"', "sh", fifo], { stdio: "ignore" });
+    try {
+      w.lines = [];
+      expect(await runCli(["list"], deps(w))).toBe(EXIT.clean);
+      const row = w.lines.find((l) => l.split("\t")[0]!.endsWith("pipe"));
+      expect(row, "a path the base holds and the hub cannot read is a row, not silence").toBeDefined();
+      expect(row).toContain("unreadable");
+      w.lines = [];
+      expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    } finally {
+      writer.kill();
+    }
+    const rows = (JSON.parse(w.lines.join("\n")) as { rows: { name: string; state: string; reason?: string }[] }).rows;
+    const pipe = rows.find((r) => r.name === "pipe")!;
+    expect(pipe.state).toBe("unreadable");
+    expect(pipe.reason).toContain("fifo");
+  });
+
   // S1.7: `install` names the artifact after the directory it is given, so a caller that already owns
   // the name — `hub_update`, reinstalling from a ref whose basename is not the entry's — had no way to
   // say it. `--name` is that way, and `assertArtifactName` still judges the value it is given.
@@ -1342,6 +1370,34 @@ describe("prune", () => {
     expect(out).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
     for (const line of sized) expect(out).toContain(line);
     for (const path of owed) expect(existsSync(path)).toBe(false);
+    // S1.7 round: a destructive verb that ran by itself answers why it was allowed, as install,
+    // remove and repair already do.
+    expect(out).toContain(`authorised by grant (user): prune from ${canonical(join(w.home, ".installagents", "store"))}`);
+  });
+
+  // S1.7 round: the door was asked for every scope whose `store/` exists, so a store an earlier prune
+  // left behind — holding only bytes a lock still names — was asked anyway, and its refusal ended a
+  // prune the user root's grant already allowed. Only a scope with something doomed is asked.
+  it("does not ask a scope with nothing doomed, so one grant prunes its own root", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const superseded = lockedDigest(w.home);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    // The project root holds one live install and no superseded copy: its store exists and every byte
+    // in it is still named, which is the shape a root an earlier prune visited keeps.
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const project = storeFiles(w.projectRoot);
+    // A grant for the user root's store only; `--confirm` would answer for both roots and hide this.
+    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
+      version: 1, sources: [canonical(join(w.home, ".installagents"))], targets: ["codex"], operations: ["prune"],
+      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }));
+    w.lines = [];
+    expect(await runCli(["prune"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
+    expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false);
+    expect(storeFiles(w.projectRoot)).toEqual(project);
   });
 });
 

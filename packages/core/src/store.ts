@@ -30,7 +30,7 @@ export const TREE_CEILING = 64 * 1024 * 1024;
  * size 0 and a read on one waits for a writer that may never come, so this name is the whole answer a
  * person gets (S1.10).
  */
-function specialKind(stats: Stats): string {
+export function specialKind(stats: Stats): string {
   if (stats.isFIFO()) return "fifo";
   if (stats.isSocket()) return "socket";
   if (stats.isCharacterDevice()) return "character device";

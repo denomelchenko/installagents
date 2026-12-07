@@ -1024,9 +1024,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const project = readLockOrRefuse("project");
         if (!user || !project) return EXIT.needsHuman;
         const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
-        // A committed state record names the digest the hub put down, and it outlives the lock entry
-        // it was written beside: that copy is the only one `repair` could ever replay, so it is a
-        // reference too (S1.6).
+        // A state record, committed or not, names the digest the hub put down, and it outlives the
+        // lock entry it was written beside: that copy is the only one `repair` could ever replay, so
+        // it is a reference too (S1.6).
         for (const which of ["user", "project"] as const) {
           const state = stateAt(which);
           if (state === undefined) return EXIT.needsHuman;
@@ -1063,8 +1063,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // S1.6: `prune` is its own verb, asked once per scope that holds bytes, each against its own
         // root's grant, and nothing is deleted until every one of them has answered. The source axis
         // is the store it would empty — this write names no single artifact to name instead.
-        const answers: Allowed[] = [];
-        for (const which of stores.length ? stores : [scope]) {
+        // Only a scope with something doomed is asked: a store an earlier prune left behind holds
+        // bytes every lock still names, and its refusal ended a prune another root's grant allowed.
+        // With nothing doomed the named scope keeps the floor.
+        const answering = doomed.length ? [...new Set(doomed.map((f) => f.scope))] : [scope];
+        const answers: { answer: Allowed; grant: Grant | null }[] = [];
+        for (const which of answering) {
           const files = doomed.filter((f) => f.scope === which).map(({ path, size }) => ({ path, size }));
           const grant = grantAt(which);
           if (grant === undefined) return EXIT.needsHuman;
@@ -1080,13 +1084,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
             return EXIT.needsHuman;
           }
-          answers.push(answer);
+          answers.push({ answer, grant });
         }
-        for (const answer of answers) {
+        for (const { answer, grant } of answers) {
+          // A destructive verb that ran by itself answers why it was allowed, as install, remove and
+          // repair do.
+          grantedLine(answer, grant);
           writeAllowed(answer, (allowed) => { for (const file of allowed.preview.deletes ?? []) rmSync(file.path, { force: true }); });
         }
         // The record of what went is the list the doors allowed, not a second count of the same bytes.
-        const taken = answers.flatMap((a) => a.preview.deletes ?? []);
+        const taken = answers.flatMap(({ answer }) => answer.preview.deletes ?? []);
         for (const line of pruneLines(taken, `pruned ${taken.length} files (${taken.reduce((sum, f) => sum + f.size, 0)} bytes)`)) deps.out(line);
         if (unreadable) {
           deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);
@@ -1139,7 +1146,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
+      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — install, remove, repair and authorize take one root, so --scope all is refused there");
       return EXIT.needsHuman;
   }
   } catch (error) {

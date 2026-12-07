@@ -174,6 +174,24 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(removed.data).toMatchObject({ needsConfirmation: true, preview: { scope: "project" } });
+    // The refusal answers with the door's own preview, not a copy of two of its fields: a caller
+    // that reads the harnesses off it gets them (S1.7 round).
+    expect((removed.data as { preview: { targets?: string[] } }).preview.targets).toEqual(["codex"]);
+  });
+
+  // S1.7 round: with `home === projectRoot` both scopes read one lock file, so `hub_remove` found the
+  // entry twice and asked a project door no grant answers — for a tree it had already been allowed to
+  // delete. One physical root is asked once; `hub_install` reads the same case.
+  it("asks one door when both scopes are one directory", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "remove"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.home });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect((removed.data as { scopes: string[] }).scopes).toEqual(["user"]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
   it("removes from every root it holds once each root grants it, and names them", async () => {
@@ -497,8 +515,10 @@ describe("mcp tools", () => {
 
   // S1.7: `hub_update` reinstalled through `install <ref>`, and `install` named the artifact after
   // the directory it was handed — so an update of `notes` from a ref whose basename is not `notes`
-  // wrote a second entry under that basename and left the first one where it was.
-  it("updates an entry under its own name, whatever its ref is called", async () => {
+  // wrote a second entry under that basename and left the first one where it was. S1.7's ruling is a
+  // refusal, not a rename: a project lock is writable by whoever wrote the clone, and the ref's
+  // basename is the only statement the hub can check that the ref is still the artifact it names.
+  it("refuses an update whose ref is not the directory the entry names", async () => {
     const w = world();
     const box = mkdtempSync(join(tmpdir(), "box-"));
     const secret = join(box, "secret");
@@ -507,17 +527,45 @@ describe("mcp tools", () => {
     grantFor(w.home, [w.skill, secret], ["install", "update"]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    // The entry keeps its name; the source it now points at is a directory called something else.
+    // The entry keeps its name; the ref the lock sends it at is a directory called something else.
     const lockFile = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
     expect(lock.entries.map((e) => e.name)).toEqual([w.name]);
     lock.entries[0]!.ref = secret;
     writeFileSync(lockFile, JSON.stringify(lock));
     const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    expect(error).toContain(w.name);      // the entry's own name
+    expect(error).toContain("secret");    // the basename the ref actually carries
+    // Refused before a byte moved: one entry, still the entry's own name, still the bytes it pinned.
+    const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.map((e) => e.name)).toEqual([w.name]);
+    expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
+  });
+
+  // The other half of the same ruling: when the basenames agree the update goes through and rewrites
+  // that one entry. The basename is a statement about the ref, not a ban on updating.
+  it("updates an entry from a ref whose directory carries the entry's name", async () => {
+    const w = world();
+    const box = mkdtempSync(join(tmpdir(), "box-"));
+    const newer = join(box, w.name);
+    cpSync(w.skill, newer, { recursive: true });
+    writeFileSync(join(newer, "SKILL.md"), "# newer");
+    grantFor(w.home, [w.skill, newer], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
+    lock.entries[0]!.ref = newer;
+    writeFileSync(lockFile, JSON.stringify(lock));
+    const answer = await hub.call("hub_update", { name: w.name });
     expect(answer.exit).toBe(EXIT.clean);
     const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
     expect(after.entries.map((e) => e.name)).toEqual([w.name]);           // one entry, still `notes`
-    expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# newer");
     expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
   });

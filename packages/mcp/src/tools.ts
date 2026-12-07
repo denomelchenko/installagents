@@ -52,6 +52,20 @@ export function createHubTools(deps: HubDeps) {
     }).filter((r) => scope === "all" || r.scope === scope);
   const entries = (scope: Scope | "all" = "all"): LockEntry[] =>
     mergeEntries({ user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) }, scope);
+  /**
+   * The entries a name has, one per physical root: with `home === projectRoot` both scopes read one
+   * lock file, and a second copy of the entry would ask a second door — and drive a second write —
+   * for a tree the first one already covered.
+   */
+  const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] => {
+    const seen = new Set<string>();
+    return scopes("all").flatMap((s) => {
+      const dir = stateDir(s);
+      if (seen.has(dir)) return [];
+      seen.add(dir);
+      return entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry }));
+    });
+  };
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {
@@ -164,7 +178,7 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         // A name can live in either lock — `hub_update` already searches both — so a remove that
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
-        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
         // S1.8: one answer per root that holds the artifact, in the order the roots are read, and no
         // removal until every one of them is `Allowed` — a grant for the user root is not a grant to
@@ -175,7 +189,7 @@ export function createHubTools(deps: HubDeps) {
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = door.reason === "not-confirmed" ? authorizeCommand(door.preview, { source: canonical(entry.ref) }) : null;
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, scope, destinations: door.preview.destinations }, ...(authorize ? { authorize } : {}) }, lines };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
           }
           answers.set(scope, door);
         }
@@ -189,8 +203,16 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         // A name can live in both locks now; reinstall into each root that holds it, so an update
         // never writes a project artifact into the caller's home.
-        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
+        // S1.7: a project lock is writable by whoever wrote the clone, so the ref's basename is the one
+        // statement left that the ref is still the artifact the entry names. A ref called something
+        // else is refused before it is even read — a rename on the way in is how `notes` became `secret`.
+        const renamed = found.find(({ entry }) => basename(canonical(entry.ref)) !== entry.name);
+        if (renamed) {
+          const actual = basename(canonical(renamed.entry.ref));
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `the entry ${renamed.entry.name} names the ref ${renamed.entry.ref}, whose directory is called ${actual}: an update only reinstalls the artifact the entry names, so this ref is not it` }, lines };
+        }
         // Decision 16: the new digest is read from the source the entry's ref points at, before
         // anything is written, so an unchanged tree is answered rather than reinstalled.
         const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) }));
