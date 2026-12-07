@@ -357,22 +357,106 @@ describe("cli", () => {
   });
 
   // S1.13: the promise is 0700 for the state root and the store's own directories, 0600 for a blob
-  // `repair` can still put back. `doctor` named a wider service file and neither of those.
+  // `repair` can still put back — and for the tree record and metadata beside it, which are store
+  // files under the same promise. `doctor` named a wider service file and none of these.
+  // The row's acceptance wins over the earlier choice here: a wider mode is a finding, so the exit is
+  // 1, not 0.
   it("names a wider state root and a reusable blob, and fixes neither", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const dir = join(w.home, ".installagents");
     const blob = join(dir, "store", "blobs", readdirSync(join(dir, "store", "blobs"))[0]!);
+    const tree = join(dir, "store", "trees", readdirSync(join(dir, "store", "trees"))[0]!);
+    const meta = join(dir, "store", "meta", readdirSync(join(dir, "store", "meta"))[0]!);
     chmodSync(dir, 0o755);
     chmodSync(blob, 0o644);
+    chmodSync(tree, 0o644);
+    chmodSync(meta, 0o644);
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
     const out = w.lines.join("\n");
     expect(out).toContain("0755");
     expect(out).toContain(`chmod 700 ${dir}`);
     expect(out).toContain(`chmod 600 ${blob}`);
+    expect(out).toContain(`chmod 600 ${tree}`);
+    expect(out).toContain(`chmod 600 ${meta}`);
     expect(statSync(dir).mode & 0o777).toBe(0o755);
     expect(statSync(blob).mode & 0o777).toBe(0o644);
+    expect(statSync(tree).mode & 0o777).toBe(0o644);
+    expect(statSync(meta).mode & 0o777).toBe(0o644);
+  });
+
+  // S1.13: the matrix marks a row `foreign` when the hub wrote nothing at that destination, and
+  // `doctor` listed no such row — so a base full of somebody else's artifacts read as a clean hub.
+  it("names a foreign row as one the hub did not install, and exits 1", async () => {
+    const w = world();
+    const foreign = join(w.home, ".agents", "skills", w.name);
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# somebody else's\n");
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    const out = w.lines.join("\n");
+    expect(out).toContain(`foreign: ${foreign}`);
+    expect(out).toContain("the hub did not install this");
+  });
+
+  // S1.13: a writer file is the one thing that says an install is running, and a killed writer leaves
+  // it behind. `doctor` reports the pid and whether it is alive, and never takes or clears the file.
+  it("reports the writer lock and its pid, and takes neither", async () => {
+    const w = world();
+    const writer = join(w.home, ".installagents", "lock.json.writer");
+    mkdirSync(dirname(writer), { recursive: true, mode: 0o700 });
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("writer lock: none");
+    // A child that has already exited: its pid is nobody's, which is what a killed writer leaves.
+    const dead = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" }).pid;
+    writeFileSync(writer, String(dead));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(w.lines.join("\n")).toContain(`writer lock: ${writer} pid ${dead} stale`);
+    expect(existsSync(writer)).toBe(true);
+    writeFileSync(writer, String(process.pid));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`writer lock: ${writer} pid ${process.pid} live`);
+    expect(existsSync(writer)).toBe(true);
+  });
+
+  // S1.13: a registered server whose command is not on this machine is a launch the harness cannot
+  // keep. The fixture's command does not exist, so a verb that ran it would fail differently.
+  it("names a registered server whose command is not on this machine", async () => {
+    const w = world();
+    const server = mkdtempSync(join(tmpdir(), "cmd-"));
+    writeFileSync(join(server, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "ghost", source: { kind: "local", ref: server },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: server },
+      server: { command: "/nonexistent/hub-doctor-ghost" },
+    }));
+    const name = server.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", server, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    const out = w.lines.join("\n");
+    expect(out).toContain(`${name} (user): command /nonexistent/hub-doctor-ghost not found`);
+  });
+
+  // S1.13: a tree record that breaks a rule is a store `repair` cannot replay. The digest loop made
+  // that branch reachable from `doctor`; it is a damaged record, not a finding, so it is exit 5.
+  it("answers a tree record that breaks a rule with one sentence and exit 5", async () => {
+    const w = world();
+    const digest = "b".repeat(64);
+    const trees = join(w.home, ".installagents", "store", "trees");
+    mkdirSync(trees, { recursive: true });
+    writeFileSync(join(trees, digest), JSON.stringify([{ path: "../escape", mode: "file", digest: "c".repeat(64) }]));
+    writeFileSync(join(w.home, ".installagents", "lock.json"), JSON.stringify({
+      version: 1,
+      entries: [{ name: "x", kind: "skill", source: "local", ref: "/tmp/x", targets: ["codex"], digest }],
+    }));
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toContain("cannot replay the tree record");
+    expect(out).toContain("leaves the tree");
+    expect(out).not.toMatch(/\n\s+at /);
   });
 
   it("installs, verifies, lists, detects drift and removes", async () => {
@@ -1556,7 +1640,9 @@ describe("the grant", () => {
       : join(w.home, ".installagents", "projects", `${createHash("sha256").update(canonical(w.projectRoot)).digest("hex").slice(0, 12)}.json`);
   const writeGrantFile = (w: World, over: Record<string, unknown> = {}, scope: "user" | "project" = "user"): string => {
     const path = grantPath(w, scope);
-    mkdirSync(dirname(path), { recursive: true });
+    // 0700 as `privateDir` makes the state root, or the fixture hands `doctor` a directory finding
+    // of its own making and every case that reads it exits 1.
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const grant = {
       version: 1,
       sources: [w.skill],
@@ -1568,6 +1654,9 @@ describe("the grant", () => {
       ...over,
     };
     writeFileSync(path, `${JSON.stringify(grant, null, 2)}\n`);
+    // `authorize` writes the grant 0600 (S1.4), so a fixture that left it 0644 made every `doctor`
+    // case that reads it report a wider mode of its own making.
+    chmodSync(path, 0o600);
     return path;
   };
   const skillIn = (dir: string): string => {
@@ -1778,11 +1867,13 @@ describe("the grant", () => {
 
   // S1.4: a wider mode is named and never repaired — the person chose that file and `doctor` is a read.
   // It is not a matrix state, so it leaves the exit code at 0.
-  it("doctor names a wider mode without fixing it, and still exits 0", async () => {
+  // The row's acceptance wins over the earlier choice: a wider mode is a finding, so `doctor` exits
+  // 1 rather than 0, and it still fixes nothing.
+  it("doctor names a wider mode without fixing it, and exits 1", async () => {
     const w = world();
     const path = writeGrantFile(w);
     chmodSync(path, 0o644);
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
     expect(w.lines.join("\n")).toContain("0644");
     expect(w.lines.join("\n")).toContain(`chmod 600 ${path}`);
     expect(statSync(path).mode & 0o777).toBe(0o644);

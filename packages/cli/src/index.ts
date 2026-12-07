@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
@@ -863,21 +863,48 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "doctor": {
       const rows = readRows();
       if (!rows) return EXIT.needsHuman;
+      // A line a person can act on is a finding, and a finding is exit 1: a verb that printed what is
+      // wrong and exited 0 told the caller there was nothing to do (S1.13).
+      const findings: string[] = [];
+      const note = (line: string): void => { findings.push(line); deps.out(line); };
       const grantScopes: readonly Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
       for (const which of grantScopes) {
         const value = grantAt(which);
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
       }
+      // A writer file names the install holding the lock. `doctor` reports it and touches nothing:
+      // releasing it is the writer's own tail, and a read verb that removed it would hand a second
+      // writer the lock the first one is still using. A pid that is gone is what a killed writer
+      // leaves behind, so it is a finding; a live one is the lock doing its job (S1.13).
+      const writers = grantScopes.map((which) => WRITER(lockPath(deps, which))).filter((path) => existsSync(path));
+      if (!writers.length) deps.out("writer lock: none");
+      for (const path of writers) {
+        let pid = 0;
+        try { pid = Number(readFileSync(path, "utf8").trim()); } catch { /* released between the two reads */ }
+        const who = Number.isInteger(pid) && pid > 0 ? `pid ${pid}` : "no pid";
+        if (holderAlive(path)) deps.out(`writer lock: ${path} ${who} live - an install holds it`);
+        else note(`writer lock: ${path} ${who} stale - a killed writer left it; the next install in this base clears it`);
+      }
+      // `which`, in-process: `stat` the path, then the PATH, so `doctor` never runs the command it
+      // reports on — and a command that is not there is a launch the harness cannot keep (S1.13).
+      const commandFound = (command: string): boolean => {
+        const executable = (path: string): boolean => {
+          const stat = statSync(path, { throwIfNoEntry: false });
+          return stat !== undefined && stat.isFile() && (stat.mode & 0o111) !== 0;
+        };
+        if (command.includes("/")) return executable(command);
+        return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && executable(join(dir, command)));
+      };
       // A service file, a store directory or a blob wider than its owner is reported and never
-      // repaired: the person chose the mode, a read verb that chmods is a write, and a wider mode is
-      // not a matrix state, so it leaves the exit alone (S1.4).
+      // repaired: the person chose the mode, and a read verb that chmods is a write. A wider mode is
+      // not a matrix state, but it is a finding, so it answers exit 1 (S1.13).
       const wider = (label: string, path: string, limit: number): void => {
         const mode = statSync(path, { throwIfNoEntry: false })?.mode;
         // 0600 and 0700 differ only in the owner's bit, which is theirs to set: what is wider than
         // either is a group or other bit, and that is the one test both promises share.
         if (mode === undefined || (mode & 0o777 & 0o077) === 0) return;
-        deps.out(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
+        note(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
       };
       for (const which of grantScopes) {
         for (const [label, path] of [["grant", grantPath(deps, which)], ["lock", lockPath(deps, which)], ["state", statePath(deps, which)]] as const) {
@@ -899,11 +926,29 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             return EXIT.needsHuman;
           }
           for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600);
+          // The record and the metadata beside it are store files under the same promise, and a wider
+          // one is the same finding as a wider blob (S1.13).
+          wider(`tree (${which})`, join(store, "trees", digest), 0o600);
+          wider(`meta (${which})`, join(store, "meta", `${digest}.json`), 0o600);
+        }
+        // What the lock records as a server is a launch the harness will run, so the command has to be
+        // on this machine: `stat` then `which`, never the command itself (S1.13).
+        for (const entry of locks[which].entries) {
+          if (entry.kind !== "mcp_server") continue;
+          const server = readStoredServer(store, entry.digest);
+          if (!server) continue;   // the row already says the registration drifted; there is no launch to check
+          if (!commandFound(server.command)) note(`server ${entry.name} (${which}): command ${server.command} not found - the harness cannot launch it`);
         }
       }
       // One count per state, zero included, in the type's own order: a summary that left a state out
       // reads as "there are none" where it means "this verb never looked" (S1.13).
       for (const state of ROW_STATES) deps.out(`${state} ${rows.filter((r) => r.state === state).length}`);
+      // A destination at a hub root the hub's own record does not name is somebody else's artifact: it
+      // did not put it there and no verb will touch it, so a person should not have to guess which rows
+      // are the hub's (S1.13).
+      for (const r of rows.filter((row) => row.origin === "foreign")) {
+        note(`foreign: ${r.path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
+      }
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.
       const seen = new Set(rows.map((r) => r.path));
@@ -921,7 +966,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const interrupted = interruptedTemps(["user", "project"]);
       for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
       const bad = rows.filter((r) => failingState(r.state));
-      if (!bad.length && !stale.length && !interrupted.length) { deps.out("nothing to repair"); return EXIT.clean; }
+      if (!bad.length && !stale.length && !interrupted.length && !findings.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
       return bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing;
     }
@@ -1023,14 +1068,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const user = readLockOrRefuse("user");
         const project = readLockOrRefuse("project");
         if (!user || !project) return EXIT.needsHuman;
-        const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
+        const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
         // A state record, committed or not, names the digest the hub put down, and it outlives the
         // lock entry it was written beside: that copy is the only one `repair` could ever replay, so
         // it is a reference too (S1.6).
         for (const which of ["user", "project"] as const) {
           const state = stateAt(which);
           if (state === undefined) return EXIT.needsHuman;
-          for (const record of state?.records ?? []) named.add(record.digest);
+          for (const record of state?.records ?? []) namedDigests.add(record.digest);
         }
         const records: { scope: Scope; path: string }[] = []; // trees and meta: what nothing names
         const blobs: { scope: Scope; path: string }[] = []; // blobs: what no readable tree names
@@ -1041,7 +1086,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const own = (which === "user" ? user : project).entries.map((e) => e.digest);
           const readable = new Set<string>();
           const reachable = new Set<string>();
-          for (const digest of named) {
+          for (const digest of namedDigests) {
             const record = readTreeRecordAt(root, digest);
             if (!record) continue;
             readable.add(digest);
@@ -1051,8 +1096,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // blobs are unknown, so the blob half would be a guess. The other lock's digests are the
           // other store's business — it is where that entry's records live.
           for (const digest of own) if (!readable.has(digest)) unreadable ??= digest;
-          for (const digest of held.meta) if (!named.has(digest)) records.push({ scope: which, path: join(root, "meta", `${digest}.json`) });
-          for (const digest of held.trees) if (!named.has(digest)) records.push({ scope: which, path: join(root, "trees", digest) });
+          for (const digest of held.meta) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "meta", `${digest}.json`) });
+          for (const digest of held.trees) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "trees", digest) });
           for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push({ scope: which, path: join(root, "blobs", digest) });
         }
         // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
@@ -1123,7 +1168,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
-        if (!(error instanceof LockError) && !(error instanceof RecordError) && !(error instanceof ConfigError) && !(error instanceof StoreError)) throw error;
+        if (!named(error)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
       }
