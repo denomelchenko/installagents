@@ -1,4 +1,6 @@
 import type { Grant } from "./grant.js";
+import type { McpServer } from "./manifest.js";
+import type { TreeFile } from "./store.js";
 
 /**
  * The one door every write passes. A verb asks with the write it is about to perform and gets either
@@ -23,6 +25,32 @@ export interface WriteRequest {
   source?: string;
   /** The harness ids the write targets, for a surface that names them. */
   targets?: readonly string[];
+  /** The tree the write would copy. Absent for a registration, which copies nothing (S1.5). */
+  tree?: PreviewTree;
+  /** The launch an `mcp_server` artifact registers; `env` carries lengths, never values (S1.5). */
+  command?: string;
+  args?: readonly string[];
+  env?: readonly PreviewEnv[];
+}
+
+/** One file a write would put down: its size in bytes, and where a link points. */
+export interface PreviewFile {
+  path: string;
+  mode: "file" | "symlink";
+  size?: number;
+  target?: string;
+}
+
+/** A tree as a preview shows it: every file, and the one digest of the whole. */
+export interface PreviewTree {
+  files: readonly PreviewFile[];
+  digest: string;
+}
+
+/** An env key and the length of its value. The value never enters the preview a surface keeps. */
+export interface PreviewEnv {
+  key: string;
+  length: number;
 }
 
 /** The axis that refused, or the floor itself. The CLI prints one sentence per value. */
@@ -62,6 +90,49 @@ function mint(request: WriteRequest, by: "confirmation" | "grant"): Allowed {
  */
 export function writeAllowed<T>(answer: Allowed, body: (allowed: Allowed) => T): T {
   return body(answer);
+}
+
+/** The preview of a tree: each file's size in bytes, a link's target, and the digest of the whole. */
+export function previewTree(files: readonly TreeFile[], digest: string): PreviewTree {
+  return {
+    digest,
+    files: files.map((f) => (f.mode === "symlink"
+      ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
+      : { path: f.path, mode: "file" as const, size: f.content?.length ?? 0 })),
+  };
+}
+
+/** The preview of a launch: the command and args verbatim, and each env key with the length of its value. */
+export function previewLaunch(server: McpServer): { command: string; args: readonly string[]; env: readonly PreviewEnv[] } {
+  return {
+    command: server.command,
+    args: server.args ?? [],
+    env: Object.entries(server.env ?? {}).map(([key, value]) => ({ key, length: value.length })),
+  };
+}
+
+const PREPOSITION: Record<WriteVerb, string> = { install: "into", remove: "from", repair: "into", update: "into" };
+
+/**
+ * The preview a person reads before saying yes: what lands where, every file with its size, the tree
+ * digest, and a server's launch. `reveal` is the CLI's `--show-env`; a tool surface has no such option,
+ * so an env value leaves only the terminal that asked for it (S1.5).
+ */
+export function previewLines(request: WriteRequest, reveal?: Readonly<Record<string, string>>): string[] {
+  const lines = [`would ${request.verb} ${request.name} ${PREPOSITION[request.verb]} ${request.destinations.join(", ")}`];
+  for (const file of request.tree?.files ?? []) {
+    lines.push(file.mode === "symlink" ? `  ${file.path} symlink -> ${file.target ?? ""}` : `  ${file.path} (${file.size ?? 0} bytes)`);
+  }
+  if (request.tree) lines.push(`  tree ${request.tree.digest}`);
+  if (request.command !== undefined) {
+    lines.push(`  command ${request.command}`);
+    for (const arg of request.args ?? []) lines.push(`  arg ${arg}`);
+    for (const env of request.env ?? []) {
+      const value = reveal?.[env.key];
+      lines.push(`  env ${env.key}${value === undefined ? ` (${env.length} bytes)` : `=${value} (${env.length} bytes)`}`);
+    }
+  }
+  return lines;
 }
 
 export type WriteAnswer = Allowed | Refusal;

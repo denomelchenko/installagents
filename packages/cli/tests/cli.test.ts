@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -273,23 +273,21 @@ describe("cli", () => {
   // D-37: a killed install leaves a `.hub-*` sibling, an uncommitted intent and no lock entry, so
   // `remove` calls the bytes foreign and `doctor` reconciled nothing. The window is what separates
   // a killed install from one running now.
-  // D-38: the door is asked before the tree is read, so a refused install cannot spend memory on it.
-  // An unreadable file is the cheapest proof that nothing opened it.
-  it("refuses an install before it reads the tree", async () => {
+  // D-38 asked that a refused install not spend memory on the tree. Since S1.5 the preview reads it to
+  // name what it would write, so the bound is the ceiling's: one reader, 64 MB, refused with its own
+  // sentence before the door — and here the call even says --confirm, so the refusal cannot be the door.
+  it("refuses an install whose tree is over the ceiling, before the door", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
-    const unreadable = join(skill, "secret.md");
-    writeFileSync(unreadable, "# s");
-    chmodSync(unreadable, 0o000);
-    try {
-      const lines: string[] = [];
-      expect(await runCli(["install", skill, "--target", "codex"], { home, projectRoot, out: (l) => lines.push(l) })).toBe(EXIT.needsHuman);
-      expect(lines.join("\n")).toContain("would install");
-    } finally {
-      chmodSync(unreadable, 0o644);
-    }
+    writeFileSync(join(skill, "big.bin"), "");
+    truncateSync(join(skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync, not the bytes
+    const lines: string[] = [];
+    expect(await runCli(["install", skill, "--target", "codex", "--confirm"], { home, projectRoot, out: (l) => lines.push(l) })).toBe(EXIT.needsHuman);
+    expect(lines.join("\n")).toMatch(/larger than 64 MB/);
+    expect(lines.join("\n")).not.toMatch(/\n\s+at /); // a sentence, not a stack
+    expect(existsSync(join(home, ".agents", "skills", skill.split("/").filter(Boolean).pop()!))).toBe(false);
   });
 
   // D-37: the sweep waits until the install is committed to writing, so a refused call must leave
@@ -355,6 +353,50 @@ describe("cli", () => {
     expect(existsSync(join(w.home, ".agents/skills", w.name, "SKILL.md"))).toBe(false);
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
     expect(w.lines.join("\n")).toContain("confirm");
+  });
+
+  // S1.5: a person agreed to a write whose files and whose server launch they never saw. The preview
+  // names the command, every argument, and each env key with the length of its value; the value itself
+  // stays out of the output until the person asks for it on their own terminal.
+  it("shows a server's launch and never its env value until --show-env", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "s15-"));
+    const secret = randomBytes(24).toString("hex");
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["-e", "console.log(1)"], env: { ANTHROPIC_API_KEY: secret } },
+    }));
+    expect(await runCli(["install", artifact, "--target", "cursor"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toContain("node");
+    expect(out).toContain("-e");
+    expect(out).toContain("console.log(1)");
+    expect(out).toContain("ANTHROPIC_API_KEY");
+    expect(out).toContain(`${secret.length} bytes`);
+    expect(out).not.toContain(secret);
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", artifact, "--target", "cursor", "--show-env"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(secret);
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
+  // The same preview names every file the write would put down: its size in bytes, what a link points
+  // at, and the tree digest — "would install X into Y" is not the whole of what a person agrees to.
+  it("names every file, its size and the tree digest before an install", async () => {
+    const w = world();
+    symlinkSync(join(w.skill, "SKILL.md"), join(w.skill, "alias.md"));
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const out = w.lines.join("\n");
+    expect(out).toContain("SKILL.md");
+    expect(out).toContain(`${Buffer.byteLength("# demo")} bytes`);
+    expect(out).toContain("scripts/run.sh");
+    expect(out).toContain(`${Buffer.byteLength("echo hi")} bytes`);
+    expect(out).toContain("alias.md");
+    expect(out).toContain(`symlink -> ${join(w.skill, "SKILL.md")}`);
+    expect(out).toMatch(/tree [0-9a-f]{64}/);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
   it("writes nothing until the remove is confirmed", async () => {

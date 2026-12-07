@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
-import { askDoor, writeAllowed, type Allowed } from "../../core/src/authorise.js";
+import { askDoor, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -138,9 +138,13 @@ export function createHubTools(deps: HubDeps) {
           }
         }
         const artifact = readArtifact(only);
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: grantAt(scope) });
+        // S1.5: the preview says what the call puts down. A skill is its tree, read here with the one
+        // ceiling; an mcp_server is its launch, which is the manifest's payload and not the tree's.
+        const tree = artifact.server ? [] : readTree(dir, TREE_CEILING);
+        const content = artifact.server ? previewLaunch(artifact.server) : { tree: previewTree(tree, treeDigest(tree)) };
+        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids, ...content }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview } }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.

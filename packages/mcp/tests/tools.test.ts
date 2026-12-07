@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -258,23 +258,21 @@ describe("mcp tools", () => {
     expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
-  // D-28: a writing tool refuses until the call says confirm, and answers a preview instead.
-  // D-49: the door is asked before the tree is read, so a refused call never spends memory on it.
-  // An unreadable file is the cheapest proof that nothing opened it.
-  it("answers a preview without reading the tree", async () => {
+  // D-49 asked that a refused call never spend memory on the tree. Since S1.5 the preview reads the
+  // tree to name what the call would write, so the bound is the one reader's ceiling: past 64 MB the
+  // answer is the ceiling's own sentence and no confirmation is offered, because nothing would be read.
+  it("answers a tree over the ceiling with the ceiling sentence, and writes nothing", async () => {
     const w = world();
     grantFor(w.home, [w.skill], []);
-    const unreadable = join(w.skill, "secret.md");
-    writeFileSync(unreadable, "# s");
-    chmodSync(unreadable, 0o000);
-    try {
-      const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-      const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-      expect(answer.ok).toBe(false);
-      expect(answer.data).toMatchObject({ needsConfirmation: true });
-    } finally {
-      chmodSync(unreadable, 0o644);
-    }
+    writeFileSync(join(w.skill, "big.bin"), "");
+    truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync, not the bytes
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(answer.data)).toMatch(/larger than/);
+    expect(answer.data).not.toMatchObject({ needsConfirmation: true });
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("answers an unconfirmed install with the preview and no bytes", async () => {
@@ -378,6 +376,30 @@ describe("mcp tools", () => {
     expect((answer.data as { unchanged: boolean }).unchanged).toBe(true);
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeUndefined();
   });
+  // S1.5: the preview an agent reads carries the launch it would register — and never an env value,
+  // because a tool surface has no `--show-env` and its answer is kept in a transcript.
+  it("previews the launch of an mcp_server and no env value", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+    const secret = randomBytes(16).toString("hex");
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
+      targets: ["cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["-e", "console.log(1)"], env: { ANTHROPIC_API_KEY: secret } },
+    }));
+    const hub = createHubTools({ home, projectRoot: home });
+    const answer = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const preview = (answer.data as { preview: { command: string; args: string[]; env: { key: string; length: number }[] } }).preview;
+    expect(preview.command).toBe("node");
+    expect(preview.args).toEqual(["-e", "console.log(1)"]);
+    expect(preview.env).toEqual([{ key: "ANTHROPIC_API_KEY", length: secret.length }]);
+    expect(JSON.stringify(answer.data)).not.toContain(secret);
+    expect(existsSync(join(home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
   it("previews the config file for an MCP artifact and installs it once a grant covers it", async () => {
     const { home, artifact, name } = mcpFixture();
     grantFor(home, [artifact], []);

@@ -1,14 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import type { Dirent } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
-import { WRITE_VERBS, askDoor, writeAllowed, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, previewLaunch, previewLines, previewTree, writeAllowed, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -285,9 +284,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const source = canonical(resolve(dir));
     const grant = grantAt(scope);
     if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
+      for (const line of previewLines(answer.preview, bool("--show-env") ? server.env : undefined)) deps.out(line);
       if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
       deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
       return EXIT.needsHuman;
@@ -554,30 +553,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, artifact.server, targets);
-      // The escape check runs here, before the door, on names only: a link's target is a `readlink`,
-      // not a read, so refusing costs nothing — and a preview must not promise an install that
-      // `--confirm` would refuse.
-      const escape = ((): string | null => {
-        const root = resolve(dir);
-        const walk = (current: string): string | null => {
-          let names: Dirent[];
-          try { names = readdirSync(current, { withFileTypes: true }); } catch (error) {
-            const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
-            throw new StoreError(`cannot read ${relative(dir, current) || "."} in the tree at ${dir}: ${cause}`);
-          }
-          for (const entry of names) {
-            const p = join(current, entry.name);
-            if (entry.isDirectory()) { const nested = walk(p); if (nested) return nested; continue; }
-            if (!entry.isSymbolicLink()) continue;
-            const target = readlinkSync(p);
-            const resolved = resolve(dirname(p), target);
-            if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${relative(dir, p)} links outside the artifact (${target})`;
-          }
-          return null;
-        };
-        return walk(dir);
-      })();
-      if (escape) { deps.out(`refused: ${escape}`); return EXIT.needsHuman; }
+      // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
+      // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
+      // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
+      const files = readTree(dir, TREE_CEILING);
+      // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
+      // install leaves the caller's home untouched and the preview names the same bytes the lock will.
+      const digest = treeDigest(files);
+      const root = resolve(dir);
+      for (const f of files) {
+        if (f.mode !== "symlink") continue;
+        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
+        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
+          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
+          return EXIT.needsHuman;
+        }
+      }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {
@@ -590,26 +581,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
       // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
+        for (const line of previewLines(answer.preview)) deps.out(line);
         if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
         deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
         return EXIT.needsHuman;
       }
       grantedLine(answer.by, "install", source, targets);
-      // The door has answered, so the tree is read now and not before: this is the memory the refusal
-      // above no longer spends.
-      const files = readTree(dir, TREE_CEILING);
-      const root = resolve(dir);
-      for (const f of files) {
-        if (f.mode !== "symlink") continue;
-        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
-        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
-          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
-          return EXIT.needsHuman;
-        }
-      }
       try {
         return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
@@ -623,9 +602,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             return EXIT.conflict;
           }
           const state = readState(statePath(deps, scope));
-          // `treeDigest` is the value `putTree` returns; taken before the store exists so a refused
-          // install still leaves the caller's home untouched.
-          const digest = treeDigest(files);
           // Decide before writing anything: one conflicting destination means none of them move.
           const blocked = findBlockingDest(
             planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
@@ -1042,7 +1018,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
+      deps.out("usage: install <dir> --target <ids> --confirm [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
       return EXIT.needsHuman;
   }
   } catch (error) {
