@@ -693,6 +693,24 @@ describe("cli", () => {
     rmSync(writer, { force: true });
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
   });
+  // C2.3: a rollback read a missing blob as `new Uint8Array()`, so a failed reinstall could write a
+  // zero-byte file over a working install and report neither. The tree digest is what proves the bytes.
+  it("refuses a rollback whose blob is gone instead of writing zero bytes", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const before = readFileSync(join(dest, "SKILL.md"), "utf8");
+    // Every blob the first install wrote is deleted: `repair` can no longer replay the tree.
+    const blobs = join(w.home, ".installagents", "store", "blobs");
+    rmSync(blobs, { recursive: true, force: true });
+    w.lines = [];
+    const code = await runCli(["repair", w.name, "--confirm"], deps(w));
+    expect(code).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("the store is missing a file this install needs");
+    // The destination is untouched: no zero-byte file where a working one stood.
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe(before);
+  });
+
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.

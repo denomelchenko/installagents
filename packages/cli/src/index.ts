@@ -191,11 +191,16 @@ function assertOwnedTarget(
 function replay(store: Store, digest: string): TreeFile[] | null {
   const record = store.readTreeRecord(digest);
   if (!record) return null;
-  return record.map((f) =>
-    f.mode === "symlink"
-      ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
-      : { path: f.path, mode: "file" as const, content: store.get(f.digest!) ?? new Uint8Array() },
-  );
+  const files: TreeFile[] = [];
+  for (const f of record) {
+    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
+    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
+    const content = store.get(f.digest!);
+    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+    files.push({ path: f.path, mode: "file", content });
+  }
+  return files;
 }
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
@@ -1076,13 +1081,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // so it is answered here with the same sentence a damaged record gets.
       let files: TreeFile[];
       try {
-        files = record.map((f) =>
-          f.mode === "symlink"
-            ? { path: f.path, mode: "symlink", target: f.target ?? "" }
-            : { path: f.path, mode: "file", content: store.get(f.digest!) ?? new Uint8Array() },
-        );
+        files = [];
+        for (const f of record) {
+          if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+          const content = store.get(f.digest!);
+          if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+          files.push({ path: f.path, mode: "file", content });
+        }
       } catch (error) {
         if (!(error instanceof StoreError)) throw error;
+        // The store's own sentence names the file and the digest that is missing; the generic line
+        // follows it so the person has both the cause and the way out (C2.3).
+        deps.out(error.message);
         deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`);
         return EXIT.needsHuman;
       }
