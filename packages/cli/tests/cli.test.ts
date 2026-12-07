@@ -751,6 +751,33 @@ describe("cli", () => {
     recordIntent(state, clean, cleanDigest);
     expect(commitApplied(state, clean, cleanDigest)).toBe(true);
   });
+  // C2.5: the writer emits `[mcp_servers."my.server"]` because TOML.stringify quotes a dotted key, and
+  // the reader looked for `[mcp_servers.my.server]` verbatim. `remove` returned the file unchanged with
+  // exit 0 and `repair` appended a second block, so a dotted name could never be taken back.
+  it("removes and repairs a Codex server whose name contains a dot", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+    const name = "my.server";
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name, source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
+      targets: ["codex"], provenance: { source: artifact }, server: { command: "node" },
+    }));
+    mkdirSync(join(home, ".installagents"), { recursive: true });
+    writeFileSync(join(home, ".installagents", "grant.json"), JSON.stringify({
+      version: 1, sources: [artifact], targets: ["codex"], operations: ["install", "remove", "update"],
+      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }, null, 2));
+    const deps = { home, projectRoot: home, out: (_l: string) => {} };
+    const lines: string[] = [];
+    const d = { ...deps, out: (l: string) => lines.push(l) };
+    expect(await runCli(["install", artifact, "--target", "codex", "--confirm", "--name", name], d)).toBe(EXIT.clean);
+    const config = join(home, ".codex", "config.toml");
+    expect(readFileSync(config, "utf8")).toContain('my.server');
+    // The entry the hub wrote must be the entry it can find, or the remove is a silent no-op.
+    expect(await runCli(["remove", name, "--confirm"], d)).toBe(EXIT.clean);
+    expect(readFileSync(config, "utf8")).not.toContain("my.server");
+  });
+
   it("asks the door for every writing verb in its inventory", async () => {
     const w = world();
     // remove and repair can name nothing until a confirmed install has written the lock entry.
