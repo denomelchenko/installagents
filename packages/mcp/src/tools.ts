@@ -163,15 +163,19 @@ export function createHubTools(deps: HubDeps) {
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
         const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
-        // The entry is read only for the refusal that names destinations; a granted call keeps the
-        // CLI's own error path, so a malformed lock reaches the caller as a sentence in `lines`.
-        const first = found[0]!;
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: grantAt(first.scope) });
-        if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { name, destinations: answer.preview.destinations } }, lines };
+        // S1.8: one answer per root that holds the artifact, in the order the roots are read, and no
+        // removal until every one of them is `Allowed` — a grant for the user root is not a grant to
+        // delete the project copy, and a refusal in the second root leaves the first intact.
+        const answers = new Map<Scope, Allowed>();
+        for (const { scope, entry } of found) {
+          const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
+          if (!door.allowed) {
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, scope, destinations: door.preview.destinations } }, lines };
+          }
+          answers.set(scope, door);
         }
         for (const { scope } of found) {
-          const exit = await writeAllowed(answer, () => cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]));
+          const exit = await writeAllowed(answers.get(scope)!, () => cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };

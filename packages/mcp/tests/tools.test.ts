@@ -157,6 +157,41 @@ describe("mcp tools", () => {
     expect((after.data as { name: string }[]).some((r) => r.name === w.name)).toBe(false);
   });
 
+  // S1.8: `hub_remove` asked the door once, for the first root that held the name, and handed that
+  // single answer to the removal in both roots — so a grant for the user root also authorised
+  // deleting the project copy, and the project's refusal arrived after the user root was empty.
+  it("refuses a remove one root does not grant, and deletes nothing from either", async () => {
+    const w = world();
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    grantFor(w.home, [w.skill], ["install", "remove"]);   // the user root only
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(false);
+    expect(removed.exit).toBe(EXIT.needsHuman);
+    // The claim first: the refusal in one root leaves the other root's copy where it was.
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(removed.data).toMatchObject({ needsConfirmation: true, preview: { scope: "project" } });
+  });
+
+  it("removes from every root it holds once each root grants it, and names them", async () => {
+    const w = world();
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    grantFor(w.home, [w.skill], ["install", "remove"]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect((removed.data as { scopes: string[] }).scopes).toEqual(["user", "project"]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
   // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
   // they fail, so a caller can branch on it. `hub_verify` and `hub_doctor` returned `data: {}` and
   // left the sentence in `lines` only, which a client that does not render prose cannot act on.
