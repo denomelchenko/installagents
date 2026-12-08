@@ -71,11 +71,22 @@ const header = (key: string, name: string): string => `[${key}.${name}]`;
  * A TOML table header names this one entry. A key with no dot may be written bare; TOML.stringify
  * quotes anything else, so both spellings address the same key and both have to be found (C2.5).
  */
+const headerForms = (key: string, name: string): string[] =>
+  [`[${key}.${name}]`, `[${key}."${name}"]`, `["${key}".${name}]`, `["${key}"."${name}"]`];
+
 function sameHeader(line: string, key: string, name: string): boolean {
-  if (line === `[${key}.${name}]` || line === `[${key}."${name}"]` || line === `["${key}".${name}]` || line === `["${key}"."${name}"]`) return true;
-  // `[a.b]` with a dotted part is a nested table, so the bare form is only accepted when nothing in the
-  // line could be a second level: the exact literal comparison above already covers the plain case.
-  return false;
+  return headerForms(key, name).includes(line);
+}
+
+/**
+ * A nested sub-table (`[mcp_servers.files.env]`) is written by the same writer and sits inside the
+ * entry's block; the block ends at the first header that names something else (D-89). Reading the
+ * nested header as the end cut a server with `env` in half: `remove` refused to write, and a second
+ * write spliced a duplicate table into a file that then no longer parsed.
+ */
+function ownsHeader(line: string, key: string, name: string): boolean {
+  const trimmed = line.trim();
+  return headerForms(key, name).some((form) => trimmed.startsWith(`${form.slice(0, -1)}.`));
 }
 
 // @iarna/toml's shipped typings refuse a plain object whose leaves are unknown; the caller passes a
@@ -102,7 +113,7 @@ function tomlBody(before: string, site: ConfigSite, name: string, value: unknown
     return `${kept}${lead}${eol}${block().join(eol)}${eol}`;
   }
   let end = start + 1;
-  while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
+  while (end < lines.length && (!/^\s*\[/.test(lines[end]!) || ownsHeader(lines[end]!, site.key, name))) end++;
   const replacement = remove ? [] : block();
   return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join(eol);
 }
