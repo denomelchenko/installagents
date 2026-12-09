@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
-import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
+import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
@@ -69,66 +69,6 @@ export function grantPath(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Sc
 /** The grant that authorises a write in this scope; a project grant must name this project. */
 export function readScopeGrant(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Scope): Grant | null {
   return readGrant(grantPath(deps, scope), scope === "project" ? canonical(deps.projectRoot) : null);
-}
-
-const WRITER = (lockFile: string): string => `${lockFile}.writer`;
-
-/**
- * Whether the pid written into a writer file is a live process. The pid is the only field that says
- * who holds the file — the mtime is set once at creation and never moves, so a slow holder's file
- * ages exactly like a killed writer's. Content that names no pid answers no, and the caller's
- * ageing rule decides that case on its own, as it always has.
- */
-function holderAlive(path: string): boolean {
-  let pid: number;
-  try {
-    pid = Number(readFileSync(path, "utf8").trim());
-  } catch {
-    return false; // released between the attempt and the read: the caller retries the take
-  }
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM reads backwards: the pid exists under another user, so the holder is alive.
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-/**
- * One writer at a time per scope. Two installs that both plan against the same lock and both merge
- * into it is how a destination outlives the entry that made it the hub's, so the whole read-plan-
- * write half runs behind this file. A lock left by a killed writer is stale after 30s — and its
- * pid is gone, which is what keeps a live holder that has run that long from being evicted.
- */
-async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
-  const path = WRITER(lockFile);
-  // The writer file is a service path like the lock it guards, so a link planted at this name is
-  // refused here: `wx` answers EEXIST on it while `stat` follows the link and answers ENOENT (S1.3).
-  assertNoLink(path);
-  const deadline = Date.now() + 2000;
-  for (;;) {
-    try {
-      privateDir(dirname(path));   // the state root is born 0700 here, before any writer reaches it
-      writeFileSync(path, String(process.pid), { flag: "wx" });
-      break;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      // A holder that released the file between the attempt and the read leaves no mtime to age, and
-      // a file that cannot be removed leaves the same one behind: every path below the `wx` attempt
-      // reaches the deadline, or the loop spins without one.
-      const held = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-      if (held !== undefined && Date.now() - held > 30_000 && !holderAlive(path)) rmSync(path, { force: true }); // a killed writer's file
-      if (Date.now() > deadline) throw new LockError("another install is running; try again in a moment");
-      await new Promise((r) => setTimeout(r, 25));
-    }
-  }
-  try {
-    return await body();
-  } finally {
-    rmSync(path, { force: true });
-  }
 }
 
 /**
