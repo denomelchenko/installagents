@@ -4,9 +4,10 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
+import { verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
-import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
+import { RecordError, commitIntent, forgetTarget, lockPath, ownership, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
 import { EXIT } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
@@ -43,18 +44,6 @@ function named(error: unknown): error is Error {
  * install whose lock sat in the project while its store sat in `$HOME` would be half-scoped, and
  * would still write into the caller's home, which is the one thing `--project` exists to prevent.
  */
-export function stateRoot(deps: Pick<CliDeps, "home" | "projectRoot">, scope: "user" | "project"): string {
-  return scope === "user" ? join(deps.home, ".installagents") : join(deps.projectRoot, ".installagents");
-}
-
-function lockPath(deps: CliDeps, scope: Scope): string {
-  return join(stateRoot(deps, scope), "lock.json");
-}
-
-function statePath(deps: CliDeps, scope: Scope): string {
-  return join(stateRoot(deps, scope), "state.json");
-}
-
 /**
  * A project grant is the user root's record, not the project's: a permission sitting inside the
  * project would be a permission the project grants itself, so a clone would arrive carrying it
@@ -824,22 +813,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "verify": {
-      const rows = readRows();
-      if (!rows) return EXIT.needsHuman;
-      // C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
-      // drifted row, so every missing and unreadable line behind it was never printed — a person fixed
-      // what they were shown, ran again, and only then learned the rest. `unreadable` had no branch at
-      // all, though `buildMatrix` reports it and the store's own sentence is on the row.
-      const drift = rows.filter((r) => r.state === "drift");
-      const missing = rows.filter((r) => r.state === "missing");
-      const unreadable = rows.filter((r) => r.state === "unreadable");
-      for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`);
-      for (const r of missing) deps.out(`missing: ${r.name} @ ${r.harness}`);
-      for (const r of unreadable) deps.out(`unreadable: ${r.name} @ ${r.harness}${r.reason ? ` — ${r.reason}` : ""}`);
-      if (drift.length) return EXIT.drift;
-      if (missing.length || unreadable.length) return EXIT.missing;
-      deps.out(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
-      return EXIT.clean;
+      // A3.1: the verb's decision lives in `core/src/usecases.ts`, so an MCP tool reads it without
+      // building argv. The CLI keeps what is its own — the refusal below and the printing.
+      const user = stateAt("user");
+      const project = stateAt("project");
+      if (user === undefined || project === undefined) return EXIT.needsHuman;
+      try {
+        const answer = verify(adapters, deps, { locks, states: { user, project } }, readScope);
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      } catch (error) {
+        if (!(error instanceof ConfigError) && !(error instanceof StoreError)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
+      }
     }
     case "remove": {
       const name = rest[0];

@@ -10,7 +10,9 @@ import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
-import { readScopeGrant, runCli, stateRoot } from "../../cli/src/index.js";
+import { readScopeGrant, runCli } from "../../cli/src/index.js";
+import { stateRoot } from "../../core/src/state.js";
+import { readRoots, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -253,7 +255,18 @@ export function createHubTools(deps: HubDeps) {
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }
-      case "hub_verify": { const exit = await cli(["verify"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `verify exited ${exit}` }, lines }; }
+      case "hub_verify": {
+        // A3.1: the same use case the CLI answers from, so the tool and the verb cannot disagree.
+        let answer: { code: number; lines: string[] };
+        try {
+          answer = verify(adapters, deps, readRoots(deps), "all");
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
+        }
+        const out = answer.lines;
+        return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: out.join("; ") || `verify exited ${answer.code}` }, lines: out };
+      }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
       case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${exit}` }, lines }; }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };

@@ -1,4 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Scope } from "./adapter.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import { isInstant } from "./lock.js";
 import { dirname } from "node:path";
@@ -121,4 +123,22 @@ export function commitIntent(path: string, target: string, appliedDigest: string
  */
 export function ownership(state: UserState | null, target: string): Ownership {
   return state?.records.some((r) => r.target === target && r.state === "committed") ? "hub" : "foreign";
+}
+
+/**
+ * Where one scope's state lives. These three lived in the CLI, so a use case outside it could not
+ * name the file it was reading; `A3.1` needs them beside the readers that open them.
+ */
+export type Surface = { home: string; projectRoot: string };
+
+export function stateRoot(surface: Surface, scope: Scope): string {
+  return scope === "user" ? join(surface.home, ".installagents") : join(surface.projectRoot, ".installagents");
+}
+
+export function lockPath(surface: Surface, scope: Scope): string {
+  return join(stateRoot(surface, scope), "lock.json");
+}
+
+export function statePath(surface: Surface, scope: Scope): string {
+  return join(stateRoot(surface, scope), "state.json");
 }
