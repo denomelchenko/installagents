@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../src/config.js";
@@ -120,5 +120,60 @@ describe("toml config", () => {
     writeConfigEntry(s.value, "files", entry);
     expect(removeConfigEntry(s.value, "files").removed).toBe(true);
     expect(readConfigEntries(s.value)).toEqual({});
+  });
+  // D-89: a server that carries `env` is written as `[mcp_servers.files]` plus a nested
+  // `[mcp_servers.files.env]` table. The reader took the nested header for the end of the block, so a
+  // remove cut the table in half and refused to write, and a second write spliced a duplicate table
+  // in — the file then failed to parse. A server without `env` was unaffected, which is why the
+  // fixture above never caught it.
+  it("removes a table that carries a nested sub-table", () => {
+    const s = site("toml", "mcp_servers");
+    writeConfigEntry(s.value, "files", { command: "node", env: { API_KEY: "secret" } });
+    expect(removeConfigEntry(s.value, "files").removed).toBe(true);
+    expect(readConfigEntries(s.value)).toEqual({});
+  });
+  it("replaces a table that carries a nested sub-table", () => {
+    const s = site("toml", "mcp_servers");
+    writeConfigEntry(s.value, "files", { command: "node", env: { API_KEY: "old" } });
+    writeConfigEntry(s.value, "files", { command: "deno", env: { API_KEY: "new" } });
+    expect(readConfigEntries(s.value)).toEqual({ files: { command: "deno", env: { API_KEY: "new" } } });
+  });
+  // The nested table belongs to its entry only while the header names that entry. A sibling that
+  // happens to follow must survive, so the block cannot simply run to the end of the file.
+  it("keeps the sibling table that follows a nested sub-table", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\ncommand = "node"\n\n  [mcp_servers.files.env]\n  K = "v"\n\n[mcp_servers.other]\ncommand = "x"\n`);
+    expect(removeConfigEntry(s.value, "files").removed).toBe(true);
+    expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" } });
+  });
+});
+
+describe("a config the hub did not create (D-91)", () => {
+  it("refuses to write through a link, and leaves the file it points at alone", () => {
+    const s = site("json");
+    const target = join(s.dir, "elsewhere.json");
+    writeFileSync(target, JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+    symlinkSync(target, s.file);
+    expect(() => writeConfigEntry(s.value, "files", entry)).toThrow(/symlink/);
+    expect(readConfigEntries({ ...s.value, file: target })).toEqual({ other: { command: "x" } });
+  });
+
+  it("refuses to remove through a link, and leaves the file it points at alone", () => {
+    const s = site("toml", "mcp_servers");
+    const target = join(s.dir, "elsewhere.toml");
+    const text = '[mcp_servers.files]\ncommand = "node"\n';
+    writeFileSync(target, text);
+    symlinkSync(target, s.file);
+    expect(() => removeConfigEntry(s.value, "files")).toThrow(/symlink/);
+    expect(readFileSync(target, "utf8")).toBe(text);
+  });
+
+  it("refuses a config whose directory is a link", () => {
+    const outer = mkdtempSync(join(tmpdir(), "cfg-"));
+    mkdirSync(join(outer, "real"));
+    symlinkSync(join(outer, "real"), join(outer, "link"));
+    const value = { file: join(outer, "link", "mcp.json"), format: "json", key: "mcpServers" } as const;
+    expect(() => writeConfigEntry(value, "files", entry)).toThrow(/symlink/);
+    expect(existsSync(join(outer, "real", "mcp.json"))).toBe(false);
   });
 });

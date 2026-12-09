@@ -612,6 +612,35 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // D-93: the three cases above plant a file the artifact does not ship, so the ownership guess never
+  // fires. It was `some` — one path name in common made the whole directory ours — so a person's
+  // directory holding one familiar file was replaced with no `--force` and no line saying so.
+  it("refuses a directory that shares only one path name with the artifact", async () => {
+    const w = world();
+    const dest = join(w.home, ".agents", "skills", w.name);
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "SKILL.md"), "# the person's own notes");
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.join("\n")).toContain(`conflict: ${dest} is not a destination the hub recorded`);
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
+  });
+
+  // The other half: their edit of a copy that is otherwise entirely the hub's is still replaced —
+  // that is the upgrade path and `remove` relies on it — but never without a line naming the cost.
+  it("replaces an edited copy of ours, and says what the edit costs", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    writeFileSync(join(dest, "SKILL.md"), "# the person's own notes");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`replacing ${dest}: `);
+    expect(w.lines.join("\n")).toContain("file(s) that differ from the copy this write makes");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
   it("refuses to install over a swapped destination instead of replacing it", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -694,6 +723,29 @@ describe("cli", () => {
     rmSync(writer, { force: true });
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
   });
+  // D-90: the directory branch of `repair` takes the writer lock; the mcp_server branch did not, so a
+  // repair could rewrite a harness config while another verb was mid-write in the same scope.
+  it("holds the writer lock for an mcp_server repair", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const writer = join(w.home, ".installagents", "lock.json.writer");
+    writeFileSync(writer, String(process.pid));
+    w.lines = [];
+    expect(await runCli(["repair", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("another install is running");
+  });
+  // D-94: `installServer` wrote its config entries, then wrote the lock outside the try that runs the
+  // undos. A refused lock left the entry in the harness config while the person was told it refused.
+  it("leaves no config entry behind when the lock cannot be written", async () => {
+    const w = mcpWorld();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(w.home, "outside-lock.json"), JSON.stringify({ version: 1, entries: [] }));
+    symlinkSync(join(w.home, "outside-lock.json"), join(dir, "lock.json"));
+    w.lines = [];
+    expect(await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);
+  });
   // C2.3: a rollback read a missing blob as `new Uint8Array()`, so a failed reinstall could write a
   // zero-byte file over a working install and report neither. The tree digest is what proves the bytes.
   it("refuses a rollback whose blob is gone instead of writing zero bytes", async () => {
@@ -724,6 +776,19 @@ describe("cli", () => {
     expect(existsSync(stale)).toBe(false);
     // A temp belonging to the lock a live verb holds is not stale, so nothing is taken mid-write.
     expect(readdirSync(dir).some((n) => n.endsWith(".tmp"))).toBe(false);
+  });
+  // D-92: the plan's C2.7 asks for two halves — the next transaction clears the temp, and `doctor`
+  // names it. Only the first was built, so a person who was not about to install again never saw it.
+  it("names the temp files a killed writer left, without touching them", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const stale = join(w.home, ".installagents", "lock.json.4242.tmp");
+    writeFileSync(stale, "{}");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);   // a finding is exit 1, as the verb documents
+    expect(w.lines.join("\n")).toContain("temp files: 1");
+    // A read verb reports; the sweep belongs to the next transaction, under the lock.
+    expect(existsSync(stale)).toBe(true);
   });
 
   // C2.6: `commitIntent` answers about the record it finds and says nothing about the disk, and its

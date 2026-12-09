@@ -182,9 +182,9 @@ export function commitApplied(statePath: string, dest: string, digest: string): 
 function assertOwnedTarget(
   dest: string,
   expected: string,
-  artifactPaths: ReadonlySet<string>,
   force: boolean,
   out: (line: string) => void,
+  owned?: ReadonlySet<string>,
 ): boolean {
   if (!existsSync(dest)) return true;
   let present: TreeFile[];
@@ -195,12 +195,19 @@ function assertOwnedTarget(
   }
   if (present.length === 0) return true;
   if (treeDigest(present) === expected) return true;
-  if (present.some((f) => artifactPaths.has(f.path))) return true;
-  if (!force) {
+  // D-93: the earlier test was `some` — one path name in common made the whole directory ours, so a
+  // person's own directory holding one familiar file was replaced with no `--force` and no line. A
+  // copy of ours is one where every file present is one the caller names, damaged or newer or not.
+  const ours = owned ? present.every((f) => owned.has(f.path)) : false;
+  if (!ours && !force) {
     out(`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`);
     return false;
   }
-  out(`replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`);
+  // Either way a person sees what dies: their edit of an installed copy reads as ours, and silence is
+  // the thing that costs them the work.
+  out(ours
+    ? `replacing ${dest}: ${present.length} file(s) that differ from the copy this write makes`
+    : `replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`);
   return true;
 }
 
@@ -414,16 +421,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const applied: Array<() => void> = [];
         try {
           for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
+          const entry: LockEntry = {
+            name, kind: "mcp_server", source: "local", ref: dir, digest,
+            license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
+            targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
+          };
+          // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
+          // try. It sat after it, and a refused lock left the entry in the harness config.
+          writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         } catch (error) {
           for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
           throw error;
         }
-        const entry: LockEntry = {
-          name, kind: "mcp_server", source: "local", ref: dir, digest,
-          license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
-          targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
-        };
-        writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
         return EXIT.clean;
       }));
@@ -510,14 +519,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // failure on the second site left the first written — a config that half agrees with the lock,
     // which is the same disagreement `removeServer` guards against from the other direction.
     const undone: Array<() => void> = [];
-    writeAllowed(answer, () => {
+    // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
+    // branch wrote a harness config without it while `remove` and the directory branch above took it.
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       try {
         for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
       } catch (error) {
         for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
         throw error;
       }
-    });
+    }));
     deps.out(`repaired ${name}`);
     return EXIT.clean;
   };
@@ -775,7 +786,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // C2.1: a recorded destination is not a permission to overwrite its contents.
           const installing = new Set(files.map((f) => f.path));
           for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
-            if (!assertOwnedTarget(dest, digest, installing, bool("--force"), deps.out)) return EXIT.conflict;
+            if (!assertOwnedTarget(dest, digest, bool("--force"), deps.out, installing)) return EXIT.conflict;
           }
           // The sweep waits until here on purpose: a refused or previewed install must not delete a
           // temp that is the only evidence of what a killed install left, and the writer lock is
@@ -903,7 +914,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (entry.kind === "mcp_server") {
         try { return await removeServer(name, entry); }
         catch (error) {
-          if (!(error instanceof ConfigError)) throw error;
+          if (!named(error)) throw error;   // a held writer lock is a sentence too, not a defect
           deps.out(error.message);
           return EXIT.needsHuman;
         }
@@ -949,7 +960,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         }
       })();
       for (const { dest } of destinations) {
-        if (!assertOwnedTarget(dest, entry.digest, removingByDigest, bool("--force"), deps.out)) return EXIT.needsHuman;
+        if (!assertOwnedTarget(dest, entry.digest, bool("--force"), deps.out, removingByDigest)) return EXIT.needsHuman;
       }
       // A destination the adapters no longer list keeps its record and still reads as ours. The
       // record names it; its bytes matching the lock's digest are what makes deleting it safe, so a
@@ -1033,6 +1044,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const who = Number.isInteger(pid) && pid > 0 ? `pid ${pid}` : "no pid";
         if (holderAlive(path)) deps.out(`writer lock: ${path} ${who} live - an install holds it`);
         else note(`writer lock: ${path} ${who} stale - a killed writer left it; the next install in this base clears it`);
+      }
+      // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and a kill between the write and the rename
+      // leaves it behind. `install` sweeps them under the writer lock; `doctor` is a read verb, so it
+      // counts them and says who clears them rather than delete a temp another writer may still hold.
+      for (const which of grantScopes) {
+        const dir = stateRoot(deps, which);
+        let names: string[];
+        try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
+        const temps = names.filter((name) => name.endsWith(".tmp"));
+        if (temps.length) note(`temp files: ${temps.length} in ${dir} - a killed writer left them; the next install in this base clears them`);
       }
       // `which`, in-process: `stat` the path, then the PATH, so `doctor` never runs the command it
       // reports on — and a command that is not there is a launch the harness cannot keep (S1.13).
@@ -1128,7 +1149,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (entry.kind === "mcp_server") {
         try { return await repairServer(name, entry); }
         catch (error) {
-          if (!(error instanceof ConfigError)) throw error;
+          if (!named(error)) throw error;   // D-90: the lock refusal this branch now can meet
           deps.out(error.message);
           return EXIT.needsHuman;
         }
@@ -1183,7 +1204,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A destination holding only files the artifact never named is not that copy.
       const repairing = new Set(record.map((f) => f.path));
       for (const { dest } of destinations) {
-        if (!assertOwnedTarget(dest, entry.digest, repairing, bool("--force"), deps.out)) return EXIT.needsHuman;
+        if (!assertOwnedTarget(dest, entry.digest, bool("--force"), deps.out, repairing)) return EXIT.needsHuman;
       }
       // Same floor as install: the destinations are named, nothing is replaced until the call says so.
       const grant = grantAt(scope);

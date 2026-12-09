@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { writeAtomic } from "./store.js";
+import { assertNoLink, writeAtomic } from "./store.js";
 import { stable } from "./manifest.js";
 import * as jsonc from "jsonc-parser";
 import * as TOML from "@iarna/toml";
@@ -71,11 +71,22 @@ const header = (key: string, name: string): string => `[${key}.${name}]`;
  * A TOML table header names this one entry. A key with no dot may be written bare; TOML.stringify
  * quotes anything else, so both spellings address the same key and both have to be found (C2.5).
  */
+const headerForms = (key: string, name: string): string[] =>
+  [`[${key}.${name}]`, `[${key}."${name}"]`, `["${key}".${name}]`, `["${key}"."${name}"]`];
+
 function sameHeader(line: string, key: string, name: string): boolean {
-  if (line === `[${key}.${name}]` || line === `[${key}."${name}"]` || line === `["${key}".${name}]` || line === `["${key}"."${name}"]`) return true;
-  // `[a.b]` with a dotted part is a nested table, so the bare form is only accepted when nothing in the
-  // line could be a second level: the exact literal comparison above already covers the plain case.
-  return false;
+  return headerForms(key, name).includes(line);
+}
+
+/**
+ * A nested sub-table (`[mcp_servers.files.env]`) is written by the same writer and sits inside the
+ * entry's block; the block ends at the first header that names something else (D-89). Reading the
+ * nested header as the end cut a server with `env` in half: `remove` refused to write, and a second
+ * write spliced a duplicate table into a file that then no longer parsed.
+ */
+function ownsHeader(line: string, key: string, name: string): boolean {
+  const trimmed = line.trim();
+  return headerForms(key, name).some((form) => trimmed.startsWith(`${form.slice(0, -1)}.`));
 }
 
 // @iarna/toml's shipped typings refuse a plain object whose leaves are unknown; the caller passes a
@@ -102,7 +113,7 @@ function tomlBody(before: string, site: ConfigSite, name: string, value: unknown
     return `${kept}${lead}${eol}${block().join(eol)}${eol}`;
   }
   let end = start + 1;
-  while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++;
+  while (end < lines.length && (!/^\s*\[/.test(lines[end]!) || ownsHeader(lines[end]!, site.key, name))) end++;
   const replacement = remove ? [] : block();
   return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join(eol);
 }
@@ -119,6 +130,9 @@ function verified<T>(site: ConfigSite, before: string | null, next: string, afte
 }
 
 export function writeConfigEntry(site: ConfigSite, name: string, value: Record<string, unknown>): () => void {
+  // A harness config is edited in place at its own path. Following a link out of it writes the
+  // person's bytes somewhere the hub never named, so the link is refused before anything is read.
+  assertNoLink(site.file, "a config the hub edits at its own path");
   const before = read(site.file);
   const doc = before === null ? {} : parseDocument(before, site);
   tableOf(doc, site);
@@ -135,6 +149,7 @@ export function writeConfigEntry(site: ConfigSite, name: string, value: Record<s
 }
 
 export function removeConfigEntry(site: ConfigSite, name: string): { removed: boolean; undo: () => void } {
+  assertNoLink(site.file, "a config the hub edits at its own path");
   const before = read(site.file);
   if (before === null) return { removed: false, undo: () => {} };
   const doc = parseDocument(before, site);
