@@ -4,7 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
-import { diagnose, interruptedTemps, verify } from "../../core/src/usecases.js";
+import { diagnose, interruptedTemps, list, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
@@ -752,16 +752,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "list": {
-      const rows = readRows();
-      if (!rows) return EXIT.needsHuman;
-      if (rest.includes("--json")) {
-        const grant = grantAt(scope);
-        if (grant === undefined) return EXIT.needsHuman;
-        deps.out(JSON.stringify({ grant, rows }, null, 2));
-        return EXIT.clean;
+      // A3.1: the rows and the grant come from one use case, so `hub_list` cannot answer differently.
+      const grant = grantAt(scope);
+      if (grant === undefined) return EXIT.needsHuman;
+      const user = stateAt("user");
+      const project = stateAt("project");
+      if (user === undefined || project === undefined) return EXIT.needsHuman;
+      try {
+        const answer = list(adapters, deps, { locks, states: { user, project } }, readScope, grant);
+        if (rest.includes("--json")) deps.out(JSON.stringify(answer.data, null, 2));
+        else for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      } catch (error) {
+        // A damaged config or record is a sentence and exit 5, as it was when the rows were read here.
+        if (!named(error)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
       }
-      for (const r of rows) deps.out(`${r.origin === "hub" ? "•" : " "} ${r.name}\t${r.harness}\t${r.state}`);
-      return EXIT.clean;
     }
     case "verify": {
       // A3.1: the verb's decision lives in `core/src/usecases.ts`, so an MCP tool reads it without

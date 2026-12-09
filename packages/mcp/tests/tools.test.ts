@@ -104,7 +104,7 @@ describe("mcp tools", () => {
     expect(error).toContain("hub_remove");
 
     const listed = await hub.call("hub_list", {});
-    expect((listed.data as { scope: string }[]).some((r) => r.scope === "project")).toBe(false);
+    expect((listed.data as { rows: { scope: string }[] }).rows.some((r) => r.scope === "project")).toBe(false);
   });
   it("installs, searches, inspects with trust axes, lists and verifies", async () => {
     const w = world();
@@ -149,12 +149,12 @@ describe("mcp tools", () => {
     const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], cliDeps)).toBe(EXIT.clean);
     const listed = await hub.call("hub_list");
-    expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
+    expect((listed.data as { rows: { name: string; scope: string }[] }).rows.some((r) => r.name === w.name && r.scope === "project")).toBe(true);
     const removed = await hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(true);
     expect(removed.exit).toBe(0);
     const after = await hub.call("hub_list");
-    expect((after.data as { name: string }[]).some((r) => r.name === w.name)).toBe(false);
+    expect((after.data as { rows: { name: string }[] }).rows.some((r) => r.name === w.name)).toBe(false);
   });
 
   // S1.8: `hub_remove` asked the door once, for the first root that held the name, and handed that
@@ -237,7 +237,7 @@ describe("mcp tools", () => {
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(0);
     const listed = await hub.call("hub_list");
-    expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
+    expect((listed.data as { rows: { name: string; scope: string }[] }).rows.some((r) => r.name === w.name && r.scope === "project")).toBe(true);
     expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
   });

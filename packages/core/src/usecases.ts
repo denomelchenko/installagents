@@ -48,6 +48,23 @@ export function matrixRows(
 }
 
 /**
+ * A3.1: `list` as a use case, with the data both surfaces print. The CLI prints `lines` for a person
+ * and `data` for `--json`; the tool returns `data`, so the two cannot disagree about what is
+ * installed — which they did while the tool rebuilt the matrix on its own.
+ */
+export function list(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  roots: Roots,
+  scope: Scope | "all",
+  grant: Grant | null,
+): { code: number; lines: string[]; data: { grant: Grant | null; rows: MatrixRow[] } } {
+  const rows = matrixRows(adapterList, surface, roots, scope);
+  const lines = rows.map((r) => `${r.origin === "hub" ? "\u2022" : " "} ${r.name}\t${r.harness}\t${r.state}`);
+  return { code: EXIT.clean, lines, data: { grant, rows } };
+}
+
+/**
  * C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
  * drifted row, so every missing and unreadable line behind it was never printed — a person fixed
  * what they were shown, ran again, and only then learned the rest.
