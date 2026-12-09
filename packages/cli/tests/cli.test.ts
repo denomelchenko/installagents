@@ -612,6 +612,35 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // D-93: the three cases above plant a file the artifact does not ship, so the ownership guess never
+  // fires. It was `some` — one path name in common made the whole directory ours — so a person's
+  // directory holding one familiar file was replaced with no `--force` and no line saying so.
+  it("refuses a directory that shares only one path name with the artifact", async () => {
+    const w = world();
+    const dest = join(w.home, ".agents", "skills", w.name);
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "SKILL.md"), "# the person's own notes");
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.join("\n")).toContain(`conflict: ${dest} is not a destination the hub recorded`);
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
+  });
+
+  // The other half: their edit of a copy that is otherwise entirely the hub's is still replaced —
+  // that is the upgrade path and `remove` relies on it — but never without a line naming the cost.
+  it("replaces an edited copy of ours, and says what the edit costs", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    writeFileSync(join(dest, "SKILL.md"), "# the person's own notes");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`replacing ${dest}: `);
+    expect(w.lines.join("\n")).toContain("file(s) that differ from the copy this write makes");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
   it("refuses to install over a swapped destination instead of replacing it", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
