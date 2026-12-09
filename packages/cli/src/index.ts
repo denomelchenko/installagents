@@ -7,6 +7,7 @@ import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../cor
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
+import { EXIT } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -24,7 +25,7 @@ export interface CliDeps {
   isTTY?: boolean;
   ask?: (question: string) => Promise<string>;
 }
-export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
+export { EXIT } from "../../core/src/exit.js";
 
 /**
  * Whether the hub named this error, so a verb may phrase it and a person can act on the sentence.
