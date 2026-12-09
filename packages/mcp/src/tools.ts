@@ -9,7 +9,8 @@ import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, ty
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT, readScopeGrant, runCli, stateRoot } from "../../cli/src/index.js";
+import { EXIT } from "../../core/src/exit.js";
+import { readScopeGrant, runCli, stateRoot } from "../../cli/src/index.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"

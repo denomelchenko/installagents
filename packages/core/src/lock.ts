@@ -1,4 +1,4 @@
-import { readFileSync, existsSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import type { Scope } from "./adapter.js";
@@ -120,4 +120,69 @@ export function assertNoDates(lock: Lockfile): void {
       if (isDateValue(value)) throw new Error(`lock entry ${e.name} carries a date field at entries[${i}].${key}: ${JSON.stringify(value)}`);
     }
   });
+}
+
+/**
+ * One writer at a time per scope, per state root. It lived in the CLI, so an MCP server that held one
+ * was invisible to a CLI writer on the same root — the lock guards a file, not a process tree, and the
+ * file is the state root's. Moved here unchanged; `docs/agents/plans/2026-12-06-03-architecture.md:37`.
+ */
+export const WRITER = (lockFile: string): string => `${lockFile}.writer`;
+
+/**
+ * Whether the pid written into a writer file is a live process. The pid is the only field that says
+ * who holds the file — the mtime is set once at creation and never moves, so a slow holder's file
+ * ages exactly like a killed writer's. Content that names no pid answers no, and the caller's
+ * ageing rule decides that case on its own, as it always has.
+ */
+export function holderAlive(path: string): boolean {
+  let pid: number;
+  try {
+    pid = Number(readFileSync(path, "utf8").trim());
+  } catch {
+    return false; // released between the attempt and the read: the caller retries the take
+  }
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM reads backwards: the pid exists under another user, so the holder is alive.
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * One writer at a time per scope. Two installs that both plan against the same lock and both merge
+ * into it is how a destination outlives the entry that made it the hub's, so the whole read-plan-
+ * write half runs behind this file. A lock left by a killed writer is stale after 30s — and its
+ * pid is gone, which is what keeps a live holder that has run that long from being evicted.
+ */
+export async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
+  const path = WRITER(lockFile);
+  // The writer file is a service path like the lock it guards, so a link planted at this name is
+  // refused here: `wx` answers EEXIST on it while `stat` follows the link and answers ENOENT (S1.3).
+  assertNoLink(path);
+  const deadline = Date.now() + 2000;
+  for (;;) {
+    try {
+      privateDir(dirname(path));   // the state root is born 0700 here, before any writer reaches it
+      writeFileSync(path, String(process.pid), { flag: "wx" });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      // A holder that released the file between the attempt and the read leaves no mtime to age, and
+      // a file that cannot be removed leaves the same one behind: every path below the `wx` attempt
+      // reaches the deadline, or the loop spins without one.
+      const held = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (held !== undefined && Date.now() - held > 30_000 && !holderAlive(path)) rmSync(path, { force: true }); // a killed writer's file
+      if (Date.now() > deadline) throw new LockError("another install is running; try again in a moment");
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+  try {
+    return await body();
+  } finally {
+    rmSync(path, { force: true });
+  }
 }
