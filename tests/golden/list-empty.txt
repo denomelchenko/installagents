@@ -1,0 +1,6 @@
+$ installagents list
+--- stdout ---
+
+--- stderr ---
+
+--- exit code: 0

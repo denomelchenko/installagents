@@ -1,0 +1,373 @@
+# installagents test baseline
+# Generated 2026-12-02 with: pnpm exec vitest list (vitest 2.1.9), one test per line.
+# Source tree: github.com/denomelchenko/installagents master d912286f505505521be69acc9e9f785825129aab
+# Count: 369 tests in 17 files. Verification run at generation time: 369 passed, 0 failed.
+packages/adapters/tests/adapters.golden.test.ts > golden targets > claude-code user scope
+packages/adapters/tests/adapters.golden.test.ts > golden targets > codex user scope
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > claude-code user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > claude-code project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > codex user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > codex project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > cursor user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > cursor project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > opencode user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > opencode project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > dsh user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > dsh project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > windsurf-devin user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > windsurf-devin project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > openhands user scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > golden written shape > openhands project scope writes only its own tree
+packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > claude-code refuses a symlink that escapes the destination
+packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > codex refuses a symlink that escapes the destination
+packages/adapters/tests/adapters.golden.test.ts > the escape guard the copies dropped > still writes a symlink that resolves inside the destination
+packages/adapters/tests/matrix.test.ts > adapter matrix > covers seven harnesses
+packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code user target ends with .claude/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code project target ends with .claude/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > codex user target ends with .agents/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > codex project target ends with .agents/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > cursor user target ends with .cursor/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > cursor project target ends with .cursor/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > opencode user target ends with .config/opencode/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > opencode project target ends with .opencode/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > dsh user target ends with .dsh/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > dsh project target ends with .dsh/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > windsurf-devin user target ends with .config/devin/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > windsurf-devin project target ends with .devin/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > openhands user target ends with .agents/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > openhands project target ends with .agents/skills
+packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > claude-code conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > codex carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > codex conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > cursor carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > cursor conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > opencode carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > opencode conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > dsh carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > dsh conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > windsurf-devin carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > windsurf-devin conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > openhands carries an https primary source
+packages/adapters/tests/matrix.test.ts > adapter matrix > openhands conforms inside the closed set
+packages/adapters/tests/matrix.test.ts > adapter matrix > cites a source of its own for every row
+packages/adapters/tests/matrix.test.ts > adapter matrix > marks dsh, and only dsh, as structurally compatible
+packages/adapters/tests/matrix.test.ts > MCP config targets > declares a user and a project file on the five documented rows
+packages/adapters/tests/matrix.test.ts > MCP config targets > declares none on the two rows with no documented file
+packages/adapters/tests/matrix.test.ts > MCP config targets > shapes each entry the way the vendor documents it
+packages/adapters/tests/matrix.test.ts > MCP config targets > cites an https primary source on every config target
+packages/core/tests/authorise.test.ts > askDoor > refuses a write the call did not confirm, and names what would change
+packages/core/tests/authorise.test.ts > askDoor > allows a confirmed write and says what allowed it
+packages/core/tests/authorise.test.ts > askDoor > lists every writing verb in the order the usage line names them
+packages/core/tests/authorise.test.ts > askDoor > mints an answer only through the door
+packages/core/tests/authorise.test.ts > askDoor with a grant > covers an unconfirmed write on all four axes
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the source axis when the source is outside every granted root
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the target axis when a harness is not granted
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the operation axis when the verb is not granted
+packages/core/tests/authorise.test.ts > askDoor with a grant > names the expiry axis, before it judges the bytes
+packages/core/tests/authorise.test.ts > askDoor with a grant > a confirmation still works with an expired grant, because it is the floor
+packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a grant file it cannot read, and a version or verb it does not know
+packages/core/tests/authorise.test.ts > askDoor with a grant > writes the grant whole
+packages/core/tests/authorise.test.ts > askDoor with a grant > canonicalises a source, so a symlink cannot smuggle a write out of the granted root
+packages/core/tests/authorise.test.ts > askDoor with a grant > reports a grant it cannot read as that, not as bad JSON
+packages/core/tests/authorise.test.ts > askDoor with a grant > refuses a bare date as an expiry, because Date.parse reads it as 00:00 UTC
+packages/core/tests/config.test.ts > json config > writes a file that did not exist, with no backup
+packages/core/tests/config.test.ts > json config > keeps the mode of the config file it rewrites
+packages/core/tests/config.test.ts > json config > keeps every other key and comment
+packages/core/tests/config.test.ts > json config > replaces only its own key and keeps the previous bytes beside the file
+packages/core/tests/config.test.ts > json config > refuses a damaged file and leaves it byte-identical
+packages/core/tests/config.test.ts > json config > refuses a root that is not an object
+packages/core/tests/config.test.ts > json config > removes its own entry and leaves the others
+packages/core/tests/config.test.ts > json config > keeps the previous bytes when the write fails
+packages/core/tests/config.test.ts > json config > compares semantic values
+packages/core/tests/config.test.ts > json config > answers equal for two values that differ only by an undefined property
+packages/core/tests/config.test.ts > toml config > appends a server table and keeps an existing table and its comment
+packages/core/tests/config.test.ts > toml config > replaces its own table without touching the rest
+packages/core/tests/config.test.ts > toml config > keeps a CRLF file's line endings when it replaces its own table
+packages/core/tests/config.test.ts > toml config > refuses a file that does not parse
+packages/core/tests/config.test.ts > toml config > removes its own table
+packages/core/tests/lock.test.ts > assertNoDates > accepts a clean lock and the strings that only look like a date
+packages/core/tests/lock.test.ts > assertNoDates > refuses the `...At` entry keys it has always refused
+packages/core/tests/lock.test.ts > assertNoDates > refuses an entry key named `at`
+packages/core/tests/lock.test.ts > assertNoDates > refuses a date-shaped key at the lock's own top level
+packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant in an entry field the key rule does not know
+packages/core/tests/lock.test.ts > assertNoDates > refuses an ISO-8601 instant at the lock's own top level, naming the field
+packages/core/tests/lock.test.ts > writeLock and readLock > refuses to write a lock that carries a date
+packages/core/tests/lock.test.ts > writeLock and readLock > reports a malformed lock as a sentence, not a parse error
+packages/core/tests/lock.test.ts > writeLock and readLock > round-trips a clean lock and carries no dates
+packages/core/tests/lock.test.ts > writeLock and readLock > keeps the mode of the lock it replaces
+packages/core/tests/lock.test.ts > assertArtifactName > refuses a name that is not one path segment
+packages/core/tests/manifest.test.ts > parseManifest > rejects a manifest without a name
+packages/core/tests/manifest.test.ts > parseManifest > rejects a non-sha256 digest
+packages/core/tests/manifest.test.ts > parseManifest > parses a valid manifest
+packages/core/tests/manifest.test.ts > revision > ignores observations
+packages/core/tests/manifest.test.ts > revision > changes when the digest changes
+packages/core/tests/manifest.test.ts > readMetadata > reads name and description from a SKILL.md frontmatter block
+packages/core/tests/manifest.test.ts > readMetadata > marks metadata failed when the frontmatter is malformed
+packages/core/tests/manifest.test.ts > readMetadata > reads a frontmatter block whose lines end in CRLF
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > reads the standard input launch
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a command
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses an mcp_server without a server block
+packages/core/tests/manifest.test.ts > parseManifest with an MCP server > refuses a server block on a skill
+packages/core/tests/manifest.test.ts > readArtifact > answers skill for an artifact with no manifest
+packages/core/tests/manifest.test.ts > readArtifact > answers mcp_server with the server it carries
+packages/core/tests/manifest.test.ts > readArtifact > refuses a manifest that says mcp_server and cannot be parsed
+packages/core/tests/manifest.test.ts > readArtifact > drops an undefined property, so the canonical form is the one the config side compares too
+packages/core/tests/matrix.test.ts > buildMatrix > marks skills the hub did not install as foreign
+packages/core/tests/matrix.test.ts > buildMatrix > marks a hub entry as copy when the digest matches, drift when it does not
+packages/core/tests/matrix.test.ts > buildMatrix > detects a symlinked target
+packages/core/tests/matrix.test.ts > buildMatrix > reads a symlink at a hub destination as drift, never as ok
+packages/core/tests/matrix.test.ts > buildMatrix > reports a lock entry with no bytes on disk as missing
+packages/core/tests/matrix.test.ts > buildMatrix > ignores a plain file sitting in a store base
+packages/core/tests/matrix.test.ts > buildMatrix > carries the harness's conformance onto a row it finds on disk
+packages/core/tests/matrix.test.ts > buildMatrix > carries it onto a row whose bytes are absent
+packages/core/tests/matrix.test.ts > buildMatrix > labels a foreign same-name directory foreign even when the lock names that name
+packages/core/tests/matrix.test.ts > buildMatrix over config targets > reads a foreign config entry as a foreign row with the file as its path
+packages/core/tests/matrix.test.ts > buildMatrix over config targets > reports a hub entry as copy, drift and missing from the store
+packages/core/tests/matrix.test.ts > the conformance definition > counts the DSH row as declared once the definition names the standard
+packages/core/tests/state.test.ts > user state > answers foreign while the intent is uncommitted
+packages/core/tests/state.test.ts > user state > answers hub after a commit whose digest matches, and keeps the date
+packages/core/tests/state.test.ts > user state > stays foreign when the committed bytes hash differently
+packages/core/tests/state.test.ts > user state > answers the same to a later reader of the same file
+packages/core/tests/state.test.ts > user state > a removed destination stops being ours
+packages/core/tests/state.test.ts > user state > answers a truncated file with a sentence, and the absent one with null
+packages/core/tests/state.test.ts > user state > forgetting one target keeps the other record
+packages/core/tests/state.test.ts > user state > keeps the date out of the lock
+packages/core/tests/state.test.ts > user state > reports a record it cannot read as that, not as bad JSON
+packages/core/tests/store.test.ts > Store > keeps the mode of the file it replaces
+packages/core/tests/store.test.ts > Store > repairs a blob whose bytes do not hash to its name
+packages/core/tests/store.test.ts > Store > refuses a tree larger than the ceiling instead of reading it
+packages/core/tests/store.test.ts > Store > reports an unreadable directory inside a tree as a store error naming the path
+packages/core/tests/store.test.ts > Store > reports an unreadable tree record as unreadable, not as absent
+packages/core/tests/store.test.ts > Store > reports an unreadable blob as a StoreError carrying its reason
+packages/core/tests/store.test.ts > Store > still answers a tree record that will not parse with null
+packages/core/tests/store.test.ts > Store > leaves the previous record alone when the rename fails
+packages/core/tests/store.test.ts > Store > reports the write's own failure, not its cleanup's
+packages/core/tests/store.test.ts > Store > stores identical bytes once
+packages/core/tests/store.test.ts > Store > is order-independent
+packages/core/tests/store.test.ts > Store > folds a link's target into the digest, and still never follows it
+packages/core/tests/store.test.ts > Store > detects an added byte
+packages/core/tests/store.test.ts > Store > detects a same-size substitution
+packages/core/tests/store.test.ts > Store > records a tree per file so a repair can replay it
+packages/core/tests/store.test.ts > Store > lists every record it holds, whether or not a lock names it
+packages/core/tests/store.test.ts > Store > names the file when a meta record cannot be read
+packages/core/tests/store.test.ts > Store > writes through a file-level symlink and leaves the link in place
+packages/core/tests/store.test.ts > Store > reports a record it cannot read as that, not as bad JSON
+packages/cli/tests/cli.test.ts > documents the scope flag on every writing verb
+packages/cli/tests/cli.test.ts > remove --scope project removes the project copy, not the user one
+packages/cli/tests/cli.test.ts > a writing verb refuses --scope all instead of guessing a root
+packages/cli/tests/cli.test.ts > remove of an mcp_server answers a damaged config with a sentence, not a stack
+packages/cli/tests/cli.test.ts > repair of an mcp_server answers a damaged config with a sentence, not a stack
+packages/cli/tests/cli.test.ts > a repair that fails on the second site puts the first back
+packages/cli/tests/cli.test.ts > a healthy repair still writes every site
+packages/cli/tests/cli.test.ts > a failed lock write leaves the removed mcp_server in the config
+packages/cli/tests/cli.test.ts > removes an mcp_server from both the config and the lock when nothing fails
+packages/cli/tests/cli.test.ts > repair answers an unreadable blob with a sentence, not a stack
+packages/cli/tests/cli.test.ts > answers an unreadable tree record with one sentence, not a stack
+packages/cli/tests/cli.test.ts > cli > refuses an install before it reads the tree
+packages/cli/tests/cli.test.ts > cli > leaves a stale temp alone when the install is refused
+packages/cli/tests/cli.test.ts > cli > names a stale install temp as an interrupted install
+packages/cli/tests/cli.test.ts > cli > installs, verifies, lists, detects drift and removes
+packages/cli/tests/cli.test.ts > cli > writes nothing until the install is confirmed
+packages/cli/tests/cli.test.ts > cli > writes nothing until the remove is confirmed
+packages/cli/tests/cli.test.ts > cli > refuses install and remove without a confirmation, naming what would change
+packages/cli/tests/cli.test.ts > cli > asks the door for every writing verb in its inventory
+packages/cli/tests/cli.test.ts > cli > refuses to repair without a confirmation and leaves the damaged copy alone
+packages/cli/tests/cli.test.ts > cli > prints advice the repair verb accepts
+packages/cli/tests/cli.test.ts > cli > repairs a destination whose source is gone
+packages/cli/tests/cli.test.ts > cli > repairs a destination the lock vouches for when the state record is gone
+packages/cli/tests/cli.test.ts > cli > refuses to repair a tree record the hub cannot replay
+packages/cli/tests/cli.test.ts > cli > refuses a repair whose stored bytes no longer match the lock
+packages/cli/tests/cli.test.ts > cli > verifies a clean install clean when a directory name is a prefix of a file name
+packages/cli/tests/cli.test.ts > cli > Plan Task 7 Step 1: install → verify 0 → one byte → verify 3 → remove only its own
+packages/cli/tests/cli.test.ts > cli > refuses to install over an artifact the hub does not own, and exits 2
+packages/cli/tests/cli.test.ts > cli > refuses a source link that points outside the artifact
+packages/cli/tests/cli.test.ts > cli > keeps an internal link and verifies it clean
+packages/cli/tests/cli.test.ts > cli > installs and verifies an internal link when the source is a relative path
+packages/cli/tests/cli.test.ts > cli > refuses a name that would leave the harness root
+packages/cli/tests/cli.test.ts > cli > read-only verbs leave no store behind; the first write creates it
+packages/cli/tests/cli.test.ts > cli > the CLI entry records the exit code instead of forcing the process to exit
+packages/cli/tests/cli.test.ts > cli > --project is read where it stands, and writes bytes and lock into the project
+packages/cli/tests/cli.test.ts > cli > without --project, bytes and lock still land under the caller's home
+packages/cli/tests/cli.test.ts > cli > --project scopes the read-only verbs and remove too
+packages/cli/tests/cli.test.ts > cli > fails a tampered project artifact without a flag
+packages/cli/tests/cli.test.ts > cli > names the scope of every row
+packages/cli/tests/cli.test.ts > cli > answers a malformed lock with a sentence and a documented code
+packages/cli/tests/cli.test.ts > cli > leaves nothing behind when the second target fails
+packages/cli/tests/cli.test.ts > cli > keeps the first harness when the same name is installed for a second one
+packages/cli/tests/cli.test.ts > cli > refuses to run while another install holds the writer lock
+packages/cli/tests/cli.test.ts > cli > steals a writer file whose holder is gone, however old its mtime
+packages/cli/tests/cli.test.ts > cli > keeps the lock of a live holder older than the stale window
+packages/cli/tests/cli.test.ts > cli > still steals an unreadable writer file once the window has passed
+packages/cli/tests/cli.test.ts > cli > answers a damaged metadata record with a sentence, not a stack
+packages/cli/tests/cli.test.ts > cli > does not overwrite a foreign directory that shares a name with one of ours
+packages/cli/tests/cli.test.ts > prune > answers a held writer lock with one sentence, not a stack trace
+packages/cli/tests/cli.test.ts > prune > refuses a scope it does not know instead of reading it as both
+packages/cli/tests/cli.test.ts > prune > creates nothing when there is no store to prune
+packages/cli/tests/cli.test.ts > prune > deletes nothing without --confirm and says what it would take
+packages/cli/tests/cli.test.ts > prune > runs in a store a stray file was dropped into
+packages/cli/tests/cli.test.ts > prune > deletes the superseded version and still lets repair replay
+packages/cli/tests/cli.test.ts > prune > empties the store once every artifact is removed
+packages/cli/tests/cli.test.ts > prune > deletes no blob when a lock names a tree record it cannot read
+packages/cli/tests/cli.test.ts > prune > deletes no blob when the store has lost a tree record a lock names
+packages/cli/tests/cli.test.ts > prune > keeps a digest only the other scope's lock names
+packages/cli/tests/cli.test.ts > prune > touches nothing outside the store
+packages/cli/tests/cli.test.ts > mcp install > writes one entry into each of the five documented config files
+packages/cli/tests/cli.test.ts > mcp install > records the true kind and writes no dated state for a config entry
+packages/cli/tests/cli.test.ts > mcp install > keeps a server the hub did not write and refuses to overwrite it
+packages/cli/tests/cli.test.ts > mcp install > refuses a harness with no documented config file, and a mixed list refuses whole
+packages/cli/tests/cli.test.ts > mcp install > refuses a damaged config file and writes nothing
+packages/cli/tests/cli.test.ts > mcp install > refuses an mcp artifact without a valid server block
+packages/cli/tests/cli.test.ts > mcp install > refuses to install an mcp artifact over a skill of the same name
+packages/cli/tests/cli.test.ts > mcp install > refuses to install a skill over an mcp artifact of the same name
+packages/cli/tests/cli.test.ts > mcp install > verifies clean, then drift, then missing
+packages/cli/tests/cli.test.ts > mcp install > removes only its own entry and leaves the user's
+packages/cli/tests/cli.test.ts > mcp install > refuses to remove an entry that was edited by hand
+packages/cli/tests/cli.test.ts > mcp install > repairs a deleted entry from the store, with no source
+packages/cli/tests/cli.test.ts > mcp install > asks the door over the config files, and a cover grants the write
+packages/cli/tests/cli.test.ts > mcp install > answers a damaged config file when exporting
+packages/cli/tests/cli.test.ts > mcp install > answers a damaged config file instead of crashing
+packages/cli/tests/cli.test.ts > the grant > a covering grant writes without confirmation, and says the grant allowed it
+packages/cli/tests/cli.test.ts > the grant > refuses a source outside every granted root and names the axis
+packages/cli/tests/cli.test.ts > the grant > refuses a target the grant does not name
+packages/cli/tests/cli.test.ts > the grant > refuses an operation the grant does not name
+packages/cli/tests/cli.test.ts > the grant > refuses an expired grant and names the instant
+packages/cli/tests/cli.test.ts > the grant > a project grant does not authorise a user-scope write
+packages/cli/tests/cli.test.ts > the grant > refuses a symlink that resolves outside the granted root
+packages/cli/tests/cli.test.ts > the grant > revocation by deleting the file stops the next write
+packages/cli/tests/cli.test.ts > the grant > authorize refuses without a terminal and writes nothing
+packages/cli/tests/cli.test.ts > the grant > list --json carries the grant beside the rows
+packages/cli/tests/cli.test.ts > the grant > doctor shows the grant in words, and marks an expired one
+packages/cli/tests/cli.test.ts > the grant > answers a damaged grant with a sentence, not a stack trace
+packages/cli/tests/cli.test.ts > authorize at a terminal > writes the grant the person confirmed, and the next write obeys it
+packages/cli/tests/cli.test.ts > authorize at a terminal > refuses a bare date as an expiry and writes no grant
+packages/cli/tests/cli.test.ts > authorize at a terminal > refuses a mismatched answer and writes nothing
+packages/cli/tests/cli.test.ts > authorize at a terminal > revokes without a terminal, and the next write refuses again
+packages/cli/tests/cli.test.ts > the durable record > answers a damaged state with one sentence, and no stack trace
+packages/cli/tests/cli.test.ts > the durable record > answers a damaged export manifest with a sentence
+packages/cli/tests/cli.test.ts > the durable record > exports one row and one page per name when both scopes hold it
+packages/cli/tests/cli.test.ts > the durable record > restores the previous copy when a reinstall fails partway
+packages/cli/tests/cli.test.ts > the durable record > commits nothing when the lock cannot be written, and restores the old copy
+packages/cli/tests/cli.test.ts > the durable record > doctor names a stale record, and remove cleans exactly it
+packages/cli/tests/cli.test.ts > the durable record > removes a lock-only install without reinstalling it first
+packages/cli/tests/packaging.test.ts > published package > declares at least one bin entry
+packages/cli/tests/packaging.test.ts > published package > points every bin entry at a file the build actually emits
+packages/cli/tests/packaging.test.ts > published package > gives every bin source a shebang, without which node refuses to run it
+packages/cli/tests/packaging.test.ts > published package > keeps test files out of the build output
+packages/cli/tests/site.test.ts > rejects rather than hanging when the port is taken
+packages/cli/tests/site.test.ts > site > ignores a facet value the product does not have
+packages/cli/tests/site.test.ts > site > still filters on a facet value the product has
+packages/cli/tests/site.test.ts > site > renders the failure document when the state cannot be read
+packages/cli/tests/site.test.ts > site > exports a static site with llms.txt and per-artifact pages
+packages/cli/tests/site.test.ts > site > marks a malformed SKILL.md unreadable instead of parsed
+packages/cli/tests/site.test.ts > site > removes only what its own manifest listed
+packages/cli/tests/site.test.ts > site > prunes a stale page and never leaves the export root
+packages/cli/tests/site.test.ts > site > exports through the CLI verb
+packages/cli/tests/site.test.ts > site > serves the same pages on loopback
+packages/cli/tests/site.test.ts > site > refuses a foreign Host, a write method, and sends the headers
+packages/cli/tests/site.test.ts > site > keeps answering after the promise resolves, and stops when closed
+packages/cli/tests/site.test.ts > site > answers an unknown path with the 404 document
+packages/cli/tests/site.test.ts > site > serves the 404 under /a/… with links that resolve to the site root
+packages/cli/tests/site.test.ts > site > answers a state it cannot read with the 500 document, not an empty page
+packages/cli/tests/site.test.ts > site > serves the catalog, the doctor page and an artifact's JSON data
+packages/cli/tests/site.test.ts > site > refuses an export whose lock names a path, and writes nothing outside --out
+packages/cli/tests/site.test.ts > site > exports a sitemap, a robots file, a 404 and a JSON index
+packages/cli/tests/site.test.ts > site > lists the exported pages in the sitemap, and the 404 is not one of them
+packages/cli/tests/site.test.ts > site > writes the catalog as the array hub_search returns
+packages/cli/tests/site.test.ts > site > exports a 404 document whose links are relative, like every exported page
+packages/cli/tests/site.test.ts > site > serves the 404 document and the catalog index at the addresses the export uses
+packages/mcp/tests/stdio.test.ts > mcp stdio server > lists eight tools and installs through a real client connection
+packages/mcp/tests/stdio.test.ts > mcp stdio server > does not advertise a confirm argument on the writing tools
+packages/mcp/tests/stdio.test.ts > mcp stdio server > advertises the project argument and honours it over the wire
+packages/mcp/tests/stdio.test.ts > mcp stdio server > declares what a tool requires and whether it writes
+packages/mcp/tests/stdio.test.ts > mcp stdio server > answers a blocked destination with a tool error, not a protocol error
+packages/mcp/tests/tools.test.ts > mcp tools > exposes eight router-style tools
+packages/mcp/tests/tools.test.ts > mcp tools > allows a project install when both roots are one directory
+packages/mcp/tests/tools.test.ts > mcp tools > refuses a second root for a name it already holds, and names the root
+packages/mcp/tests/tools.test.ts > mcp tools > installs, searches, inspects with trust axes, lists and verifies
+packages/mcp/tests/tools.test.ts > mcp tools > removes what a project-only grant installed
+packages/mcp/tests/tools.test.ts > mcp tools > removes an artifact that lives in the project root
+packages/mcp/tests/tools.test.ts > mcp tools > puts a reason in data when verify fails
+packages/mcp/tests/tools.test.ts > mcp tools > installs into the project root when asked
+packages/mcp/tests/tools.test.ts > mcp tools > previews a project destination for a project install
+packages/mcp/tests/tools.test.ts > mcp tools > claims a parse only when a parse happened
+packages/mcp/tests/tools.test.ts > mcp tools > reports a refused install as refused, not as if the bytes landed
+packages/mcp/tests/tools.test.ts > mcp tools > reports a refused update as refused, not as if the newer bytes landed
+packages/mcp/tests/tools.test.ts > mcp tools > answers a preview without reading the tree
+packages/mcp/tests/tools.test.ts > mcp tools > answers an unconfirmed install with the preview and no bytes
+packages/mcp/tests/tools.test.ts > mcp tools > answers a damaged state as a data error, not a thrown protocol error
+packages/mcp/tests/tools.test.ts > mcp tools > a covering grant lets the agent install without confirm
+packages/mcp/tests/tools.test.ts > mcp tools > answers a remove its grant does not cover with the preview and no bytes
+packages/mcp/tests/tools.test.ts > mcp tools > treats an unchanged update as a clean no-op that writes nothing
+packages/mcp/tests/tools.test.ts > mcp tools > writes an update only when the grant covers the operation
+packages/mcp/tests/tools.test.ts > mcp tools > reports a deleted MCP entry as unchanged, so update is not the recovery path
+packages/mcp/tests/tools.test.ts > mcp tools > previews the config file for an MCP artifact and installs it once a grant covers it
+packages/web/tests/a11y.test.ts > every document > declares its language, carries no script, and states one h1
+packages/web/tests/a11y.test.ts > every document > never skips a heading level
+packages/web/tests/a11y.test.ts > every document > opens with a skip link to a focusable main
+packages/web/tests/a11y.test.ts > every document > makes every link focusable and every button named
+packages/web/tests/a11y.test.ts > every document > labels every form control, and points every label at a control
+packages/web/tests/a11y.test.ts > every document > names the scroll region of every table and scopes every column header
+packages/web/tests/a11y.test.ts > every document > carries no inline style, so nothing can opt out of the token sheet
+packages/web/tests/a11y.test.ts > every document > carries no em dash and no en dash
+packages/web/tests/a11y.test.ts > every document > scans a document that carries the conformance marker, so the dash rule is not vacuous
+packages/web/tests/a11y.test.ts > every document > is not vacuously true: the documents do carry tables, links and the served filter form
+packages/web/tests/a11y.test.ts > the documents and the page map > dates the renderer defect list as historical
+packages/web/tests/a11y.test.ts > the documents and the page map > every page function renders a document, and the site serves its route
+packages/web/tests/a11y.test.ts > contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 non-text) > keeps every text pair at 4.5:1 or better
+packages/web/tests/a11y.test.ts > contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 non-text) > keeps every boundary, mark and ring at 3:1 or better
+packages/web/tests/a11y.test.ts > contrast, computed from the token sheet (WCAG 2.2 AA: 4.5:1 text, 3:1 non-text) > resolves the colours it measured to hex, so no pair was compared as a name
+packages/web/tests/a11y.test.ts > the token sheet > defines each token once outside the reduced-motion block
+packages/web/tests/a11y.test.ts > the token sheet > the installed table cannot collapse: its scroll region has a floor to scroll against
+packages/web/tests/a11y.test.ts > focus and motion in the stylesheet > draws a focus ring from the tokens, and removes none
+packages/web/tests/a11y.test.ts > focus and motion in the stylesheet > reveals the skip link on focus
+packages/web/tests/a11y.test.ts > focus and motion in the stylesheet > collapses every authored transition under prefers-reduced-motion
+packages/web/tests/a11y.test.ts > focus and motion in the stylesheet > ships no keyframes and no smooth scrolling
+packages/web/tests/a11y.test.ts > focus and motion in the stylesheet > declares the colour scheme and never hides a scrollbar
+packages/web/tests/components.test.ts > components > counts matches, not the page
+packages/web/tests/components.test.ts > components > still says one artifact when exactly one matched
+packages/web/tests/components.test.ts > components > says nothing matched when a filter excluded everything
+packages/web/tests/components.test.ts > components > still says the catalog is empty when nothing is installed
+packages/web/tests/components.test.ts > components > href is relative at both depths, and never absolute
+packages/web/tests/components.test.ts > components > resolves each depth against the address that depth describes
+packages/web/tests/components.test.ts > components > treats an absent depth as root, which is why the type checker is the guard against omission
+packages/web/tests/components.test.ts > components > renders the shell in both modes, and only served mode carries the doctor entry
+packages/web/tests/components.test.ts > components > emits a relative shell at root and at child, and absolute only when asked
+packages/web/tests/components.test.ts > components > links an artifact's alternate document where asked
+packages/web/tests/components.test.ts > components > escapes text once, in every helper that emits it
+packages/web/tests/components.test.ts > components > prints the install command with the confirmation flag the CLI requires
+packages/web/tests/components.test.ts > components > renders a catalog row and a notice at the depth they are given
+packages/web/tests/components.test.ts > components > marks a structurally-compatible harness in the matrix, and only that one
+packages/web/tests/components.test.ts > components > drives the marker from the row's conformance, never from the harness name
+packages/web/tests/components.test.ts > components > keeps the installed matrix at its five columns, the marker included
+packages/web/tests/components.test.ts > the catalog page > collapses the filters on a narrow screen
+packages/web/tests/render.test.ts > render > renders without any script tag
+packages/web/tests/render.test.ts > render > counts a missing row in the hero, as the doctor page lists it
+packages/web/tests/render.test.ts > render > marks foreign artifacts and drift
+packages/web/tests/render.test.ts > render > shows trust axes with evidence, never a single badge
+packages/web/tests/render.test.ts > render > never prints a lock reference inside a shell command
+packages/web/tests/render.test.ts > render > emits llms.txt and JSON-LD
+packages/web/tests/render.test.ts > catalogue, doctor and the page functions > catalogue lists what is available to install, without scripts
+packages/web/tests/render.test.ts > catalogue, doctor and the page functions > says what the catalog is, in both modes
+packages/web/tests/render.test.ts > catalogue, doctor and the page functions > doctor lists only what needs repair, and says so when nothing does
+packages/web/tests/render.test.ts > catalogue, doctor and the page functions > exports every page through the page functions, with no test-only dispatcher
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > lists an entry whose kind the vocabulary does not know, because the count line counts it
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > prints the full path when home is only a string prefix of the reference
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > describes every page and links the catalog from llms.txt
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > names its own address in the form its delivery uses
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > gives every document a description and a canonical, in every mode it has
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > writes llms.txt as a heading, a summary and one link per artifact
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > lists every exported page in a sitemap, and names the sitemap in robots.txt
+packages/web/tests/render.test.ts > discovery: a description, a canonical, an index with links > serialises the catalog in the shape hub_search returns
+packages/web/tests/render.test.ts > every document's links resolve from its own address > index.html resolves every link under a project path, and carries none that is root-absolute
+packages/web/tests/render.test.ts > every document's links resolve from its own address > installed.html resolves every link under a project path, and carries none that is root-absolute
+packages/web/tests/render.test.ts > every document's links resolve from its own address > catalog.html resolves every link under a project path, and carries none that is root-absolute
+packages/web/tests/render.test.ts > every document's links resolve from its own address > a/demo.html resolves every link under a project path, and carries none that is root-absolute
+packages/web/tests/render.test.ts > every document's links resolve from its own address > 404.html resolves every link under a project path, and carries none that is root-absolute
+packages/web/tests/render.test.ts > every document's links resolve from its own address > served overview resolves every link from /index.html
+packages/web/tests/render.test.ts > every document's links resolve from its own address > served installed resolves every link from /installed.html
+packages/web/tests/render.test.ts > every document's links resolve from its own address > served catalog resolves every link from /catalog.html
+packages/web/tests/render.test.ts > every document's links resolve from its own address > served doctor resolves every link from /doctor.html
+packages/web/tests/render.test.ts > every document's links resolve from its own address > served artifact resolves every link from /a/demo.html
+packages/web/tests/render.test.ts > every document's links resolve from its own address > the 404 resolves from a root address and from under /a/
+packages/web/tests/render.test.ts > every document's links resolve from its own address > the state-error document resolves from a root address and from under /a/
