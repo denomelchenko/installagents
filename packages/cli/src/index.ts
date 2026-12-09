@@ -414,16 +414,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const applied: Array<() => void> = [];
         try {
           for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
+          const entry: LockEntry = {
+            name, kind: "mcp_server", source: "local", ref: dir, digest,
+            license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
+            targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
+          };
+          // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
+          // try. It sat after it, and a refused lock left the entry in the harness config.
+          writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         } catch (error) {
           for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
           throw error;
         }
-        const entry: LockEntry = {
-          name, kind: "mcp_server", source: "local", ref: dir, digest,
-          license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
-          targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
-        };
-        writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
         return EXIT.clean;
       }));
@@ -510,14 +512,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // failure on the second site left the first written — a config that half agrees with the lock,
     // which is the same disagreement `removeServer` guards against from the other direction.
     const undone: Array<() => void> = [];
-    writeAllowed(answer, () => {
+    // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
+    // branch wrote a harness config without it while `remove` and the directory branch above took it.
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       try {
         for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
       } catch (error) {
         for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
         throw error;
       }
-    });
+    }));
     deps.out(`repaired ${name}`);
     return EXIT.clean;
   };
@@ -903,7 +907,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (entry.kind === "mcp_server") {
         try { return await removeServer(name, entry); }
         catch (error) {
-          if (!(error instanceof ConfigError)) throw error;
+          if (!named(error)) throw error;   // a held writer lock is a sentence too, not a defect
           deps.out(error.message);
           return EXIT.needsHuman;
         }
@@ -1128,7 +1132,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (entry.kind === "mcp_server") {
         try { return await repairServer(name, entry); }
         catch (error) {
-          if (!(error instanceof ConfigError)) throw error;
+          if (!named(error)) throw error;   // D-90: the lock refusal this branch now can meet
           deps.out(error.message);
           return EXIT.needsHuman;
         }
