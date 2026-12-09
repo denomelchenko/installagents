@@ -1038,6 +1038,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (holderAlive(path)) deps.out(`writer lock: ${path} ${who} live - an install holds it`);
         else note(`writer lock: ${path} ${who} stale - a killed writer left it; the next install in this base clears it`);
       }
+      // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and a kill between the write and the rename
+      // leaves it behind. `install` sweeps them under the writer lock; `doctor` is a read verb, so it
+      // counts them and says who clears them rather than delete a temp another writer may still hold.
+      for (const which of grantScopes) {
+        const dir = stateRoot(deps, which);
+        let names: string[];
+        try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
+        const temps = names.filter((name) => name.endsWith(".tmp"));
+        if (temps.length) note(`temp files: ${temps.length} in ${dir} - a killed writer left them; the next install in this base clears them`);
+      }
       // `which`, in-process: `stat` the path, then the PATH, so `doctor` never runs the command it
       // reports on — and a command that is not there is a launch the harness cannot keep (S1.13).
       const commandFound = (command: string): boolean => {

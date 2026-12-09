@@ -748,6 +748,19 @@ describe("cli", () => {
     // A temp belonging to the lock a live verb holds is not stale, so nothing is taken mid-write.
     expect(readdirSync(dir).some((n) => n.endsWith(".tmp"))).toBe(false);
   });
+  // D-92: the plan's C2.7 asks for two halves — the next transaction clears the temp, and `doctor`
+  // names it. Only the first was built, so a person who was not about to install again never saw it.
+  it("names the temp files a killed writer left, without touching them", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const stale = join(w.home, ".installagents", "lock.json.4242.tmp");
+    writeFileSync(stale, "{}");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);   // a finding is exit 1, as the verb documents
+    expect(w.lines.join("\n")).toContain("temp files: 1");
+    // A read verb reports; the sweep belongs to the next transaction, under the lock.
+    expect(existsSync(stale)).toBe(true);
+  });
 
   // C2.6: `commitIntent` answers about the record it finds and says nothing about the disk, and its
   // answer was dropped entirely. A destination that changed under the write was committed as the hub's.
