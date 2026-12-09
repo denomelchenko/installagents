@@ -1,0 +1,6 @@
+$ installagents verify
+--- stdout ---
+ok: 2 hub entries verified
+--- stderr ---
+
+--- exit code: 0

@@ -1,0 +1,6 @@
+$ installagents install $FIXTURE/install-confirmed/demo-skill --target codex --confirm
+--- stdout ---
+installed demo-skill → codex (0bc32c58db24)
+--- stderr ---
+
+--- exit code: 0
