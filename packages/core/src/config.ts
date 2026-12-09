@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
-import { writeAtomic } from "./store.js";
+import { assertNoLink, writeAtomic } from "./store.js";
 import { stable } from "./manifest.js";
 import * as jsonc from "jsonc-parser";
 import * as TOML from "@iarna/toml";
@@ -130,6 +130,9 @@ function verified<T>(site: ConfigSite, before: string | null, next: string, afte
 }
 
 export function writeConfigEntry(site: ConfigSite, name: string, value: Record<string, unknown>): () => void {
+  // A harness config is edited in place at its own path. Following a link out of it writes the
+  // person's bytes somewhere the hub never named, so the link is refused before anything is read.
+  assertNoLink(site.file, "a config the hub edits at its own path");
   const before = read(site.file);
   const doc = before === null ? {} : parseDocument(before, site);
   tableOf(doc, site);
@@ -146,6 +149,7 @@ export function writeConfigEntry(site: ConfigSite, name: string, value: Record<s
 }
 
 export function removeConfigEntry(site: ConfigSite, name: string): { removed: boolean; undo: () => void } {
+  assertNoLink(site.file, "a config the hub edits at its own path");
   const before = read(site.file);
   if (before === null) return { removed: false, undo: () => {} };
   const doc = parseDocument(before, site);

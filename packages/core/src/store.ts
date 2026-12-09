@@ -198,7 +198,7 @@ function serviceRoot(path: string): string {
  * where grant, lock, state and the store's own writes call it (S1.3). A parent directory that does
  * not exist yet is not a refusal: the caller's `mkdirSync` makes it a real directory.
  */
-export function assertNoLink(path: string): void {
+export function assertNoLink(path: string, what = "a service file the hub writes at its own path"): void {
   const root = serviceRoot(path);
   const chain = [path];
   for (let at = resolve(dirname(path)); ; at = dirname(at)) {
@@ -207,7 +207,7 @@ export function assertNoLink(path: string): void {
   }
   for (const p of chain) {
     if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
-      throw new StoreError(`refused: ${p} is a symlink, and ${basename(path)} is a service file the hub writes at its own path`);
+      throw new StoreError(`refused: ${p} is a symlink, and ${basename(path)} is ${what}`);
     }
   }
 }

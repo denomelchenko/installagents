@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../src/config.js";
@@ -145,5 +145,35 @@ describe("toml config", () => {
     writeFileSync(s.file, `[mcp_servers.files]\ncommand = "node"\n\n  [mcp_servers.files.env]\n  K = "v"\n\n[mcp_servers.other]\ncommand = "x"\n`);
     expect(removeConfigEntry(s.value, "files").removed).toBe(true);
     expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" } });
+  });
+});
+
+describe("a config the hub did not create (D-91)", () => {
+  it("refuses to write through a link, and leaves the file it points at alone", () => {
+    const s = site("json");
+    const target = join(s.dir, "elsewhere.json");
+    writeFileSync(target, JSON.stringify({ mcpServers: { other: { command: "x" } } }));
+    symlinkSync(target, s.file);
+    expect(() => writeConfigEntry(s.value, "files", entry)).toThrow(/symlink/);
+    expect(readConfigEntries({ ...s.value, file: target })).toEqual({ other: { command: "x" } });
+  });
+
+  it("refuses to remove through a link, and leaves the file it points at alone", () => {
+    const s = site("toml", "mcp_servers");
+    const target = join(s.dir, "elsewhere.toml");
+    const text = '[mcp_servers.files]\ncommand = "node"\n';
+    writeFileSync(target, text);
+    symlinkSync(target, s.file);
+    expect(() => removeConfigEntry(s.value, "files")).toThrow(/symlink/);
+    expect(readFileSync(target, "utf8")).toBe(text);
+  });
+
+  it("refuses a config whose directory is a link", () => {
+    const outer = mkdtempSync(join(tmpdir(), "cfg-"));
+    mkdirSync(join(outer, "real"));
+    symlinkSync(join(outer, "real"), join(outer, "link"));
+    const value = { file: join(outer, "link", "mcp.json"), format: "json", key: "mcpServers" } as const;
+    expect(() => writeConfigEntry(value, "files", entry)).toThrow(/symlink/);
+    expect(existsSync(join(outer, "real", "mcp.json"))).toBe(false);
   });
 });
