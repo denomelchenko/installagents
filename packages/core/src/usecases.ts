@@ -16,8 +16,8 @@ import { grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, t
  * A use case returns what it decided — a code and the lines a person reads — and prints nothing. The
  * caller owns the terminal: `runCli` writes each line to `deps.out`, an MCP tool returns them.
  *
- * One verb so far, `verify`; the rest move the same way, and `packages/mcp/src/tools.ts` stops
- * building argv when the last one does.
+ * The reading verbs live here now — `verify`, `diagnose` — and the rest move the same way, until
+ * `packages/mcp/src/tools.ts` builds no argv at all.
  */
 export type Roots = {
   locks: { user: Lockfile | null; project: Lockfile | null };
@@ -109,10 +109,16 @@ export function diagnose(
   let findings = 0;
   const note = (line: string): void => { findings += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
-  for (const which of scopes) lines.push(grantWords(readScopeGrant(surface, which), which));
   for (const which of scopes) {
-    const path = WRITER(lockPath(surface, which));
-    if (!existsSync(path)) { lines.push("writer lock: none"); continue; }
+    try { lines.push(grantWords(readScopeGrant(surface, which), which)); } catch (error) {
+      // A grant that breaks a rule is one sentence, and the lines before it already said something.
+      lines.push(error instanceof Error ? error.message : String(error));
+      return { code: EXIT.needsHuman, lines };
+    }
+  }
+  const writers = scopes.map((which) => WRITER(lockPath(surface, which))).filter((path) => existsSync(path));
+  if (!writers.length) lines.push("writer lock: none");
+  for (const path of writers) {
     let pid = 0;
     try { pid = Number(readFileSync(path, "utf8").trim()); } catch { /* released between the two reads */ }
     const who = Number.isInteger(pid) && pid > 0 ? `pid ${pid}` : "no pid";
@@ -171,7 +177,7 @@ export function diagnose(
   for (const path of stale) lines.push(`stale: ${path} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
   // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so nothing
   // else in this verb can reach it: `ownership` calls those bytes foreign.
-  const interrupted = interruptedTemps(adapterList, surface, scopes);
+  const interrupted = interruptedTemps(adapterList, surface, ["user", "project"]);
   for (const path of interrupted) lines.push(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
   const bad = rows.filter((r) => failingState(r.state));
   if (!bad.length && !stale.length && !interrupted.length && !findings) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
@@ -184,7 +190,7 @@ export function diagnose(
  * that is not a directory, or a path that vanishes between the two reads, is a state the matrix
  * already reports — not this scan's failure to raise.
  */
-function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[]): string[] {
+export function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[]): string[] {
   const found: string[] = [];
   for (const adapter of adapterList) {
     for (const scope of scopes) {
@@ -210,5 +216,5 @@ function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, sco
       }
     }
   }
-  return found;
+  return [...new Set(found)];
 }

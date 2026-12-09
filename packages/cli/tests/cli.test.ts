@@ -322,6 +322,22 @@ describe("cli", () => {
     expect(lines.join("\n")).toContain(leftover);
   });
 
+  // The scan of killed-install temps reads both roots whatever `--scope` says — a killed
+  // install leaves no lock entry, so nothing else in the verb can reach the one it left behind, and
+  // narrowing the scan to the named scope silently answered exit 0 where the verb owed exit 3.
+  it("finds a killed install's temp in the other root even under --scope user", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const lines: string[] = [];
+    const deps = { home, projectRoot, out: (l: string) => lines.push(l) };
+    const leftover = join(projectRoot, ".agents", "skills", ".hub-11111111-1111-4111-8111-111111111111");
+    mkdirSync(leftover, { recursive: true });
+    const old = new Date(Date.now() - 10 * 60_000);
+    utimesSync(leftover, old, old);
+    expect(await runCli(["doctor", "--scope", "user"], deps)).toBe(EXIT.drift);
+    expect(lines.join("\n")).toContain(leftover);
+  });
+
   // S1.13: the matrix reports five states and `doctor` counted none of them, so a summary a person
   // read could not tell "there are none" from "this verb does not look at that one".
   it("counts every state the matrix can report, in the type's own order", async () => {

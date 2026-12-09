@@ -1,17 +1,16 @@
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
-import { diagnose, verify } from "../../core/src/usecases.js";
+import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
+import { diagnose, interruptedTemps, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
-export { readScopeGrant };
 import { EXIT } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
-import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
+import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -497,37 +496,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
   // lock, which two installs cannot hold at once.
-  const interruptedTemps = (scopes: readonly Scope[]): string[] => {
-    const found: string[] = [];
-    const scopeOpts = { home: deps.home, projectRoot: deps.projectRoot };
-    for (const adapter of adapters) {
-      for (const scope of scopes) {
-        for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
-          if (!existsSync(target.base)) continue;
-          let names: string[];
-          try {
-            // A base can exist and not be a directory — a file where a root should be is a state the
-            // matrix already reports — and scanning it is not this verb's failure to raise.
-            if (!statSync(target.base).isDirectory()) continue;
-            names = readdirSync(target.base);
-          } catch {
-            continue;
-          }
-          for (const name of names) {
-            if (!name.startsWith(".hub-")) continue;
-            const path = join(target.base, name);
-            try {
-              if (Date.now() - statSync(path).mtimeMs < 30_000) continue;
-            } catch {
-              continue;
-            }
-            found.push(path);
-          }
-        }
-      }
-    }
-    return [...new Set(found)];
-  };
 
   switch (cmd) {
     case "authorize": {
@@ -706,7 +674,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // what makes a temp older than the window nobody's work in progress. A temp's mtime does
           // not advance while bytes go into an existing file, so a slow install looks killed — the
           // lock, not the timestamp, is the guarantee.
-          for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
+          for (const path of interruptedTemps(adapters, deps, [scope])) rmSync(path, { recursive: true, force: true });
           sweepTemps([scope]);
           settleIntents(scope, new Store(join(stateRoot(deps, scope), "store")));
           // Bytes are written from here on: the store is built on the first write, not by
