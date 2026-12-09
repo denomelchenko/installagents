@@ -1,14 +1,13 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import type { Dirent } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
-import { Store, StoreError, listStore, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile, type TreeRecord } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
+import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "../../core/src/matrix.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent, writeState, type UserState } from "../../core/src/state.js";
-import { WRITE_VERBS, askDoor, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -28,12 +27,22 @@ export interface CliDeps {
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
 
 /**
+ * Whether the hub named this error, so a verb may phrase it and a person can act on the sentence.
+ * Only these six are ours: anything else is a defect, and it belongs to `main`, which rethrows it so
+ * the process still exits 1 with its stack instead of dressing a bug as a refusal (S1.9, S1.14).
+ */
+function named(error: unknown): error is Error {
+  return error instanceof StoreError || error instanceof RecordError || error instanceof LockError
+    || error instanceof GrantError || error instanceof ManifestError || error instanceof ConfigError;
+}
+
+/**
  * Everything the hub records for a scope lives under one directory: the lock that says what was
  * installed, and the store that holds the bytes it was built from. They move together — a project
  * install whose lock sat in the project while its store sat in `$HOME` would be half-scoped, and
  * would still write into the caller's home, which is the one thing `--project` exists to prevent.
  */
-function stateRoot(deps: CliDeps, scope: "user" | "project"): string {
+export function stateRoot(deps: Pick<CliDeps, "home" | "projectRoot">, scope: "user" | "project"): string {
   return scope === "user" ? join(deps.home, ".installagents") : join(deps.projectRoot, ".installagents");
 }
 
@@ -45,8 +54,20 @@ function statePath(deps: CliDeps, scope: Scope): string {
   return join(stateRoot(deps, scope), "state.json");
 }
 
-function grantPath(deps: CliDeps, scope: Scope): string {
-  return join(stateRoot(deps, scope), "grant.json");
+/**
+ * A project grant is the user root's record, not the project's: a permission sitting inside the
+ * project would be a permission the project grants itself, so a clone would arrive carrying it
+ * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
+ */
+export function grantPath(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Scope): string {
+  if (scope === "user") return join(stateRoot(deps, "user"), "grant.json");
+  const key = createHash("sha256").update(canonical(deps.projectRoot)).digest("hex").slice(0, 12);
+  return join(stateRoot(deps, "user"), "projects", `${key}.json`);
+}
+
+/** The grant that authorises a write in this scope; a project grant must name this project. */
+export function readScopeGrant(deps: Pick<CliDeps, "home" | "projectRoot">, scope: Scope): Grant | null {
+  return readGrant(grantPath(deps, scope), scope === "project" ? canonical(deps.projectRoot) : null);
 }
 
 const WRITER = (lockFile: string): string => `${lockFile}.writer`;
@@ -82,22 +103,23 @@ function holderAlive(path: string): boolean {
  */
 async function withWriterLock<T>(lockFile: string, body: () => Promise<T>): Promise<T> {
   const path = WRITER(lockFile);
+  // The writer file is a service path like the lock it guards, so a link planted at this name is
+  // refused here: `wx` answers EEXIST on it while `stat` follows the link and answers ENOENT (S1.3).
+  assertNoLink(path);
   const deadline = Date.now() + 2000;
   for (;;) {
     try {
-      mkdirSync(dirname(path), { recursive: true });
+      privateDir(dirname(path));   // the state root is born 0700 here, before any writer reaches it
       writeFileSync(path, String(process.pid), { flag: "wx" });
       break;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      let held: number;
-      try {
-        held = statSync(path).mtimeMs;
-      } catch {
-        continue; // the holder released it between the attempt and the read: try to take it again
-      }
-      if (Date.now() - held > 30_000 && !holderAlive(path)) { rmSync(path, { force: true }); continue; } // a killed writer's file
-      if (Date.now() > deadline) throw new Error("another install is running; try again in a moment");
+      // A holder that released the file between the attempt and the read leaves no mtime to age, and
+      // a file that cannot be removed leaves the same one behind: every path below the `wx` attempt
+      // reaches the deadline, or the loop spins without one.
+      const held = statSync(path, { throwIfNoEntry: false })?.mtimeMs;
+      if (held !== undefined && Date.now() - held > 30_000 && !holderAlive(path)) rmSync(path, { force: true }); // a killed writer's file
+      if (Date.now() > deadline) throw new LockError("another install is running; try again in a moment");
       await new Promise((r) => setTimeout(r, 25));
     }
   }
@@ -131,15 +153,71 @@ function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile,
   return null;
 }
 
+/**
+ * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
+ * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
+ */
+export function commitApplied(statePath: string, dest: string, digest: string): boolean {
+  let matches = false;
+  try {
+    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
+  } catch {
+    matches = false;
+  }
+  // The bytes answer first: committing a record for bytes that changed under the write would leave a
+  // claim no later verb can prove, which is worse than no claim at all.
+  if (!matches) return false;
+  return commitIntent(statePath, dest, digest);
+}
+
+/**
+ * C2.1: the only question worth asking before a destination is replaced is whether anything in it is
+ * the hub's. Three facts answer yes: the bytes still hash to the recorded digest; the directory is
+ * empty, so nothing is destroyed; or it carries a path the artifact itself names, which is what a
+ * damaged copy of our own install looks like. A directory holding only files the artifact never had is
+ * somebody else's, whatever the record says — the record commits a destination, not its contents, and
+ * `repair` and `install` both used to delete that directory and exit 0. `--force` is the way through,
+ * and it prints what it destroys first.
+ */
+function assertOwnedTarget(
+  dest: string,
+  expected: string,
+  artifactPaths: ReadonlySet<string>,
+  force: boolean,
+  out: (line: string) => void,
+): boolean {
+  if (!existsSync(dest)) return true;
+  let present: TreeFile[];
+  try {
+    present = readTree(dest, TREE_CEILING);
+  } catch {
+    present = [];   // unreadable: the caller's own read will name the cause
+  }
+  if (present.length === 0) return true;
+  if (treeDigest(present) === expected) return true;
+  if (present.some((f) => artifactPaths.has(f.path))) return true;
+  if (!force) {
+    out(`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`);
+    return false;
+  }
+  out(`replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`);
+  return true;
+}
+
 /** The previous copy a failed install restores: the store already holds every blob it names. */
 function replay(store: Store, digest: string): TreeFile[] | null {
   const record = store.readTreeRecord(digest);
   if (!record) return null;
-  return record.map((f) =>
-    f.mode === "symlink"
-      ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
-      : { path: f.path, mode: "file" as const, content: store.get(f.digest!) ?? new Uint8Array() },
-  );
+  const files: TreeFile[] = [];
+  for (const f of record) {
+    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
+    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
+    const content = store.get(f.digest!);
+    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+    files.push({ path: f.path, mode: "file", content });
+  }
+  return files;
 }
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
@@ -211,24 +289,51 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const grantAt = (which: Scope): Grant | null | undefined => {
     try {
-      return readGrant(grantPath(deps, which));
+      return readScopeGrant(deps, which);
     } catch (error) {
       if (error instanceof GrantError) { deps.out(error.message); return undefined; }
       throw error;
     }
   };
+  /**
+   * How a grant is named in one line: the root it authorises, and — for a project grant — the
+   * canonical project it is bound to, which is the one thing that says which checkout it speaks for
+   * (S1.1). Every line that names a grant reads it from here, so they cannot disagree.
+   */
+  const grantTag = (which: Scope, value: Grant | null): string => (value?.projectRoot ? `project ${value.projectRoot}` : which);
   /** The grant in words, one line, for `doctor`. */
   const grantWords = (value: Grant | null, which: Scope): string => {
     if (!value) return `grant (${which}): none; every write needs --confirm`;
     const until = value.expiresAt === null
       ? "until revoked"
       : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
-    return `grant (${which}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
+    return `grant (${grantTag(which, value)}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
   };
-  /** What allowed a write that was not confirmed, so the record answers why it happened by itself. */
-  const grantedLine = (by: "confirmation" | "grant", verb: string, source?: string, targets?: readonly string[]): void => {
-    if (by !== "grant") return;
-    deps.out(`authorised by grant: ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
+  /**
+   * What allowed a write that was not confirmed, so the record answers why it happened by itself.
+   * Read from the answer's own preview, which is the request the door was asked about: the branch
+   * that acts and the branch that refuses render the same fields.
+   */
+  const grantedLine = (answer: Allowed, grant: Grant | null): void => {
+    if (answer.by !== "grant") return;
+    const { verb, source, targets } = answer.preview;
+    deps.out(`authorised by grant (${grantTag(answer.preview.scope, grant)}): ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`);
+  };
+  /**
+   * The tail every refusal shares: the axis a grant refused on — with the root, and for a project
+   * grant the project, it refused for — the promise that nothing moved, and the command that would
+   * authorise this very write (S1.14). Every axis a grant can refuse on is one a grant can carry, so
+   * the command names the values the refusal holds; null answers a request no grant could fix (a
+   * source that is not a directory any more), and then the sentence stands alone.
+   */
+  const refusalLines = (answer: Refusal, grant: Grant | null, nothing: string, fill: { source?: string; targets?: readonly string[] } = {}): string[] => {
+    // `authorize` files a project grant under the directory it runs in, so the line carries the move.
+    const command = authorizeCommand(answer.preview, { ...fill, projectRoot: deps.projectRoot });
+    return [
+      ...(answer.reason.startsWith("grant-") ? [`grant refused (${grantTag(answer.preview.scope, grant)}): ${answer.detail}`] : []),
+      nothing,
+      ...(command ? [`to authorise this write: ${command}`] : []),
+    ];
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
   const stateAt = (which: Scope): UserState | null | undefined => {
@@ -259,7 +364,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * documents. Everything is read and validated before the first write, and a failure restores the
    * files already written from the undo each write returns.
    */
-  const installServer = async (name: string, dir: string, files: TreeFile[], server: McpServer, targets: string[]): Promise<number> => {
+  const installServer = async (name: string, dir: string, server: McpServer, targets: string[]): Promise<number> => {
     const opts = { home: deps.home, projectRoot: deps.projectRoot };
     const sites: { id: string; site: ConfigTarget }[] = [];
     for (const id of targets) {
@@ -273,16 +378,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     const source = canonical(resolve(dir));
     const grant = grantAt(scope);
     if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+      for (const line of [
+        ...previewLines(answer.preview, bool("--show-env") ? server.env : undefined),
+        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
-    grantedLine(answer.by, "install", source, targets);
+    grantedLine(answer, grant);
     try {
-      return await withWriterLock(lockFile, async () => {
+      return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
         const current = readLock(lockFile) ?? { version: 1, entries: [] };
         const previous = current.entries.find((e) => e.name === name);
         if (previous && previous.kind !== "mcp_server") {
@@ -297,6 +403,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             return EXIT.conflict;
           }
         }
+        // The door has answered, so the tree is read now and not before: this is the memory the refusal
+        // above no longer spends.
+        const files = readTree(dir, TREE_CEILING);
         const digest = treeDigest(files);
         const store = new Store(join(stateRoot(deps, scope), "store"));
         store.putTree(files);
@@ -317,9 +426,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
         return EXIT.clean;
-      });
+      }));
     } catch (error) {
-      deps.out(error instanceof Error ? error.message : String(error));
+      if (!named(error)) throw error;   // the six the hub phrases; a defect belongs to `main` (S1.14)
+      deps.out(error.message);
       return EXIT.needsHuman;
     }
   };
@@ -359,22 +469,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+      for (const line of [
+        `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+        ...refusalLines(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, { source: canonical(entry.ref) }),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
     // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names
     // it is a state that disagrees with itself. Each removal hands back its undo, so a failed lock
     // write puts the config back rather than leaving half a removal behind.
     const undone: Array<() => void> = [];
-    try {
-      for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
-      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
-    } catch (error) {
-      for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-      throw error;
-    }
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      try {
+        for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
+        const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
+        writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+    }));
     deps.out(`removed ${name}`);
     return EXIT.clean;
   };
@@ -386,21 +500,24 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
     if (!answer.allowed) {
-      deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
-      if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-      deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+      for (const line of [
+        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
+      ]) deps.out(line);
       return EXIT.needsHuman;
     }
     // A repair touches one site per harness, and each write hands back its undo. Without this, a
     // failure on the second site left the first written — a config that half agrees with the lock,
     // which is the same disagreement `removeServer` guards against from the other direction.
     const undone: Array<() => void> = [];
-    try {
-      for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
-    } catch (error) {
-      for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
-      throw error;
-    }
+    writeAllowed(answer, () => {
+      try {
+        for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+    });
     deps.out(`repaired ${name}`);
     return EXIT.clean;
   };
@@ -409,8 +526,48 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
-  // D-38: the most an install will read from its source before refusing.
-  const INSTALL_CEILING = 64 * 1024 * 1024;
+
+  // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL
+  // between the write and the rename leaves it, and nothing swept them. Called only while the writer
+  // lock is held, which is what makes "no live writer owns this" true rather than a guess.
+  const sweepTemps = (scopes: readonly Scope[]): number => {
+    let removed = 0;
+    for (const scope of scopes) {
+      const dir = stateRoot(deps, scope);
+      let names: string[];
+      try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
+      for (const name of names) {
+        if (!name.endsWith(".tmp")) continue;
+        try { rmSync(join(dir, name), { force: true }); removed++; } catch { /* another writer's file */ }
+      }
+    }
+    return removed;
+  };
+
+  // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
+  // nothing ever settles. `doctor` counted it; `remove` refused the bytes as "not ours". Every
+  // transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
+  // a destination that is gone, or that holds something else, has its record dropped rather than left
+  // as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
+  const settleIntents = (scope: Scope, store: Store): number => {
+    const state = readState(statePath(deps, scope));
+    if (!state) return 0;
+    let settled = 0;
+    for (const record of [...state.records]) {
+      if (record.state !== "intent") continue;
+      let matches = false;
+      try {
+        matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
+      } catch {
+        matches = false;
+      }
+      // A server's intent names a config file, not a tree, so the digest check does not apply to it.
+      const present = existsSync(record.target);
+      if (matches) { if (commitIntent(statePath(deps, scope), record.target, record.digest)) settled++; continue; }
+      if (!present) { forgetTarget(statePath(deps, scope), record.target); settled++; }
+    }
+    return settled;
+  };
 
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
@@ -453,7 +610,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
-        rmSync(file, { force: true });
+        await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { rmSync(file, { force: true }); });
         deps.out(`revoked the grant at ${file}`);
         return EXIT.clean;
       }
@@ -467,7 +624,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out("authorize requires --source <dir> naming an existing directory");
         return EXIT.needsHuman;
       }
-      const targets = (flag("--targets") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      // S1.12: a grant covers the harnesses the person names, and a default covers one they did not.
+      const targets = (flag("--targets") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!targets.length) {
+        deps.out(`authorize requires --targets: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
+        return EXIT.needsHuman;
+      }
       const unknownTarget = targets.filter((id) => !adapterById(id));
       if (unknownTarget.length) { deps.out(`unknown harness: ${unknownTarget.join(",")}`); return EXIT.needsHuman; }
       const operations = (flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean);
@@ -493,8 +655,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         rl.close();
       }
       if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
-      const value: Grant = { version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt, grantedAt: new Date().toISOString() };
-      writeGrant(file, value);
+      const value: Grant = {
+        version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt,
+        grantedAt: new Date().toISOString(),
+        // The record says which project it was granted for: the file sits in the user root, and the
+        // path it is filed under is what a write into that project is checked against (S1.1).
+        projectRoot: scope === "project" ? canonical(deps.projectRoot) : null,
+      };
+      // C2.2: the grant file is written under the same writer lock as the lock and the state, so a
+      // re-issue cannot interleave with a verb reading it, and two grants to one project cannot merge
+      // half of each. It is a transaction like any other write.
+      await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { writeGrant(file, value); });
       deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
       deps.out("a grant on a directory covers whatever is put in it later");
       return EXIT.clean;
@@ -502,9 +673,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
-      const name = dir.split("/").filter(Boolean).pop() ?? "artifact";
+      // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
+      // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
+      // instead of letting the directory decide. `assertArtifactName` judges the value either way.
+      const name = flag("--name") ?? dir.split("/").filter(Boolean).pop() ?? "artifact";
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
-      const targets = (flag("--target") ?? "codex").split(",").map((s) => s.trim()).filter(Boolean);
+      // S1.12: a write names the harness it lands in. A default would write into one nobody named.
+      const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (!targets.length) {
+        deps.out(`install requires --target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
+        return EXIT.needsHuman;
+      }
       // D-38: only the manifest decides the shape of this install, so only the manifest is read before
       // the door — the rest of the tree costs memory, and a refused install must not spend it.
       const manifest = join(dir, "manifest.json");
@@ -530,31 +709,23 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(error.message);
         return EXIT.needsHuman;
       }
-      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, readTree(dir, INSTALL_CEILING), artifact.server, targets);
-      // The escape check runs here, before the door, on names only: a link's target is a `readlink`,
-      // not a read, so refusing costs nothing — and a preview must not promise an install that
-      // `--confirm` would refuse.
-      const escape = ((): string | null => {
-        const root = resolve(dir);
-        const walk = (current: string): string | null => {
-          let names: Dirent[];
-          try { names = readdirSync(current, { withFileTypes: true }); } catch (error) {
-            const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
-            throw new StoreError(`cannot read ${relative(dir, current) || "."} in the tree at ${dir}: ${cause}`);
-          }
-          for (const entry of names) {
-            const p = join(current, entry.name);
-            if (entry.isDirectory()) { const nested = walk(p); if (nested) return nested; continue; }
-            if (!entry.isSymbolicLink()) continue;
-            const target = readlinkSync(p);
-            const resolved = resolve(dirname(p), target);
-            if (resolved !== root && !resolved.startsWith(`${root}/`)) return `${relative(dir, p)} links outside the artifact (${target})`;
-          }
-          return null;
-        };
-        return walk(dir);
-      })();
-      if (escape) { deps.out(`refused: ${escape}`); return EXIT.needsHuman; }
+      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, artifact.server, targets);
+      // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
+      // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
+      // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
+      const files = readTree(dir, TREE_CEILING);
+      // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
+      // install leaves the caller's home untouched and the preview names the same bytes the lock will.
+      const digest = treeDigest(files);
+      const root = resolve(dir);
+      for (const f of files) {
+        if (f.mode !== "symlink") continue;
+        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
+        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
+          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
+          return EXIT.needsHuman;
+        }
+      }
       const opts = { home: deps.home, projectRoot: deps.projectRoot };
       const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
       for (const id of targets) {
@@ -567,28 +738,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
       // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets }, { confirmed, grant });
+      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would install ${name} into ${answer.preview.destinations.join(", ")}`);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to write`);
+        for (const line of [
+          ...previewLines(answer.preview),
+          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "install", source, targets);
-      // The door has answered, so the tree is read now and not before: this is the memory the refusal
-      // above no longer spends.
-      const files = readTree(dir, INSTALL_CEILING);
-      const root = resolve(dir);
-      for (const f of files) {
-        if (f.mode !== "symlink") continue;
-        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
-        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
-          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
-          return EXIT.needsHuman;
-        }
-      }
+      grantedLine(answer, grant);
       try {
-        return await withWriterLock(lockFile, async () => {
+        return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
           // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
           // has finished since, and a merge built on it would drop that writer's entry.
           const current = readLock(lockFile) ?? { version: 1, entries: [] };
@@ -600,9 +760,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             return EXIT.conflict;
           }
           const state = readState(statePath(deps, scope));
-          // `treeDigest` is the value `putTree` returns; taken before the store exists so a refused
-          // install still leaves the caller's home untouched.
-          const digest = treeDigest(files);
           // Decide before writing anything: one conflicting destination means none of them move.
           const blocked = findBlockingDest(
             planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
@@ -615,12 +772,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
             return EXIT.conflict;
           }
+          // C2.1: a recorded destination is not a permission to overwrite its contents.
+          const installing = new Set(files.map((f) => f.path));
+          for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
+            if (!assertOwnedTarget(dest, digest, installing, bool("--force"), deps.out)) return EXIT.conflict;
+          }
           // The sweep waits until here on purpose: a refused or previewed install must not delete a
           // temp that is the only evidence of what a killed install left, and the writer lock is
           // what makes a temp older than the window nobody's work in progress. A temp's mtime does
           // not advance while bytes go into an existing file, so a slow install looks killed — the
           // lock, not the timestamp, is the guarantee.
           for (const path of interruptedTemps([scope])) rmSync(path, { recursive: true, force: true });
+          sweepTemps([scope]);
+          settleIntents(scope, new Store(join(stateRoot(deps, scope), "store")));
           // Bytes are written from here on: the store is built on the first write, not by
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
@@ -656,7 +820,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // The lock is the claim, and the state commits only after it: a claim whose lock failed
           // would name bytes nothing can remove.
           writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-          for (const { dest } of applied) commitIntent(statePath(deps, scope), dest, digest);
+          // C2.6: the intent commits only when the destination still hashes to what was written. The
+          // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
+          // changed under it printed `installed` with no ownership ever recorded.
+          for (const { dest } of applied) {
+            if (!commitApplied(statePath(deps, scope), dest, digest)) {
+              throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
+            }
+          }
           deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
           return EXIT.clean;
           } catch (error) {
@@ -674,11 +845,17 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             }
             if (state) writeState(statePath(deps, scope), state);
             else rmSync(statePath(deps, scope), { force: true });
-            throw error;
+            // The verb met this one at its own copy — a directory that refuses the write, a rename it
+            // cannot do — so it phrases it here: a named error goes up to the catch that answers the
+            // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
+            if (named(error)) throw error;
+            deps.out(error instanceof Error ? error.message : String(error));
+            return EXIT.needsHuman;
           }
-        });
+        }));
       } catch (error) {
-        deps.out(error instanceof Error ? error.message : String(error));
+        if (!named(error)) throw error;   // a store that is not a directory, a bug: `main` exits 1
+        deps.out(error.message);
         return EXIT.needsHuman;
       }
     }
@@ -697,10 +874,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "verify": {
       const rows = readRows();
       if (!rows) return EXIT.needsHuman;
+      // C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
+      // drifted row, so every missing and unreadable line behind it was never printed — a person fixed
+      // what they were shown, ran again, and only then learned the rest. `unreadable` had no branch at
+      // all, though `buildMatrix` reports it and the store's own sentence is on the row.
       const drift = rows.filter((r) => r.state === "drift");
       const missing = rows.filter((r) => r.state === "missing");
-      if (drift.length) { for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`); return EXIT.drift; }
-      if (missing.length) { for (const r of missing) deps.out(`missing: ${r.name} @ ${r.harness}`); return EXIT.missing; }
+      const unreadable = rows.filter((r) => r.state === "unreadable");
+      for (const r of drift) deps.out(`drift: ${r.name} @ ${r.harness} → ${r.path}`);
+      for (const r of missing) deps.out(`missing: ${r.name} @ ${r.harness}`);
+      for (const r of unreadable) deps.out(`unreadable: ${r.name} @ ${r.harness}${r.reason ? ` — ${r.reason}` : ""}`);
+      if (drift.length) return EXIT.drift;
+      if (missing.length || unreadable.length) return EXIT.missing;
       deps.out(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
       return EXIT.clean;
     }
@@ -713,7 +898,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A config destination is the file itself, not a child of a skills root, so the directory
       // branch below does not apply and the dated state never records it.
       // A config the person cannot parse is the state `remove` exists to get them out of, so it is
-      // answered with the sentence rather than thrown into `bin.ts`, which has no `catch`.
+      // answered here with the sentence: `main` is the last resort, and a caller that runs `runCli`
+      // directly (the MCP tools) has nothing above this catch at all.
       if (entry.kind === "mcp_server") {
         try { return await removeServer(name, entry); }
         catch (error) {
@@ -740,53 +926,177 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // Rule 25: bytes that match the lock's digest are the hub's evidence even when the dated
           // record is gone, which is what an older, lock-only install looks like. Remove takes them
           // back directly instead of requiring a reinstall first.
-          const matchesLock = existsSync(dest) && treeDigest(readTree(dest)) === entry.digest;
-          if (existsSync(dest) && ownership(state, dest) !== "hub" && !matchesLock) {
+          // The record answers first and the digest only when it cannot: a committed record is what
+          // proves the destination is the hub's, and digesting a destination that merely grew past the
+          // ceiling would refuse a removal the record already justifies (D-57).
+          const recorded = ownership(state, dest) === "hub";
+          const matchesLock =
+            !recorded && existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
+          if (existsSync(dest) && !recorded && !matchesLock) {
             deps.out(`not ours: ${dest} is not a destination the hub recorded`);
             return EXIT.needsHuman;
           }
           destinations.push({ adapter, target, dest });
         }
       }
+      // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact
+      // never named is the person's now, and deleting it would take their work with no undo.
+      const removingByDigest = (() => {
+        try {
+          return new Set((new Store(join(stateRoot(deps, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
+        } catch {
+          return new Set<string>();
+        }
+      })();
+      for (const { dest } of destinations) {
+        if (!assertOwnedTarget(dest, entry.digest, removingByDigest, bool("--force"), deps.out)) return EXIT.needsHuman;
+      }
       // A destination the adapters no longer list keeps its record and still reads as ours. The
       // record names it; its bytes matching the lock's digest are what makes deleting it safe, so a
       // hand-edited record cannot point this at arbitrary files.
       const listed = new Set(destinations.map((d) => d.dest));
+      const unreadable: string[] = [];
       const stale = (state?.records ?? [])
         .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target))
-        .filter((r) => existsSync(r.target) && treeDigest(readTree(r.target)) === entry.digest)
+        .filter((r) => {
+          if (!existsSync(r.target)) return false;
+          // One unreadable leftover elsewhere must not abort the whole verb: it is not one of the
+          // named destinations, so it is skipped and said so below (D-57).
+          try {
+            return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
+          } catch {
+            unreadable.push(r.target);
+            return false;
+          }
+        })
         .map((r) => r.target);
+      for (const path of unreadable) deps.out(`skipped ${path}: it could not be read to prove it is the hub's`);
       // Same floor as install: the destinations are named, nothing is deleted until the call says so.
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
       const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would remove ${name} from ${answer.preview.destinations.join(", ")}`);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`);
+        for (const line of [
+          `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+          ...refusalLines(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, { source: canonical(entry.ref) }),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "remove", undefined, entry.targets);
-      for (const { adapter, target, dest } of destinations) {
-        if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-        forgetTarget(statePath(deps, scope), dest);
+      grantedLine(answer, grant);
+      try {
+        await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+          for (const { adapter, target, dest } of destinations) {
+            if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+            forgetTarget(statePath(deps, scope), dest);
+          }
+          for (const path of stale) {
+            rmSync(path, { recursive: true, force: true });
+            forgetTarget(statePath(deps, scope), path);
+          }
+          // C2.2: the entries are read again under the lock. `locks` was read at the top of the verb, and
+          // an install that finished since then has an entry this write would otherwise drop.
+          const current = readLock(lockFile) ?? { version: 1, entries: [] };
+          writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+        }));
+      } catch (error) {
+        // The writer lock is a sentence a person can act on, like every other named refusal: waiting for
+        // a pid to exit is not a defect, so it never reaches `main` as a stack (S1.9's rule, one verb on).
+        if (!named(error)) throw error;
+        deps.out(error.message);
+        return EXIT.needsHuman;
       }
-      for (const path of stale) {
-        rmSync(path, { recursive: true, force: true });
-        forgetTarget(statePath(deps, scope), path);
-      }
-      writeLock(lockFile, { version: 1, entries: locks[scope].entries.filter((e) => e.name !== name) });
       deps.out(`removed ${name}`);
       return EXIT.clean;
     }
     case "doctor": {
       const rows = readRows();
       if (!rows) return EXIT.needsHuman;
+      // A line a person can act on is a finding, and a finding is exit 1: a verb that printed what is
+      // wrong and exited 0 told the caller there was nothing to do (S1.13).
+      const findings: string[] = [];
+      const note = (line: string): void => { findings.push(line); deps.out(line); };
       const grantScopes: readonly Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
       for (const which of grantScopes) {
         const value = grantAt(which);
         if (value === undefined) return EXIT.needsHuman;
         deps.out(grantWords(value, which));
+      }
+      // A writer file names the install holding the lock. `doctor` reports it and touches nothing:
+      // releasing it is the writer's own tail, and a read verb that removed it would hand a second
+      // writer the lock the first one is still using. A pid that is gone is what a killed writer
+      // leaves behind, so it is a finding; a live one is the lock doing its job (S1.13).
+      const writers = grantScopes.map((which) => WRITER(lockPath(deps, which))).filter((path) => existsSync(path));
+      if (!writers.length) deps.out("writer lock: none");
+      for (const path of writers) {
+        let pid = 0;
+        try { pid = Number(readFileSync(path, "utf8").trim()); } catch { /* released between the two reads */ }
+        const who = Number.isInteger(pid) && pid > 0 ? `pid ${pid}` : "no pid";
+        if (holderAlive(path)) deps.out(`writer lock: ${path} ${who} live - an install holds it`);
+        else note(`writer lock: ${path} ${who} stale - a killed writer left it; the next install in this base clears it`);
+      }
+      // `which`, in-process: `stat` the path, then the PATH, so `doctor` never runs the command it
+      // reports on — and a command that is not there is a launch the harness cannot keep (S1.13).
+      const commandFound = (command: string): boolean => {
+        const executable = (path: string): boolean => {
+          const stat = statSync(path, { throwIfNoEntry: false });
+          return stat !== undefined && stat.isFile() && (stat.mode & 0o111) !== 0;
+        };
+        if (command.includes("/")) return executable(command);
+        return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && executable(join(dir, command)));
+      };
+      // A service file, a store directory or a blob wider than its owner is reported and never
+      // repaired: the person chose the mode, and a read verb that chmods is a write. A wider mode is
+      // not a matrix state, but it is a finding, so it answers exit 1 (S1.13).
+      const wider = (label: string, path: string, limit: number): void => {
+        const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+        // 0600 and 0700 differ only in the owner's bit, which is theirs to set: what is wider than
+        // either is a group or other bit, and that is the one test both promises share.
+        if (mode === undefined || (mode & 0o777 & 0o077) === 0) return;
+        note(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
+      };
+      for (const which of grantScopes) {
+        for (const [label, path] of [["grant", grantPath(deps, which)], ["lock", lockPath(deps, which)], ["state", statePath(deps, which)]] as const) {
+          wider(`${label} (${which})`, path, 0o600);
+        }
+        // The directories those files sit in carry the same promise one level up: the state root and
+        // the store's own are 0700, so a 0755 one is a door nobody opened (S1.13).
+        const root = stateRoot(deps, which);
+        const store = join(root, "store");
+        for (const dir of [root, store, ...["blobs", "trees", "meta"].map((sub) => join(store, sub))]) wider(`directory (${which})`, dir, 0o700);
+        // A blob a lock can still replay is the copy `repair` puts back, so its mode is the store's
+        // promise too; bytes no record names are `prune`'s business, not a mode to report (S1.13).
+        for (const digest of new Set(locks[which].entries.map((e) => e.digest))) {
+          let record: TreeRecord | null;
+          try { record = readTreeRecordAt(store, digest); }
+          catch (error) {
+            if (!(error instanceof StoreError)) throw error;
+            deps.out(error.message);   // a record that breaks a rule is a sentence, not a skipped file
+            return EXIT.needsHuman;
+          }
+          for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600);
+          // The record and the metadata beside it are store files under the same promise, and a wider
+          // one is the same finding as a wider blob (S1.13).
+          wider(`tree (${which})`, join(store, "trees", digest), 0o600);
+          wider(`meta (${which})`, join(store, "meta", `${digest}.json`), 0o600);
+        }
+        // What the lock records as a server is a launch the harness will run, so the command has to be
+        // on this machine: `stat` then `which`, never the command itself (S1.13).
+        for (const entry of locks[which].entries) {
+          if (entry.kind !== "mcp_server") continue;
+          const server = readStoredServer(store, entry.digest);
+          if (!server) continue;   // the row already says the registration drifted; there is no launch to check
+          if (!commandFound(server.command)) note(`server ${entry.name} (${which}): command ${server.command} not found - the harness cannot launch it`);
+        }
+      }
+      // One count per state, zero included, in the type's own order: a summary that left a state out
+      // reads as "there are none" where it means "this verb never looked" (S1.13).
+      for (const state of ROW_STATES) deps.out(`${state} ${rows.filter((r) => r.state === state).length}`);
+      // A destination at a hub root the hub's own record does not name is somebody else's artifact: it
+      // did not put it there and no verb will touch it, so a person should not have to guess which rows
+      // are the hub's (S1.13). A base several harnesses share is one row each and one path, so the
+      // line is printed once per path.
+      for (const path of new Set(rows.filter((row) => row.origin === "foreign").map((row) => row.path))) {
+        note(`foreign: ${path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
       }
       // Reconciliation on read: a committed record for a destination no row reaches is stale, and
       // saving it is not the same as it being current. Reported here rather than written on a read.
@@ -804,8 +1114,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // nothing else in this verb can reach it: `ownership` calls those bytes foreign.
       const interrupted = interruptedTemps(["user", "project"]);
       for (const path of interrupted) deps.out(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
-      const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
-      if (!bad.length && !stale.length && !interrupted.length) { deps.out("nothing to repair"); return EXIT.clean; }
+      const bad = rows.filter((r) => failingState(r.state));
+      if (!bad.length && !stale.length && !interrupted.length && !findings.length) { deps.out("nothing to repair"); return EXIT.clean; }
       for (const r of bad) deps.out(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
       return bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing;
     }
@@ -831,20 +1141,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         record = store.readTreeRecord(entry.digest);
       } catch (error) {
         if (!(error instanceof StoreError)) throw error;
-        record = null;
+        deps.out(error.message);   // the rule the record broke, which the read already named
+        return EXIT.needsHuman;
       }
       if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
       // A blob that exists and cannot be read is not a missing blob: `store.get` names the cause now,
       // so it is answered here with the same sentence a damaged record gets.
       let files: TreeFile[];
       try {
-        files = record.map((f) =>
-          f.mode === "symlink"
-            ? { path: f.path, mode: "symlink", target: f.target ?? "" }
-            : { path: f.path, mode: "file", content: store.get(f.digest!) ?? new Uint8Array() },
-        );
+        files = [];
+        for (const f of record) {
+          if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+          const content = store.get(f.digest!);
+          if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+          files.push({ path: f.path, mode: "file", content });
+        }
       } catch (error) {
         if (!(error instanceof StoreError)) throw error;
+        // The store's own sentence names the file and the digest that is missing; the generic line
+        // follows it so the person has both the cause and the way out (C2.3).
+        deps.out(error.message);
         deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`);
         return EXIT.needsHuman;
       }
@@ -863,24 +1179,39 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           destinations.push({ adapter, target, dest });
         }
       }
+      // C2.1: `repair` puts back a damaged copy of this artifact, so a mismatched digest is expected.
+      // A destination holding only files the artifact never named is not that copy.
+      const repairing = new Set(record.map((f) => f.path));
+      for (const { dest } of destinations) {
+        if (!assertOwnedTarget(dest, entry.digest, repairing, bool("--force"), deps.out)) return EXIT.needsHuman;
+      }
       // Same floor as install: the destinations are named, nothing is replaced until the call says so.
       const grant = grantAt(scope);
       if (grant === undefined) return EXIT.needsHuman;
       const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
-        deps.out(`would repair ${name} into ${answer.preview.destinations.join(", ")}`);
-        if (answer.reason.startsWith("grant-")) deps.out(`grant refused: ${answer.detail}`);
-        deps.out(`nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`);
+        for (const line of [
+          `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
+        ]) deps.out(line);
         return EXIT.needsHuman;
       }
-      grantedLine(answer.by, "repair", undefined, entry.targets);
-      for (const { adapter, target, dest } of destinations) {
-        // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-        // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
-        const tmp = join(target.base, `.hub-${randomUUID()}`);
-        await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
-        rmSync(dest, { recursive: true, force: true });
-        renameSync(tmp, dest);
+      grantedLine(answer, grant);
+      try {
+        await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+          for (const { adapter, target, dest } of destinations) {
+            // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+            // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
+            const tmp = join(target.base, `.hub-${randomUUID()}`);
+            await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
+            rmSync(dest, { recursive: true, force: true });
+            renameSync(tmp, dest);
+          }
+        }));
+      } catch (error) {
+        if (!named(error)) throw error;   // a held writer lock is a sentence, not a stack
+        deps.out(error.message);
+        return EXIT.needsHuman;
       }
       deps.out(`repaired ${name}`);
       return EXIT.clean;
@@ -894,15 +1225,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A store that does not exist holds nothing and its lock file lives under the state root, so
       // taking that lock would write a directory into a home a preview promised to leave alone.
       const stores = visited.filter((which) => existsSync(join(stateRoot(deps, which), "store")));
+      /** The preview and the record of a prune: every path it takes with its size, then the total. */
+      const pruneLines = (files: readonly PreviewDelete[], total: string): string[] =>
+        [...files.map((f) => `  ${f.path} (${f.size} bytes)`), total];
       const run = async (): Promise<number> => {
         // Re-read behind the lock: an install that finished since the top of the verb has named a
         // digest this prune would otherwise delete.
         const user = readLockOrRefuse("user");
         const project = readLockOrRefuse("project");
         if (!user || !project) return EXIT.needsHuman;
-        const named = new Set([...user.entries, ...project.entries].map((e) => e.digest));
-        const records: string[] = []; // trees and meta: what no lock names
-        const blobs: string[] = []; // blobs: what no readable tree a lock names names
+        const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
+        // A state record, committed or not, names the digest the hub put down, and it outlives the
+        // lock entry it was written beside: that copy is the only one `repair` could ever replay, so
+        // it is a reference too (S1.6).
+        for (const which of ["user", "project"] as const) {
+          const state = stateAt(which);
+          if (state === undefined) return EXIT.needsHuman;
+          for (const record of state?.records ?? []) namedDigests.add(record.digest);
+        }
+        const records: { scope: Scope; path: string }[] = []; // trees and meta: what nothing names
+        const blobs: { scope: Scope; path: string }[] = []; // blobs: what no readable tree names
         let unreadable: string | null = null;
         for (const which of stores) {
           const root = join(stateRoot(deps, which), "store");
@@ -910,7 +1252,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const own = (which === "user" ? user : project).entries.map((e) => e.digest);
           const readable = new Set<string>();
           const reachable = new Set<string>();
-          for (const digest of named) {
+          for (const digest of namedDigests) {
             const record = readTreeRecordAt(root, digest);
             if (!record) continue;
             readable.add(digest);
@@ -920,21 +1262,50 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // blobs are unknown, so the blob half would be a guess. The other lock's digests are the
           // other store's business — it is where that entry's records live.
           for (const digest of own) if (!readable.has(digest)) unreadable ??= digest;
-          for (const digest of held.meta) if (!named.has(digest)) records.push(join(root, "meta", `${digest}.json`));
-          for (const digest of held.trees) if (!named.has(digest)) records.push(join(root, "trees", digest));
-          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push(join(root, "blobs", digest));
+          for (const digest of held.meta) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "meta", `${digest}.json`) });
+          for (const digest of held.trees) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "trees", digest) });
+          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push({ scope: which, path: join(root, "blobs", digest) });
         }
         // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
         // prune leaves extra bytes, never a record pointing at a blob that is gone. A named record
         // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
-        const doomed = unreadable ? records : [...records, ...blobs];
-        const bytes = doomed.reduce((sum, path) => sum + statSync(path).size, 0);
-        if (!confirmed) {
-          deps.out(`would delete ${doomed.length} files (${bytes} bytes); rerun with --confirm to prune`);
-          return EXIT.needsHuman;
+        const doomed = (unreadable ? records : [...records, ...blobs])
+          .map((f) => ({ scope: f.scope, path: f.path, size: statSync(f.path).size }));
+        // S1.6: `prune` is its own verb, asked once per scope that holds bytes, each against its own
+        // root's grant, and nothing is deleted until every one of them has answered. The source axis
+        // is the store it would empty — this write names no single artifact to name instead.
+        // Only a scope with something doomed is asked: a store an earlier prune left behind holds
+        // bytes every lock still names, and its refusal ended a prune another root's grant allowed.
+        // With nothing doomed the named scope keeps the floor.
+        const answering = doomed.length ? [...new Set(doomed.map((f) => f.scope))] : [scope];
+        const answers: { answer: Allowed; grant: Grant | null }[] = [];
+        for (const which of answering) {
+          const files = doomed.filter((f) => f.scope === which).map(({ path, size }) => ({ path, size }));
+          const grant = grantAt(which);
+          if (grant === undefined) return EXIT.needsHuman;
+          const answer = askDoor(
+            { verb: "prune", name: "store", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
+            { confirmed, grant },
+          );
+          if (!answer.allowed) {
+            const owed = answer.preview.deletes ?? [];
+            const targets = [...new Set((which === "user" ? user : project).entries.flatMap((e) => e.targets))];
+            const total = `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`;
+            for (const line of pruneLines(owed, total).slice(0, -1)) deps.out(line);   // every file, then the sentence
+            for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
+            return EXIT.needsHuman;
+          }
+          answers.push({ answer, grant });
         }
-        for (const path of doomed) rmSync(path, { force: true });
-        deps.out(`pruned ${doomed.length} files (${bytes} bytes)`);
+        for (const { answer, grant } of answers) {
+          // A destructive verb that ran by itself answers why it was allowed, as install, remove and
+          // repair do.
+          grantedLine(answer, grant);
+          writeAllowed(answer, (allowed) => { for (const file of allowed.preview.deletes ?? []) rmSync(file.path, { force: true }); });
+        }
+        // The record of what went is the list the doors allowed, not a second count of the same bytes.
+        const taken = answers.flatMap(({ answer }) => answer.preview.deletes ?? []);
+        for (const line of pruneLines(taken, `pruned ${taken.length} files (${taken.reduce((sum, f) => sum + f.size, 0)} bytes)`)) deps.out(line);
         if (unreadable) {
           deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);
           return EXIT.needsHuman;
@@ -950,7 +1321,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
           : await withWriterLock(lockPath(deps, stores[0]!), run);
       } catch (error) {
-        deps.out(error instanceof Error ? error.message : String(error));
+        if (!named(error)) throw error;   // a held writer lock is named; a defect belongs to `main`
+        deps.out(error.message);
         return EXIT.needsHuman;
       }
     }
@@ -962,7 +1334,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
-        if (!(error instanceof LockError) && !(error instanceof RecordError) && !(error instanceof ConfigError) && !(error instanceof StoreError)) throw error;
+        if (!named(error)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
       }
@@ -985,11 +1357,26 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — a writing verb takes one root, so --scope all is refused");
+      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — install, remove, repair and authorize take one root, so --scope all is refused there");
       return EXIT.needsHuman;
   }
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
+    deps.out(error.message);
+    return EXIT.needsHuman;
+  }
+}
+
+/**
+ * The process-level door. A refusal the hub named — the only errors whose message is a sentence a
+ * person can act on — answers here as one line and exit 5; everything else is rethrown, so a defect
+ * still exits 1 with its stack instead of being dressed as a refusal (S1.9).
+ */
+export async function main(argv: string[], deps: CliDeps): Promise<number> {
+  try {
+    return await runCli(argv, deps);
+  } catch (error) {
+    if (!named(error)) throw error;
     deps.out(error.message);
     return EXIT.needsHuman;
   }

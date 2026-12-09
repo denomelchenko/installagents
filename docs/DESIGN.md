@@ -419,10 +419,10 @@ The page that answers "what is on this machine, where did it land, what drifted"
      install. Foreign is neutral, never red: someone else's artifact is not a defect.
    - Sorting: by artifact name (case-insensitive), then by harness. Stable, no sort control.
 
-   The table carries `--table-min-width` (640px) and its scroll region carries the overflow below
-   that width. A data table is the case WCAG 2.2 AA 1.4.10 exempts from reflow, so the break-anywhere
-   rule on the Path cell stays a last resort for a single long token and is not the mechanism that
-   fits the table: the mechanism is the floor.
+   The table carries its floor as a component's own measure and not as a token, and its scroll
+   region carries the overflow below that width. A data table is the case WCAG 2.2 AA 1.4.10 exempts
+   from reflow, so the break-anywhere rule on the Path cell stays a last resort for a single long
+   token and is not the mechanism that fits the table: the mechanism is the floor.
 
 4. No sticky header, no fixed footer, no overlay: a focused cell must never be covered (WCAG 2.2,
    2.4.11).

@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
+import { adapters } from "../../adapters/src/registry.js";
+import { canonical } from "../../core/src/grant.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
 
 function world() {
@@ -25,6 +28,18 @@ function grantFor(home: string, sources: string[], operations: ("install" | "rem
   }, null, 2));
 }
 
+// S1.1: a project grant is the user root's record, one file per canonical project path, and it names
+// the project it was granted for.
+function projectGrantFor(home: string, projectRoot: string, sources: string[], operations: ("install" | "remove" | "update")[] = ["install", "remove", "update"]) {
+  const dir = join(home, ".installagents", "projects");
+  mkdirSync(dir, { recursive: true });
+  const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
+  writeFileSync(join(dir, `${key}.json`), JSON.stringify({
+    version: 1, sources, targets: ALL_TARGETS, operations,
+    expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: canonical(projectRoot),
+  }, null, 2));
+}
+
 function mcpFixture() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
@@ -40,12 +55,29 @@ describe("mcp tools", () => {
     expect(TOOLS).toHaveLength(8);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
+  // S1.1: a repository that ships `.installagents/grant.json` carried the permission for its own
+  // install, because the grant was read out of the root the write lands in.
+  it("never reads a grant the project carries inside itself", async () => {
+    const w = world();
+    mkdirSync(join(w.projectRoot, ".installagents"), { recursive: true });
+    writeFileSync(join(w.projectRoot, ".installagents", "grant.json"), JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ALL_TARGETS, operations: ["install", "remove", "update"],
+      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }, null, 2));
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
   // The same directory can be both roots (`projectRoot: process.cwd()` with `home` set to it), and
   // then one lock backs both scopes: reinstalling there is the same-root path, not a second root.
   it("allows a project install when both roots are one directory", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.home, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.home });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const second = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
@@ -57,7 +89,7 @@ describe("mcp tools", () => {
   it("refuses a second root for a name it already holds, and names the root", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     const first = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(first.exit).toBe(EXIT.clean);
@@ -94,12 +126,12 @@ describe("mcp tools", () => {
   // able to act on it. It reads only the user lock and never passes `--project`, so it answers
   // "not ours" about an entry the same tool just showed the caller.
   // D-35: a project grant that installs must also remove what it installed. The entry lives in the
-  // project root, so the door has to read that root's grant — asking the user root refuses a call the
-  // CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
+  // project root, so the door has to read that project's grant — asking the user root refuses a call
+  // the CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
   it("removes what a project-only grant installed", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    grantFor(w.projectRoot, [w.skill], ["install", "remove"]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(installed.exit).toBe(EXIT.clean);
     const removed = await hub.call("hub_remove", { name: w.name });
@@ -110,9 +142,9 @@ describe("mcp tools", () => {
   it("removes an artifact that lives in the project root", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
-    // The CLI's own door reads the project root's grant when it writes there, and `hub_remove`
-    // drives the CLI per scope: a remove in the project needs a grant a person wrote there too.
-    grantFor(w.projectRoot, [w.skill]);
+    // The CLI's own door reads the project's grant when it writes there, and `hub_remove` drives the
+    // CLI per scope: a remove in the project needs a grant a person wrote for that project too.
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], cliDeps)).toBe(EXIT.clean);
@@ -123,6 +155,59 @@ describe("mcp tools", () => {
     expect(removed.exit).toBe(0);
     const after = await hub.call("hub_list");
     expect((after.data as { name: string }[]).some((r) => r.name === w.name)).toBe(false);
+  });
+
+  // S1.8: `hub_remove` asked the door once, for the first root that held the name, and handed that
+  // single answer to the removal in both roots — so a grant for the user root also authorised
+  // deleting the project copy, and the project's refusal arrived after the user root was empty.
+  it("refuses a remove one root does not grant, and deletes nothing from either", async () => {
+    const w = world();
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    grantFor(w.home, [w.skill], ["install", "remove"]);   // the user root only
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(false);
+    expect(removed.exit).toBe(EXIT.needsHuman);
+    // The claim first: the refusal in one root leaves the other root's copy where it was.
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(removed.data).toMatchObject({ needsConfirmation: true, preview: { scope: "project" } });
+    // The refusal answers with the door's own preview, not a copy of two of its fields: a caller
+    // that reads the harnesses off it gets them (S1.7 round).
+    expect((removed.data as { preview: { targets?: string[] } }).preview.targets).toEqual(["codex"]);
+  });
+
+  // S1.7 round: with `home === projectRoot` both scopes read one lock file, so `hub_remove` found the
+  // entry twice and asked a project door no grant answers — for a tree it had already been allowed to
+  // delete. One physical root is asked once; `hub_install` reads the same case.
+  it("asks one door when both scopes are one directory", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "remove"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.home });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect((removed.data as { scopes: string[] }).scopes).toEqual(["user"]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("removes from every root it holds once each root grants it, and names them", async () => {
+    const w = world();
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    grantFor(w.home, [w.skill], ["install", "remove"]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect((removed.data as { scopes: string[] }).scopes).toEqual(["user", "project"]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
@@ -148,7 +233,7 @@ describe("mcp tools", () => {
   // that `hub_list` shows and `hub_remove` can already remove.
   it("installs into the project root when asked", async () => {
     const w = world();
-    grantFor(w.projectRoot, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(0);
     const listed = await hub.call("hub_list");
@@ -196,6 +281,23 @@ describe("mcp tools", () => {
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# not the hub's");
   });
 
+  // D-57: the tool reads the entry's ref to answer an update, so that read is the one the ceiling
+  // bounds. Before it, the tool walked a whole source tree — up to 64 MiB — to answer a call it could
+  // have refused with a sentence.
+  it("answers an update whose source tree is over the ceiling with the ceiling sentence", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    writeFileSync(join(w.skill, "big.bin"), "");
+    truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync only
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(answer.data)).toMatch(/larger than/);
+    expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
   it("reports a refused update as refused, not as if the newer bytes landed", async () => {
     const w = world();
     grantFor(w.home, [w.skill], ["install", "update"]);
@@ -210,23 +312,115 @@ describe("mcp tools", () => {
     expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
-  // D-28: a writing tool refuses until the call says confirm, and answers a preview instead.
-  // D-49: the door is asked before the tree is read, so a refused call never spends memory on it.
-  // An unreadable file is the cheapest proof that nothing opened it.
-  it("answers a preview without reading the tree", async () => {
+  // D-49 asked that a refused call never spend memory on the tree. Since S1.5 the preview reads the
+  // tree to name what the call would write, so the bound is the one reader's ceiling: past 64 MB the
+  // answer is the ceiling's own sentence and no confirmation is offered, because nothing would be read.
+  it("answers a tree over the ceiling with the ceiling sentence, and writes nothing", async () => {
     const w = world();
     grantFor(w.home, [w.skill], []);
-    const unreadable = join(w.skill, "secret.md");
-    writeFileSync(unreadable, "# s");
-    chmodSync(unreadable, 0o000);
-    try {
-      const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-      const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-      expect(answer.ok).toBe(false);
-      expect(answer.data).toMatchObject({ needsConfirmation: true });
-    } finally {
-      chmodSync(unreadable, 0o644);
-    }
+    writeFileSync(join(w.skill, "big.bin"), "");
+    truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync, not the bytes
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(answer.data)).toMatch(/larger than/);
+    expect(answer.data).not.toMatchObject({ needsConfirmation: true });
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // S1.12: hub_install defaulted the target to codex, so an agent's call wrote into a harness the
+  // person never named. The refusal names the harnesses the hub knows.
+  it("refuses hub_install with no target, and names the harnesses", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    for (const adapter of adapters) expect(error).toContain(adapter.id);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // S1.12: an update of an entry that names no harness drove `install --target ""`, and the CLI's own
+  // refusal was the only thing between it and a guess about where the bytes belong.
+  it("refuses to update an entry that names no harness, and names the harnesses", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+    lock.entries[0]!.targets = [];
+    writeFileSync(lockFile, JSON.stringify(lock));
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    for (const adapter of adapters) expect(error).toContain(adapter.id);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
+  // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
+  // grant can fix, the operation axis included.
+  it("returns the authorize command a refusal would print at the CLI", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const command = (answer.data as { authorize: string }).authorize;
+    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+    const lines: string[] = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
+    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    // A grant that covers the install but not the operation is a refusal with a different reason, and
+    // the command is the one that adds that operation — the values the refusal holds, source included.
+    grantFor(w.home, [w.skill], []);
+    const operations = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(operations.ok).toBe(false);
+    expect((operations.data as { authorize: string }).authorize).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+  });
+
+  // S1.14: every refusal ends with its command, whichever axis refused. A grant that covers another
+  // source is one a command can widen, so the tool answers with the field the CLI prints — built from
+  // the values the refusal holds, which name the source and the operation that was asked for.
+  it("returns the authorize command on a grant-source refusal too", async () => {
+    const w = world();
+    grantFor(w.home, [w.projectRoot]);   // a grant for some other directory: the source is outside it
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const command = (answer.data as { authorize: string }).authorize;
+    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+    const lines: string[] = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
+    // The CLI answers the same request on the source axis, and prints the command the tool returned.
+    expect(lines.some((line) => line.startsWith("grant refused (user): the source"))).toBe(true);
+    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // A refusal no command can fix keeps holding none: the record itself is unreadable, so the answer is
+  // the sentence and exit 5, and an `authorize` line would name a grant the tool never read.
+  it("carries no authorize field on a refusal no command can fix", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "grant.json"), "{ not json");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(String((answer.data as { error: string }).error)).toContain("cannot read the grant");
+    expect(answer.data).not.toHaveProperty("authorize");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("answers an unconfirmed install with the preview and no bytes", async () => {
@@ -330,6 +524,89 @@ describe("mcp tools", () => {
     expect((answer.data as { unchanged: boolean }).unchanged).toBe(true);
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeUndefined();
   });
+  // S1.5: the preview an agent reads carries the launch it would register — and never an env value,
+  // because a tool surface has no `--show-env` and its answer is kept in a transcript.
+  it("previews the launch of an mcp_server and no env value", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+    // A value that is not ASCII: the preview counts bytes, and `String.length` counts characters.
+    const secret = `ключ-${randomBytes(16).toString("hex")}`;
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
+      targets: ["cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["-e", "console.log(1)"], env: { ANTHROPIC_API_KEY: secret } },
+    }));
+    const hub = createHubTools({ home, projectRoot: home });
+    const answer = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    const preview = (answer.data as { preview: { command: string; args: string[]; env: { key: string; length: number }[] } }).preview;
+    expect(preview.command).toBe("node");
+    expect(preview.args).toEqual(["-e", "console.log(1)"]);
+    expect(preview.env).toEqual([{ key: "ANTHROPIC_API_KEY", length: Buffer.byteLength(secret) }]);
+    expect(Buffer.byteLength(secret)).not.toBe(secret.length);
+    expect(JSON.stringify(answer.data)).not.toContain(secret);
+    expect(existsSync(join(home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
+  // S1.7: `hub_update` reinstalled through `install <ref>`, and `install` named the artifact after
+  // the directory it was handed — so an update of `notes` from a ref whose basename is not `notes`
+  // wrote a second entry under that basename and left the first one where it was. S1.7's ruling is a
+  // refusal, not a rename: a project lock is writable by whoever wrote the clone, and the ref's
+  // basename is the only statement the hub can check that the ref is still the artifact it names.
+  it("refuses an update whose ref is not the directory the entry names", async () => {
+    const w = world();
+    const box = mkdtempSync(join(tmpdir(), "box-"));
+    const secret = join(box, "secret");
+    cpSync(w.skill, secret, { recursive: true });
+    writeFileSync(join(secret, "SKILL.md"), "# newer");
+    grantFor(w.home, [w.skill, secret], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    // The entry keeps its name; the ref the lock sends it at is a directory called something else.
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
+    expect(lock.entries.map((e) => e.name)).toEqual([w.name]);
+    lock.entries[0]!.ref = secret;
+    writeFileSync(lockFile, JSON.stringify(lock));
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    expect(error).toContain(w.name);      // the entry's own name
+    expect(error).toContain("secret");    // the basename the ref actually carries
+    // Refused before a byte moved: one entry, still the entry's own name, still the bytes it pinned.
+    const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.map((e) => e.name)).toEqual([w.name]);
+    expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
+  });
+
+  // The other half of the same ruling: when the basenames agree the update goes through and rewrites
+  // that one entry. The basename is a statement about the ref, not a ban on updating.
+  it("updates an entry from a ref whose directory carries the entry's name", async () => {
+    const w = world();
+    const box = mkdtempSync(join(tmpdir(), "box-"));
+    const newer = join(box, w.name);
+    cpSync(w.skill, newer, { recursive: true });
+    writeFileSync(join(newer, "SKILL.md"), "# newer");
+    grantFor(w.home, [w.skill, newer], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
+    lock.entries[0]!.ref = newer;
+    writeFileSync(lockFile, JSON.stringify(lock));
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.exit).toBe(EXIT.clean);
+    const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.map((e) => e.name)).toEqual([w.name]);           // one entry, still `notes`
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# newer");
+    expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
+  });
+
   it("previews the config file for an MCP artifact and installs it once a grant covers it", async () => {
     const { home, artifact, name } = mcpFixture();
     grantFor(home, [artifact], []);
@@ -341,5 +618,22 @@ describe("mcp tools", () => {
     const done = await hub.call("hub_install", { path: artifact, target: "cursor" });
     expect(done.exit).toBe(0);
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeTruthy();
+  });
+});
+describe("a tool's words match its payload (C2.8)", () => {
+  // C2.8: `hub_inspect` promised "an artifact's manifest" and returned the lock entry. An agent that
+  // reads the description to decide what it will get is misled by it, and nothing compared the two.
+  it("describes what hub_inspect actually returns", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);   // a write needs a grant a person wrote (D-33)
+    const tools = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await tools.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    const inspect = await tools.call("hub_inspect", { name: w.name });
+    const data = inspect.data as Record<string, unknown>;
+    // The three fields the description may name, and the ones it must not promise.
+    expect(Object.keys(data).sort()).toEqual(["entry", "rows", "trust"]);
+    expect(data).not.toHaveProperty("manifest");
+    const description = TOOLS.find((t) => t.name === "hub_inspect")!.description;
+    expect(description).not.toContain("manifest");
   });
 });

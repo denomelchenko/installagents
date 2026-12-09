@@ -33,7 +33,8 @@ const isHex = (v) => /^#[0-9a-fA-F]{6}$/.test(v);
 function typeOf(token) {
   const v = token.value;
   if (isHex(v)) return "color";
-  if (/^var\(--primitive-font-stack/.test(v)) return "fontFamily";
+  if (/^var\(--(f-|face-)/.test(v)) return "fontFamily";
+  if (/^ui-(sans|serif|monospace)\b|^"/.test(v)) return "fontFamily";
   if (/ms$/.test(v)) return "duration";
   if (/px$|ch$/.test(v)) return "dimension";
   if (/^-?[\d.]+(em)?$/.test(v)) return /em$/.test(v) ? "dimension" : "number";
@@ -51,9 +52,9 @@ export function renderTokensJson() {
     inlinedBy: "docs/styleguide.html",
     layerOrder: ["primitive", "semantic", "component"],
     layerRule:
-      "A primitive holds a raw value and is the only layer where a colour literal appears. A semantic token is a purpose alias of a primitive. A component token is an alias of a semantic token. Every value in the semantic and component layers is a var() reference and nothing else.",
+      "A primitive holds a raw value and is the only layer where a colour literal appears. Layer 2 declares the roles, and each value is a var() of a layer 1 name except the measures the direction states directly: a line height, a tracking, a page width, a duration. Layer 3 is var() references only: the twelve roles the rules compose from, followed until stage 6 by the compat block of old names.",
     measureRule:
-      "For a colour, measure is the WCAG 2.x contrast ratio against the surface it sits on, on both grounds where it may sit on both (page = --primitive-slate-900, raised = --primitive-slate-800). For a length, duration, weight or keyword, measure is the token's own shipped value, because a contrast ratio does not apply to it.",
+      "For a colour, measure is the WCAG 2.x contrast ratio against each ground the token may sit on (sheet = --sheet, field = --field, raised = --raised), in both themes. For a length, duration, weight or keyword, measure is the token's own shipped value, because a contrast ratio does not apply to it.",
   };
   for (const layer of ["primitive", "semantic", "component"]) {
     const group = {};

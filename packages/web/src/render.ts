@@ -4,7 +4,7 @@
  * row id in the comments below. The components themselves live in ./components.js; this module only
  * composes them.
  */
-import type { MatrixRow } from "../../core/src/matrix.js";
+import { failingState, type MatrixRow } from "../../core/src/matrix.js";
 import type { LockEntry } from "../../core/src/lock.js";
 import {
   AXES,
@@ -91,7 +91,7 @@ export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
   // D-39: the third number is rows, not artifacts — copy-deck OV-11 fixes that noun — and it must
   // count what the doctor page lists, or the first number a reader sees points at a page that
   // disagrees with it.
-  const drifted = rows.filter((r) => r.state === "drift" || r.state === "missing").length;
+  const drifted = rows.filter((r) => failingState(r.state)).length;
   const stateLine = `${counted(artifacts, "artifact", "artifacts")}, ${counted(harnesses, "harness", "harnesses")}, ${drifted} drifted`;
 
   const explainer = [
@@ -429,7 +429,7 @@ export interface DoctorOptions {
  */
 export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string {
   const mode = MODE(opts.mode);
-  const bad = rows.filter((r) => r.state === "drift" || r.state === "missing");
+  const bad = rows.filter((r) => failingState(r.state));
   const caption = "Rows that need repair on this machine.";
   const content = bad.length
     ? repairTable(bad, { caption })

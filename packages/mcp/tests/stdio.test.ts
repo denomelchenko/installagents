@@ -1,20 +1,35 @@
 import { describe, expect, it } from "vitest";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { canonical } from "../../core/src/grant.js";
 import { createMcpServer } from "../src/stdio.js";
 import { createHubTools } from "../src/tools.js";
 
 // D-33: a wire call has no confirmation of its own, so a write needs a grant a person wrote. These
 // cases are about the transport, not the authority, so each grants what it is about to install.
+const ALL_TARGETS = ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"];
 function grantAt(home: string, sources: string[]) {
   const dir = join(home, ".installagents");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "grant.json"), JSON.stringify({
-    version: 1, sources, targets: ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"],
+    version: 1, sources, targets: ALL_TARGETS,
     operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+  }, null, 2));
+}
+
+// S1.1: a project grant is the user root's record for one canonical project path, and it names it.
+function projectGrantAt(home: string, projectRoot: string, sources: string[]) {
+  const dir = join(home, ".installagents", "projects");
+  mkdirSync(dir, { recursive: true });
+  const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
+  writeFileSync(join(dir, `${key}.json`), JSON.stringify({
+    version: 1, sources, targets: ALL_TARGETS,
+    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    projectRoot: canonical(projectRoot),
   }, null, 2));
 }
 
@@ -93,7 +108,7 @@ describe("mcp stdio server", () => {
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
-    grantAt(projectRoot, [skill]);
+    projectGrantAt(home, projectRoot, [skill]);
     const server = createMcpServer({ home, projectRoot });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);

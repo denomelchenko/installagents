@@ -2,14 +2,14 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, StoreError, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readState } from "../../core/src/state.js";
-import { askDoor } from "../../core/src/authorise.js";
-import { canonical, readGrant } from "../../core/src/grant.js";
+import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
+import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT, runCli } from "../../cli/src/index.js";
+import { EXIT, readScopeGrant, runCli, stateRoot } from "../../cli/src/index.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -29,7 +29,7 @@ export interface TrustAxes {
 
 export const TOOLS: ToolSpec[] = [
   { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask." },
-  { name: "hub_inspect", description: "Call this before installing anything: it returns an artifact's manifest and its four trust axes with evidence, so you can decide whether it is safe to use." },
+  { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use." },
   { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root." },
   { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record." },
   { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes." },
@@ -39,7 +39,7 @@ export const TOOLS: ToolSpec[] = [
 ];
 
 export function createHubTools(deps: HubDeps) {
-  const stateDir = (scope: Scope): string => join(scope === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const stateDir = (scope: Scope): string => stateRoot(deps, scope);
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
   // matrix built from the home lock alone hid it from every tool (finding 6).
@@ -52,6 +52,20 @@ export function createHubTools(deps: HubDeps) {
     }).filter((r) => scope === "all" || r.scope === scope);
   const entries = (scope: Scope | "all" = "all"): LockEntry[] =>
     mergeEntries({ user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) }, scope);
+  /**
+   * The entries a name has, one per physical root: with `home === projectRoot` both scopes read one
+   * lock file, and a second copy of the entry would ask a second door — and drive a second write —
+   * for a tree the first one already covered.
+   */
+  const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] => {
+    const seen = new Set<string>();
+    return scopes("all").flatMap((s) => {
+      const dir = stateDir(s);
+      if (seen.has(dir)) return [];
+      seen.add(dir);
+      return entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry }));
+    });
+  };
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {
@@ -61,8 +75,8 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
-  /** The grant that authorises a write, read from the root the write lands in; a damaged one throws. */
-  const grantAt = (scope: Scope = "user") => readGrant(join(stateDir(scope), "grant.json"));
+  /** The grant that authorises a write in the scope the write lands in; a damaged one throws. */
+  const grantAt = (scope: Scope = "user") => readScopeGrant(deps, scope);
   /**
    * The destinations a write would touch in one root, which is what the refusal names.
    * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
@@ -101,8 +115,12 @@ export function createHubTools(deps: HubDeps) {
       case "hub_install": {
         const dir = String(args["path"] ?? "");
         if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
-        const targets = String(args["target"] ?? "codex");
+        const targets = String(args["target"] ?? "");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
+        // S1.12: the caller names the harness; a default would write into one nobody named.
+        if (!ids.length) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+        }
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
@@ -138,13 +156,21 @@ export function createHubTools(deps: HubDeps) {
           }
         }
         const artifact = readArtifact(only);
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids }, { confirmed: false, grant: grantAt(scope) });
+        // S1.5: the preview says what the call puts down. A skill is its tree, read here with the one
+        // ceiling; an mcp_server is its launch, which is the manifest's payload and not the tree's.
+        const tree = artifact.server ? [] : readTree(dir, TREE_CEILING);
+        const content = artifact.server ? previewLaunch(artifact.server) : { tree: previewTree(tree, treeDigest(tree)) };
+        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids, ...content }, { confirmed: false, grant: grantAt(scope) });
         if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, destinations: answer.preview.destinations } }, lines };
+          // A tool surface has no terminal, so the line the CLI would print comes back as a field, on
+          // every axis a grant can refuse on, not only the missing one (S1.14). The project root
+          // travels with the command, because a project grant is filed under the directory it runs in.
+          const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
         // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
         // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]);
+        const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
         return exit === EXIT.clean
           ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
           : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
@@ -153,17 +179,23 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         // A name can live in either lock — `hub_update` already searches both — so a remove that
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
-        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
-        // The entry is read only for the refusal that names destinations; a granted call keeps the
-        // CLI's own error path, so a malformed lock reaches the caller as a sentence in `lines`.
-        const first = found[0]!;
-        const answer = askDoor({ verb: "remove", name, scope: first.scope, destinations: destinationsFor(name, first.entry.targets, first.entry.kind, first.scope), targets: first.entry.targets }, { confirmed: false, grant: grantAt(first.scope) });
-        if (!answer.allowed) {
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { name, destinations: answer.preview.destinations } }, lines };
+        // S1.8: one answer per root that holds the artifact, in the order the roots are read, and no
+        // removal until every one of them is `Allowed` — a grant for the user root is not a grant to
+        // delete the project copy, and a refusal in the second root leaves the first intact.
+        const answers = new Map<Scope, Allowed>();
+        for (const { scope, entry } of found) {
+          const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
+          if (!door.allowed) {
+            // `remove` names no source, so the command names the one the entry came from.
+            const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
+          }
+          answers.set(scope, door);
         }
         for (const { scope } of found) {
-          const exit = await cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]);
+          const exit = await writeAllowed(answers.get(scope)!, () => cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
@@ -172,27 +204,50 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         // A name can live in both locks now; reinstall into each root that holds it, so an update
         // never writes a project artifact into the caller's home.
-        const found = scopes("all").flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
+        const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
+        // S1.7: a project lock is writable by whoever wrote the clone, so the ref's basename is the one
+        // statement left that the ref is still the artifact the entry names. A ref called something
+        // else is refused before it is even read — a rename on the way in is how `notes` became `secret`.
+        const renamed = found.find(({ entry }) => basename(canonical(entry.ref)) !== entry.name);
+        if (renamed) {
+          const actual = basename(canonical(renamed.entry.ref));
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `the entry ${renamed.entry.name} names the ref ${renamed.entry.ref}, whose directory is called ${actual}: an update only reinstalls the artifact the entry names, so this ref is not it` }, lines };
+        }
         // Decision 16: the new digest is read from the source the entry's ref points at, before
         // anything is written, so an unchanged tree is answered rather than reinstalled.
-        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref)) }));
+        const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) }));
         const from = plan.map((p) => p.from);
         const to = plan.map((p) => p.to);
         const unchanged = plan.every((p) => p.to === p.from);
         if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
+        // S1.12: an entry that names no harness has nothing to update into, and a guess would be a
+        // write into a harness nobody named.
+        const untargeted = plan.find((p) => p.entry.targets.length === 0);
+        if (untargeted) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_update needs the harnesses ${untargeted.entry.name} was installed for, and the lock names none; the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+        }
         // D-33: the grant is read from the root each write lands in, so a project entry is not
         // judged against the user root's grant — and one root's refusal does not stop the other.
-        for (const p of plan) {
-          if (p.to === p.from) continue;
-          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
+        const moving = plan.filter((p) => p.to !== p.from);
+        const doors: Allowed[] = [];
+        for (const p of moving) {
+          // The source axis is the entry's own ref, canonical: an update reads that tree, so it is
+          // the path a grant has to cover.
+          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), source: canonical(p.entry.ref), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
           if (!door.allowed) {
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { name, from, to } }, lines };
+            // The same refusal `hub_install` gives: the door's own preview, which names the
+            // destinations, plus the digests this move takes the entry from and to.
+            const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
           }
+          doors.push(door);
         }
-        for (const p of plan) {
-          if (p.to === p.from) continue;
-          const exit = await cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), ...(p.scope === "project" ? ["--project"] : [])]);
+        for (const [i, p] of moving.entries()) {
+          // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
+          // second entry called `secret` and leave `notes` where it was. A name the lock already holds
+          // as another kind is `install`'s own conflict answer (exit 2).
+          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
           if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };

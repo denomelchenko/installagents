@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
-import type { Dirent } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
@@ -17,6 +17,27 @@ const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest(
  * `SyntaxError` out of a public verb is the one shape that leaves a person with nothing to act on.
  */
 export class StoreError extends Error {}
+
+/**
+ * The most any verb will read from a tree before refusing (D-38). One home, because three readers need the
+ * same number: an install reads a source, `remove` reads a destination to prove it is the hub's, and the MCP
+ * tool reads the entry's ref (D-57).
+ */
+export const TREE_CEILING = 64 * 1024 * 1024;
+
+/**
+ * What an entry that is neither a regular file nor a link is, in the words a refusal uses. A FIFO has
+ * size 0 and a read on one waits for a writer that may never come, so this name is the whole answer a
+ * person gets (S1.10).
+ */
+export function specialKind(stats: Stats): string {
+  if (stats.isFIFO()) return "fifo";
+  if (stats.isSocket()) return "socket";
+  if (stats.isCharacterDevice()) return "character device";
+  if (stats.isBlockDevice()) return "block device";
+  if (stats.isDirectory()) return "directory";
+  return "special file";
+}
 
 /**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
@@ -43,8 +64,12 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
       } else {
         // The size is read before the bytes: a ceiling tested after `readFileSync` has already paid
         // for the file, so a 100 MB blob would peak above the ceiling it is meant to enforce.
-        let size: number;
-        try { size = statSync(p).size; } catch (error) { fail(path, error); return; }
+        let stats: Stats;
+        try { stats = statSync(p); } catch (error) { fail(path, error); return; }
+        // A FIFO, a socket and a device are not tree entries, and `readFileSync` on a FIFO waits for a
+        // writer that may never come — the size the ceiling reads is 0 (S1.10).
+        if (!stats.isFile()) throw new StoreError(`cannot read ${p} in the tree at ${dir}: it is a ${specialKind(stats)}, and only a regular file or a link is a tree entry`);
+        const size = stats.size;
         if (total + size > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         let content: Uint8Array;
         try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }
@@ -81,6 +106,27 @@ export function readMeta(root: string, digest: Digest): Metadata | null {
   }
 }
 
+/** One segment of a record's path: a name, never `.` or `..`, never a separator. */
+function isName(segment: string): boolean {
+  return segment.length > 0 && segment !== "." && segment !== ".." && !/[/\\\0]/.test(segment);
+}
+
+/**
+ * Why one entry cannot be replayed, or null. A record is replayed with `join(dest, path)`, so its paths
+ * are the one place it could leave the destination, its digests the one place it could name bytes no
+ * blob holds, and its mode the one place it could call a file a link (S1.2).
+ */
+function brokenRule(entry: TreeRecord[number], index: number): string | null {
+  if (!entry.path.split("/").every(isName)) {
+    return `entry ${index} path "${entry.path}" leaves the tree: every segment is a name, with no .., no separator and no leading /`;
+  }
+  if (entry.mode !== "file" && entry.mode !== "symlink") return `entry ${index} mode "${String(entry.mode)}" is neither file nor symlink`;
+  if (entry.mode === "file" && !/^[0-9a-f]{64}$/.test(entry.digest ?? "")) {
+    return `entry ${index} digest "${String(entry.digest)}" is not 64 lowercase hex`;
+  }
+  return null;
+}
+
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
 export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
   const path = join(root, "trees", digest);
@@ -88,8 +134,15 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
-    return record.every((f) => f.mode === "symlink" || typeof f.digest === "string") ? record : null;
+    if (!Array.isArray(record) || !record.every((f) => f?.mode === "symlink" || typeof f?.digest === "string")) return null;
+    for (const [i, f] of record.entries()) {
+      const problem = brokenRule(f, i);
+      if (problem) throw new StoreError(`cannot replay the tree record at ${path}: ${problem}`);
+    }
+    return record;
   } catch (error) {
+    // A record that breaks a rule is not a read that failed: the sentence it carries names the rule.
+    if (error instanceof StoreError) throw error;
     const cause = (error as NodeJS.ErrnoException).code;
     // A record that will not parse cannot be replayed, which is this function's answer. A record that
     // could not be opened is a different fact, and the caller has to be able to tell them apart.
@@ -128,6 +181,58 @@ export function listStore(root: string): StoreContents {
 }
 
 /**
+ * The directory a service file must stay inside: the state root above it, or its own when a caller
+ * keeps its records elsewhere. A link *below* that line sends a `lock.json` somewhere no door granted,
+ * so it is refused; a link above it — `/var` on macOS, a person's own symlinked home — is how the
+ * machine is laid out, and refusing it would refuse every write on that machine (S1.3).
+ */
+function serviceRoot(path: string): string {
+  const dir = resolve(dirname(path));
+  for (let at = dir; dirname(at) !== at; at = dirname(at)) if (basename(at) === ".installagents") return at;
+  return dir;
+}
+
+/**
+ * A service file is written at its own name and nowhere else. `writeAtomic` deliberately follows a
+ * symlink, because the store's records have to keep working behind one, so the refusal lives here,
+ * where grant, lock, state and the store's own writes call it (S1.3). A parent directory that does
+ * not exist yet is not a refusal: the caller's `mkdirSync` makes it a real directory.
+ */
+export function assertNoLink(path: string): void {
+  const root = serviceRoot(path);
+  const chain = [path];
+  for (let at = resolve(dirname(path)); ; at = dirname(at)) {
+    chain.push(at);
+    if (at === root || dirname(at) === at) break;
+  }
+  for (const p of chain) {
+    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new StoreError(`refused: ${p} is a symlink, and ${basename(path)} is a service file the hub writes at its own path`);
+    }
+  }
+}
+
+/**
+ * A directory only its owner may enter: the state root and the store's own, whatever the umask is.
+ * A write that reopened a directory the person had closed would be a write they did not ask for, so
+ * only a directory this call creates is chmodded (S1.4).
+ */
+export function privateDir(dir: string): void {
+  const created = !existsSync(dir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (created) chmodSync(dir, 0o700);   // a directory that already exists is the person's, not a default to correct
+}
+
+/**
+ * A service file is its owner's alone. Group and other lose every bit; the owner's own choice is kept,
+ * so a file a person tightened stays tightened and the mode that travelled through the rename is not
+ * overwritten on every write (S1.4).
+ */
+export function privateFile(path: string): void {
+  if ((statSync(path).mode & 0o777) & 0o077) chmodSync(path, 0o600);
+}
+
+/**
  * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final
  * path leaves a short file under a name that claims a hash it no longer holds, and every later reader
  * believes it — the store's whole indexing scheme is "the name is the digest".
@@ -148,7 +253,14 @@ export function writeAtomic(path: string, data: string | Uint8Array): void {
   try {
     writeFileSync(tmp, data);
     if (kept !== null) chmodSync(tmp, kept & 0o777); // permission bits only: the file-type bits are not a mode
+    // C2.9: a rename is atomic against a reader and not against a power loss, and the lock, the state,
+    // the grant, the store's records and both harness configs all arrive this way. The bytes are flushed
+    // before the rename, and the directory entry after it, or the rename itself can be the thing lost.
+    const bytes = openSync(tmp, "r");
+    try { fsyncSync(bytes); } finally { closeSync(bytes); }
     renameSync(tmp, dest);
+    const entry = openSync(dirname(dest), "r");
+    try { fsyncSync(entry); } finally { closeSync(entry); }
   } catch (error) {
     // The removal is the last thing that can throw; when it does, the write's error is still the one a
     // person needs, so the cleanup is not allowed to replace it.
@@ -161,16 +273,20 @@ export class Store {
   readonly root: string;
   constructor(root: string) {
     this.root = root;
-    mkdirSync(join(root, "blobs"), { recursive: true });
-    mkdirSync(join(root, "trees"), { recursive: true });
+    assertNoLink(join(root, "blobs"));
+    assertNoLink(join(root, "trees"));
+    privateDir(root);
+    privateDir(join(root, "blobs"));
+    privateDir(join(root, "trees"));
   }
   private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
   /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
   put(bytes: Uint8Array): Digest {
     const d = sha256(bytes);
     const path = this.blobPath(d);
+    assertNoLink(path);
     const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
-    if (held === null || sha256(held) !== d) writeAtomic(path, bytes);
+    if (held === null || sha256(held) !== d) { writeAtomic(path, bytes); privateFile(path); }
     return d;
   }
   get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
@@ -184,7 +300,10 @@ export class Store {
         : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
     );
     const d = this.treeDigest(files);
-    writeAtomic(join(this.root, "trees", d), JSON.stringify(record));
+    const path = join(this.root, "trees", d);
+    assertNoLink(path);
+    writeAtomic(path, JSON.stringify(record));
+    privateFile(path);
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
@@ -192,7 +311,9 @@ export class Store {
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {
     const path = join(this.root, "meta", `${digest}.json`);
-    mkdirSync(dirname(path), { recursive: true });
+    assertNoLink(path);
+    privateDir(dirname(path));
     writeAtomic(path, JSON.stringify(meta));
+    privateFile(path);
   }
 }

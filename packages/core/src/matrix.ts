@@ -5,11 +5,29 @@ import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
 import { readStoredServer } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
-import { StoreError, readTree, treeDigest } from "./store.js";
+import { StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
-export type RowState = "symlink" | "copy" | "missing" | "drift";
+/**
+ * Every state a row can carry, in the type's own order, and the type read off the list: a surface
+ * that counts states iterates this, so no state can be added to the type and missed by a summary
+ * (D-59, S1.13).
+ */
+export const ROW_STATES = ["symlink", "copy", "missing", "drift", "unreadable"] as const;
+export type RowState = (typeof ROW_STATES)[number];
+
+/**
+ * D-59: what counts as a failing row. One predicate instead of six copies of
+ * `state === "drift" || state === "missing"`, so a new state cannot be added to the type and forgotten by a
+ * surface — which is what an unreadable row would otherwise be.
+ */
+export const failingState = (state: RowState): boolean => state !== "symlink" && state !== "copy";
 export interface MatrixRow {
   name: string; harness: string; path: string; state: RowState; origin: "hub" | "foreign";
+  /**
+   * Why this row cannot be proven — the store's own sentence, printed verbatim (D-59). Present only on an
+   * `unreadable` row, so a surface never has to invent a reason for one.
+   */
+  reason?: string;
   /**
    * The root the row was read under. `buildMatrix` always sets it; it is optional for the same
    * reason `conformance` is — a `MatrixRow` is also written by hand in fixtures outside this package,
@@ -69,9 +87,28 @@ export function buildMatrix(
           const isLink = stat.isSymbolicLink();
           // A base is shared with the harness that owns it, so a plain file beside the artifacts is
           // not one: `~/.agents/skills` carries a sources note, and reading it as a tree crashed
-          // every verb that builds the matrix.
-          if (!isLink && !stat.isDirectory()) continue;
-          const digest = isLink ? null : treeDigest(readTree(path));
+          // every verb that builds the matrix. Anything else that is not a directory or a link — a
+          // fifo, a socket, a device — cannot be read, and skipping it was the one answer `list` may
+          // not give: it reported nothing where the base holds something unreadable (S1.10).
+          if (!isLink && !stat.isDirectory()) {
+            if (!stat.isFile()) {
+              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: ownership(dated, path) === "hub" ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
+            }
+            continue;
+          }
+          // D-59: bounded, and the failure lands on the row. One directory the hub cannot read (over the
+          // ceiling, or a permission it does not have) used to throw out of `buildMatrix` and remove the
+          // whole view, including rows that were perfectly readable.
+          let digest: string | null = null;
+          let reason: string | undefined;
+          if (!isLink) {
+            try {
+              digest = treeDigest(readTree(path, TREE_CEILING));
+            } catch (error) {
+              if (!(error instanceof StoreError)) throw error;
+              reason = error.message;
+            }
+          }
           // Ownership is by DESTINATION (the state) and health by DIGEST: a shared base
           // (.agents/skills) makes our bytes visible to several harnesses, a same-name directory the
           // hub never wrote there is somebody else's (finding 7), and changed bytes must read as
@@ -83,8 +120,17 @@ export function buildMatrix(
           // A link at a destination the lock names is not the hub's work: install writes copies, so a
           // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
           const link = entry ? "drift" : "symlink";
-          const state: RowState = lstatSync(path).isSymbolicLink() ? link : !entry ? "copy" : digest === entry.digest ? "copy" : "drift";
-          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: entry?.kind });
+          const state: RowState =
+            reason !== undefined
+              ? "unreadable"
+              : lstatSync(path).isSymbolicLink()
+                ? link
+                : !entry
+                  ? "copy"
+                  : digest === entry.digest
+                    ? "copy"
+                    : "drift";
+          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, ...(reason ? { reason } : {}), conformance: adapter.conformance, kind: entry?.kind });
         }
       }
     }

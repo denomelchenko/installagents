@@ -6,10 +6,16 @@
 // measured ratio. generate-tokens.mjs imports that model rather than parsing the stylesheet a
 // second time, so the two generated artifacts cannot disagree about what a token says.
 //
-// The three layer blocks, the base rules and the reduced-motion block are inlined VERBATIM, byte
-// for byte, into the page's single style element. The token tables and every contrast ratio on the
-// page are computed here from that same source, so the page cannot print a value the stylesheet
-// does not carry, and a hand edit to either file is caught by `--check` instead of being trusted.
+// The model is a THEME PAIR. The sheet states the light mapping on :root and the dark mapping twice,
+// once behind the system preference and once behind data-theme; a ratio is a property of a theme,
+// not of the sheet, so every contrast figure on the page and in packages/web/tests/tokens.test.ts is
+// computed through `ratioOn(theme, token, ground)` and the page prints both themes.
+//
+// The three layer blocks and the restatements between them (the dark mapping twice, the frame's two
+// re-values, the reduced-motion block) are inlined VERBATIM, byte for byte, into the page's single
+// style element. The token tables and every contrast ratio on the page are computed here from that
+// same source, so the page cannot print a value the stylesheet does not carry, and a hand edit to
+// either file is caught by `--check` instead of being trusted.
 //
 // Usage:
 //   node scripts/generate-styleguide.mjs           write docs/styleguide.html
@@ -32,7 +38,6 @@ const MARK = {
   primitive: "LAYER 1 of 3 - PRIMITIVE",
   semantic: "LAYER 2 of 3 - SEMANTIC",
   component: "LAYER 3 of 3 - COMPONENT",
-  base: "Base rules this file owns",
 };
 
 /** The exact text of the :root block that follows a layer marker. */
@@ -41,13 +46,6 @@ function layerBlock(marker) {
   const open = src.indexOf(":root {", at);
   const close = src.indexOf("\n}\n", open);
   return src.slice(open, close + 3).trimEnd();
-}
-
-/** The base-rules slice, from its banner comment to the end of the file. */
-function baseSlice() {
-  const at = src.indexOf(MARK.base);
-  const banner = src.lastIndexOf("/* ===", at);
-  return src.slice(banner).trimEnd();
 }
 
 /** name, value, purpose, measure for every declaration in a slice. */
@@ -72,23 +70,73 @@ function tokensIn(slice) {
 }
 
 export const BLOCK = { primitive: layerBlock(MARK.primitive), semantic: layerBlock(MARK.semantic), component: layerBlock(MARK.component) };
-export const BASE = baseSlice();
 export const TOKENS = {
   primitive: tokensIn(BLOCK.primitive),
   semantic: tokensIn(BLOCK.semantic),
   component: tokensIn(BLOCK.component),
 };
-const ALL = [...TOKENS.primitive, ...TOKENS.semantic, ...TOKENS.component];
-export const VALUE = new Map(ALL.map((t) => [t.name, t.value]));
-export const GROUNDS = { page: "#0f172a", raised: "#1e293b" };
 
-/** Follow var() references to a literal, or give up and return the original. */
+/**
+ * The restatements between the semantic block and the component block: the dark mapping twice, the
+ * explicit light theme, the frame's two re-values and the reduced-motion block. They are inlined
+ * with the layers, in source order, because they are what makes the inlined copy render the page.
+ */
+function restatedSlice() {
+  const from = src.indexOf(BLOCK.semantic) + BLOCK.semantic.length;
+  const to = src.indexOf(BLOCK.component);
+  return src.slice(from, to).trim();
+}
+export const RESTATED = restatedSlice();
+
+/** Every declaration of a slice as name -> value, first declaration of a name winning. */
+const declarationsIn = (text) => {
+  const out = new Map();
+  for (const m of text.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/g)) if (!out.has(m[1])) out.set(m[1], m[2].replace(/\s+/g, " ").trim());
+  return out;
+};
+
+/**
+ * The theme pair. `light` is the sheet as :root states it, `dark` is that plus the mapping behind the
+ * system preference, which packages/web/tests/tokens.test.ts proves equal to the one behind
+ * data-theme. Both maps carry every layer, so a var() chain resolves to a literal inside one theme.
+ */
+const SHEET_VALUES = new Map([...TOKENS.primitive, ...TOKENS.semantic, ...TOKENS.component].map((t) => [t.name, t.value]));
+/** The declared value of every name in the sheet, the later layer winning as it does in a browser. */
+export const VALUE = SHEET_VALUES;
+const darkMapping = () => /@media \(prefers-color-scheme: dark\)[\s\S]*?\{([\s\S]*?)\n  \}/.exec(src)?.[1] ?? "";
+export const THEME = {
+  light: SHEET_VALUES,
+  dark: new Map([...SHEET_VALUES, ...declarationsIn(darkMapping())]),
+};
+
+/** The value a name resolves to inside one theme, or "" when the sheet does not declare it. */
+const resolveIn = (map, value, depth = 0) => {
+  if (typeof value !== "string") return "";
+  if (depth > 12 || !value.includes("var(")) return value;
+  const next = value.replace(/var\((--[a-z0-9-]+)\)/g, (_, n) => map.get(n) ?? _);
+  return next === value ? value : resolveIn(map, next, depth + 1);
+};
+
+/** Follow var() references to a literal in the light theme, or give up and return the original. */
 export function resolve(value, depth = 0) {
   if (value === undefined) throw new Error("resolve() called with an unknown token");
-  if (depth > 12) return value;
-  if (!value.includes("var(")) return value;
-  const next = value.replace(/var\((--[a-z0-9-]+)\)/g, (_, n) => VALUE.get(n) ?? _);
-  return next === value ? value : resolve(next, depth + 1);
+  return resolveIn(THEME.light, value, depth);
+}
+
+/** The three grounds, per theme, resolved from the sheet rather than copied beside it. */
+const groundsOf = (theme) => ({ sheet: resolveIn(THEME[theme], "--sheet"), field: resolveIn(THEME[theme], "--field"), raised: resolveIn(THEME[theme], "--raised") });
+export const GROUNDS = { light: groundsOf("light"), dark: groundsOf("dark") };
+
+/** The WCAG 2.x ratio of a token against a ground token, in one theme, to two decimals. */
+export function ratioOn(theme, token, ground) {
+  const map = THEME[theme];
+  return Number(ratio(resolveIn(map, map.get(token)), resolveIn(map, map.get(ground))).toFixed(2));
+}
+
+/** The WCAG 2.x ratio between any two colours of one theme, to two decimals. */
+export function ratioBetween(theme, foreground, background) {
+  const map = THEME[theme];
+  return Number(ratio(resolveIn(map, map.get(foreground)), resolveIn(map, map.get(background))).toFixed(2));
 }
 
 /* ------------------------------------------------------------------ colour maths */
@@ -104,6 +152,29 @@ export const ratio = (a, b) => {
 };
 export const r2 = (a, b) => ratio(a, b).toFixed(2);
 export const isHex = (v) => /^#[0-9a-fA-F]{6}$/.test(v);
+
+/**
+ * The three layers must be three blocks. A marker that does not move parses the same block three
+ * times, and every count on this page then agrees with itself while measuring nothing: that is the
+ * silent mis-parse the counts in tokens.test.ts exist to refuse, and this is the loud half of it.
+ */
+export function assertDistinctLayers() {
+  const layers = ["primitive", "semantic", "component"];
+  for (const layer of layers) {
+    if (TOKENS[layer].length === 0) {
+      throw new Error(`layer ${layer} reads no declaration: its marker no longer names a :root block of packages/web/src/tokens.css`);
+    }
+  }
+  for (const [a, b] of [["primitive", "semantic"], ["primitive", "component"], ["semantic", "component"]]) {
+    if (BLOCK[a] === BLOCK[b]) {
+      throw new Error(`the ${a} and the ${b} layers inline the same block: the two markers resolve to one declaration block, so every count on this page would be that block's count twice`);
+    }
+    const [namesA, namesB] = [TOKENS[a], TOKENS[b]].map((tokens) => tokens.map((t) => t.name).join("\n"));
+    if (namesA === namesB) {
+      throw new Error(`the ${a} and the ${b} layers declare the same ${TOKENS[a].length} names: the markers resolve to one block, and the layer counts cannot tell a parse from a copy`);
+    }
+  }
+}
 
 /* ------------------------------------------------------------------ html helpers */
 
@@ -135,12 +206,74 @@ ${tokenRows(layer)}
 </div>`;
 }
 
-/** A measured contrast row, computed from the two hex values, never copied from prose. */
-function contrastRow(token, value, floor, role) {
-  const on = (g) => r2(value, GROUNDS[g]);
-  const p = parseFloat(on("page")), q = parseFloat(on("raised"));
-  const verdict = p >= floor && q >= floor ? "passes on both grounds" : p >= floor ? "passes on the page ground only" : "fails";
-  return `<tr><td>${code(token)}</td><td>${code(value)}</td><td>${esc(role)}</td><td class="sg-num">${on("page")}:1</td><td class="sg-num">${on("raised")}:1</td><td class="sg-num">${floor}</td><td>${esc(verdict)}</td></tr>`;
+/** A role measured against every ground it may sit on, in one theme. The figure is never copied. */
+function contrastRow(theme, token, floor, role) {
+  const value = resolveIn(THEME[theme], THEME[theme].get(token));
+  const on = (ground) => ratioOn(theme, token, `--${ground}`);
+  const measured = [on("sheet"), on("field"), on("raised")];
+  const verdict =
+    floor === null
+      ? "no floor: it is not a boundary"
+      : measured.every((r) => r >= floor)
+        ? "passes on all three grounds"
+        : measured.some((r) => r >= floor)
+          ? "passes on some grounds only"
+          : "fails";
+  const cells = measured.map((r) => `<td class="sg-num">${r.toFixed(2)}:1</td>`).join("");
+  return `<tr><td>${code(token)}</td><td>${code(value)}</td><td>${esc(role)}</td>${cells}<td class="sg-num">${floor === null ? "none" : floor}</td><td>${esc(verdict)}</td></tr>`;
+}
+
+/** The text roles: measured on every ground, floor 4.5:1. */
+const TEXT_ROLES = [
+  ["--ink", 4.5, "body, headings, values, state words, and the action's fill"],
+  ["--ink-2", 4.5, "secondary values, digests, and the action fill on hover"],
+  ["--ink-3", 4.5, "evidence, labels, meta, an axis name and a table header"],
+  ["--fault", 4.5, "the mark of drift, a failed axis's border, and a fault's own text"],
+  ["--fault-deep", 4.5, "the deep form of the signal"],
+];
+
+/** The non-text roles: floor 3:1 where the thing is a boundary a reader operates, none where it is decoration. */
+const NON_TEXT_ROLES = [
+  ["--rule-strong", 3, "an input edge, a table frame, a dialog edge"],
+  ["--mark", 3, "a tick, a hatch, a mark that carries no word"],
+  ["--focus", 3, "every focus ring, drawn outside the control with a 2px offset"],
+  ["--rule", null, "a rule between two groups. Decoration"],
+  ["--rule-hair", null, "a rule between two rows. Decoration"],
+];
+
+/** Pairs whose background is a fill, not a ground: the label on the action, and a fault's own text. */
+const FILL_PAIRS = [
+  ["--action-label", "--action", 4.5, "the label on the primary action"],
+  ["--action-label", "--action-hover", 4.5, "the label while the action is hovered or pressed"],
+  ["--fault", "--fault-wash", 4.5, "a drift word on the wash a notice prints it on"],
+  ["--ink-3", "--fault-wash", 4.5, "the supporting line inside that notice"],
+];
+
+function themeContrast(theme) {
+  const grounds = GROUNDS[theme];
+  return `<h3>The ${theme} theme</h3>
+<div class="sg-scroll" tabindex="0" role="region" aria-label="Semantic roles, ${theme} theme">
+<table class="sg-table">
+<caption>Layer 2, recomputed in the ${theme} theme. The grounds are ${code("--sheet")} ${esc(grounds.sheet)}, ${code("--field")} ${esc(grounds.field)} and ${code("--raised")} ${esc(grounds.raised)}.</caption>
+<thead><tr><th scope="col">Token</th><th scope="col">Value</th><th scope="col">Role</th><th scope="col">On sheet</th><th scope="col">On field</th><th scope="col">On raised</th><th scope="col">Floor</th><th scope="col">Verdict</th></tr></thead>
+<tbody>
+${[...TEXT_ROLES, ...NON_TEXT_ROLES].map(([token, floor, role]) => contrastRow(theme, token, floor, role)).join("\n")}
+</tbody>
+</table>
+</div>
+<div class="sg-scroll" tabindex="0" role="region" aria-label="Pairs against a fill, ${theme} theme">
+<table class="sg-table">
+<caption>Measured against the fill they sit on, not against a ground, in the ${theme} theme.</caption>
+<thead><tr><th scope="col">Foreground</th><th scope="col">Background</th><th scope="col">Note</th><th scope="col">Ratio</th><th scope="col">Floor</th><th scope="col">Verdict</th></tr></thead>
+<tbody>
+${FILL_PAIRS.map(([fg, bg, floor, role]) => {
+  const measured = ratioBetween(theme, fg, bg);
+  const verdict = measured >= floor ? "passes" : "fails, so this pairing is banned";
+  return `<tr><td>${code(fg)}</td><td>${code(bg)}</td><td>${esc(role)}</td><td class="sg-num">${measured.toFixed(2)}:1</td><td class="sg-num">${floor}</td><td>${esc(verdict)}</td></tr>`;
+}).join("\n")}
+</tbody>
+</table>
+</div>`;
 }
 
 /* ------------------------------------------------------------------ specimens */
@@ -166,30 +299,30 @@ function axis(name, stateWord, evidence, state) {
 const AXIS_GROUPS = [
   {
     title: "Filled: every axis reached with evidence",
-    note: "The state of an artifact whose source published everything the four axes ask for. All four marks are filled with the state colour.",
+    note: "The state of an artifact whose source published everything the four axes ask for. All four marks are filled, in ink: nothing healthy is coloured.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c…, licence Apache-2.0", "reached"),
-      axis("Scanned", "scanned", "scanner gitleaks 8.18.0, input tree sha256-9ab3…, finished 2026-10-14T09:12Z, findings 0", "reached"),
+      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
+      axis("Scanned", "scanned", "scanner gitleaks 8.18.0, input tree sha256-9ab3, finished 2026-10-14T09:12Z, findings 0", "reached"),
       axis("Signed", "attested", "verification result: attestation published by the source for revision 4f9c1ab", "reached"),
     ],
   },
   {
     title: "Unfilled: the honest default",
-    note: "An unrun scan and an unstated signature are the normal case, not a fault. The marks are 1px outlines with a transparent fill, the borders and words are neutral, and the word error appears nowhere near them.",
+    note: "An unrun scan and an unstated signature are the normal case, not a fault. The marks are 1px outlines in the neutral mark colour, the borders and words are neutral, and the word error appears nowhere near them.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c…, licence Apache-2.0", "reached"),
+      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "The source provides no attestation.", "unreached"),
       axis("Signed", "no attestation", "The source provides no attestation.", "unreached"),
     ],
   },
   {
     title: "Failed: the format and scan axes",
-    note: "A failed axis is filled red, and its state word uses the drift text colour on the raised ground. The rest of the page renders normally: the handoff block stays visible, because the product does not gate installation on its own validator.",
+    note: "A failed axis is filled in the signal colour, and its state word is the same colour. The rest of the page renders normally: the handoff block stays visible, because the product does not gate installation on its own validator.",
     axes: [
       axis("Format", "unreadable", "JSON parse error at line 12: expected a comma after the description field", "failed"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c…, licence Apache-2.0", "reached"),
+      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "scan failed", "scanner gitleaks 8.18.0 exited 1: the scanner could not read the input tree", "failed"),
       axis("Signed", "no attestation", "The source provides no attestation.", "unreached"),
     ],
@@ -199,7 +332,7 @@ const AXIS_GROUPS = [
     note: "An outline mark, an unreached border, and the state word printed as usual. The evidence line is the fixed sentence, because there is no data string to print.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c…, licence Apache-2.0", "reached"),
+      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "This source states nothing about this axis.", "unevidenced"),
       axis("Signed", "no attestation", "This source states nothing about this axis.", "unevidenced"),
     ],
@@ -207,20 +340,20 @@ const AXIS_GROUPS = [
 ];
 
 const VOCABULARY = [
-  ["Format", "parsed", "reached", "filled, the settled state colour"],
-  ["Format", "not parsed", "unreached", "outline, the neutral colour"],
-  ["Format", "unreadable", "failed", "filled, the drift colour"],
-  ["Provenance", "declared", "reached", "filled, the settled state colour"],
-  ["Provenance", "not declared", "unreached", "outline, the neutral colour"],
-  ["Provenance", "mismatch", "failed", "filled, the drift colour"],
-  ["Scanned", "scanned", "reached", "filled, the settled state colour"],
-  ["Scanned", "not scanned", "unreached", "outline, the neutral colour"],
-  ["Scanned", "scan failed", "failed", "filled, the drift colour"],
-  ["Signed", "attested", "reached", "filled, the settled state colour"],
+  ["Format", "parsed", "reached", "filled, the ink the page is written in"],
+  ["Format", "not parsed", "unreached", "outline, the neutral mark colour"],
+  ["Format", "unreadable", "failed", "filled, the signal colour"],
+  ["Provenance", "declared", "reached", "filled, the ink the page is written in"],
+  ["Provenance", "not declared", "unreached", "outline, the neutral mark colour"],
+  ["Provenance", "mismatch", "failed", "filled, the signal colour"],
+  ["Scanned", "scanned", "reached", "filled, the ink the page is written in"],
+  ["Scanned", "not scanned", "unreached", "outline, the neutral mark colour"],
+  ["Scanned", "scan failed", "failed", "filled, the signal colour"],
+  ["Signed", "attested", "reached", "filled, the ink the page is written in"],
   ["Signed", "no attestation", "unreached", "no failed state exists for this axis"],
 ];
 
-const MARK_OF = { reached: "sg-mark-healthy", unreached: "sg-mark-unreached", failed: "sg-mark-drift" };
+const MARK_OF = { reached: "sg-mark-reached", unreached: "sg-mark-unreached", failed: "sg-mark-failed" };
 const BORDER_OF = { reached: "sg-border-reached", unreached: "", failed: "sg-border-failed" };
 
 const vocabularyRows = VOCABULARY.map(
@@ -228,23 +361,43 @@ const vocabularyRows = VOCABULARY.map(
     `<tr><td>${esc(axisName)}</td><td><span class="sg-vocab-mark ${MARK_OF[state]}" aria-hidden="true"></span> <span class="sg-vocab-word ${state === "failed" ? "sg-axis-state-failed" : ""}">${esc(phrase)}</span></td><td><span class="sg-vocab-box ${BORDER_OF[state]}">${esc(note)}</span></td></tr>`,
 ).join("\n");
 
-const MATRIX_ROWS = [
-  ["demo-skill", "Claude Code", "symlink", "hub", "~/.agents/skills/demo-skill"],
-  ["demo-mcp", "Codex", "copy", "hub", "~/.agents/mcp/demo-mcp"],
-  ["knocked-out", "Cursor", "missing", "hub", "~/.agents/skills/knocked-out"],
-  ["edited-locally", "DSH", "drift", "hub", "~/.agents/skills/edited-locally"],
-  ["someone-elses", "Windsurf", "copy", "foreign (not ours)", "~/.codeium/windsurf/skills/someone-elses"],
+/** The five install states, closed. A sixth word is a defect, and colour never carries one alone. */
+const STATES = [
+  ["present", "the bytes on disk match the digest the lock records, at the path the lock records", "filled ink square"],
+  ["drift", "the file is there and its bytes no longer match the recorded digest", "filled signal square"],
+  ["missing", "the lock records a path and nothing answers at it", "neutral outline"],
+  ["shadowed", "a second lock entry claims the same name and its digest is the one on disk", "half-filled, in the boundary colour"],
+  ["unreadable", "the record could not be read at all, so no state can be stated about it", "filled signal square, marked by the empty word"],
 ];
 
+const STATES_OF = new Map(STATES.map(([word]) => [word, word]));
+const MARK_OF_STATE = { present: "sg-state-present", drift: "sg-state-drift", missing: "sg-state-missing", shadowed: "sg-state-shadowed", unreadable: "sg-state-unreadable" };
+
+const stateCells = STATES.map(
+  ([word, meaning, mark]) =>
+    `<tr><td><span class="sg-mark ${MARK_OF_STATE[word]}" aria-hidden="true"></span> ${code(word)}</td><td>${esc(meaning)}</td><td>${esc(mark)}</td></tr>`,
+).join("\n");
+
+const MATRIX_ROWS = [
+  ["demo-skill", "Claude Code", "present", "hub", "~/.agents/skills/demo-skill"],
+  ["demo-mcp", "Codex", "present", "hub", "~/.agents/mcp/demo-mcp"],
+  ["knocked-out", "Cursor", "missing", "hub", "~/.agents/skills/knocked-out"],
+  ["edited-locally", "DSH", "drift", "hub", "~/.agents/skills/edited-locally"],
+  ["hand-placed", "Windsurf", "present", "foreign (not ours)", "~/.codeium/windsurf/skills/hand-placed"],
+  ["rival-copy", "OpenHands", "shadowed", "hub", "~/.agents/skills/rival-copy"],
+  ["damaged-record", "Claude Code", "unreadable", "hub", "~/.agents/skills/damaged-record"],
+];
+
+/** The mark of a state, in the shape the five words carry. Colour is redundant with the word. */
 function markCell(state) {
-  if (state === "symlink" || state === "copy") return `<span class="sg-mark sg-mark-healthy" aria-hidden="true"></span>`;
-  return `<span class="sg-mark sg-mark-drift" aria-hidden="true"></span>`;
+  if (!STATES_OF.has(state)) throw new Error(`the matrix names a state the sheet does not carry: ${state}`);
+  return `<span class="sg-mark ${MARK_OF_STATE[state]}" aria-hidden="true"></span>`;
 }
 
 const matrixBody = MATRIX_ROWS.map(
   ([name, harness, state, origin, path]) => {
-    const bad = state === "drift" || state === "missing";
-    const cls = `sg-state ${bad ? "sg-state-drift" : "sg-state-healthy"}`;
+    const faulted = state === "drift" || state === "missing" || state === "unreadable";
+    const cls = `sg-state ${faulted ? "sg-state-faulted" : "sg-state-settled"}`;
     const foreign = origin.startsWith("foreign") ? " sg-origin-foreign" : "";
     return `<tr><td>${esc(name)}</td><td>${esc(harness)}</td><td class="${cls}">${markCell(state)} ${esc(state)}</td><td class="sg-origin${foreign}">${esc(origin)}</td><td class="sg-mono sg-wrap">${esc(path)}</td></tr>`;
   },
@@ -256,7 +409,9 @@ const CSS_TEXT = [
   "/* =============================================================================",
   "   Duplication notice.",
   "   Everything between the NEXT line and the marker comment that closes the inlined",
-  "   block below is inlined VERBATIM, byte for byte, from packages/web/src/tokens.css.",
+  "   block below is inlined VERBATIM, byte for byte, from packages/web/src/tokens.css:",
+  "   the three layer blocks, and between them the dark mapping twice, the frame's two",
+  "   re-values and the reduced-motion block.",
   "   That file is the normative technical source; docs/DESIGN.md is the normative design",
   "   source; and this page exists because GitHub Pages has no build step, so it cannot",
   "   fetch the stylesheet as a separate file.",
@@ -269,13 +424,14 @@ const CSS_TEXT = [
   "",
   BLOCK.semantic,
   "",
+  RESTATED,
+  "",
   BLOCK.component,
   "",
-  BASE,
-  "",
   "/* END OF INLINED TOKENS: everything below this line is this page's own presentation CSS.",
-  "   No hex literal appears below this line; every colour, length, radius and duration is a",
-  "   reference to a token that was just inlined. */",
+  "   No hex literal appears below this line; every colour, length and duration is a",
+  "   reference to a token that was just inlined, or the direction's own intrinsic measure",
+  "   stated once beside the rule that uses it. */",
 ].join("\n");
 
 const OWN_CSS = `
@@ -283,235 +439,228 @@ const OWN_CSS = `
 
 body {
   margin: 0;
-  background: var(--surface-page);
-  color: var(--text-primary);
-  font-family: var(--font-prose);
-  font-size: var(--font-size-body);
-  line-height: var(--line-height-body);
+  background: var(--sheet);
+  color: var(--ink);
+  font-family: var(--f-prose);
+  font-size: var(--px-15);
+  line-height: var(--lh-15);
 }
 
 .sg-skip {
   position: absolute;
-  left: var(--space-6);
-  top: var(--space-2);
+  left: var(--s-4);
+  top: var(--s-2);
   transform: translateY(-200%);
   display: inline-block;
-  background: var(--skip-link-bg);
-  color: var(--skip-link-fg);
-  border-radius: var(--skip-link-radius);
-  padding: var(--skip-link-padding);
-  font-weight: var(--font-weight-semibold);
+  background: var(--action);
+  color: var(--action-label);
+  padding: 12px 16px;
+  font-weight: var(--w-semi);
   text-decoration: none;
 }
 .sg-skip:focus-visible, .sg-skip.is-focus {
-  outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color);
-  outline-offset: var(--focus-ring-offset);
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
   transform: none;
   position: static;
 }
 
-.sg-wrap { max-width: var(--layout-container); margin: 0 auto; padding: 0 var(--layout-gutter); }
-main > section { margin-top: var(--space-12); }
+.sg-wrap { max-width: var(--w-page); margin: 0 auto; padding: 0 var(--gutter); }
+main > section { margin-top: var(--s-7); }
 main > section > h2 { margin-top: 0; }
 
-h1, h2, h3 { margin: 0; font-family: var(--font-prose); }
-h1 { font-size: var(--font-size-h1); line-height: var(--line-height-h1); font-weight: var(--font-weight-semibold); letter-spacing: var(--tracking-h1); }
-h2 { font-size: var(--font-size-h2); line-height: var(--line-height-h2); font-weight: var(--font-weight-semibold); letter-spacing: var(--tracking-h2); margin-top: 0; }
-h3 { font-size: var(--font-size-lead); line-height: var(--line-height-lead); font-weight: var(--font-weight-semibold); margin-top: var(--space-12); }
-h4 { font-size: var(--font-size-body); line-height: var(--line-height-body); font-weight: var(--font-weight-semibold); margin: var(--space-8) 0 0; }
-p { max-width: var(--layout-measure); }
-p, ul, ol, dl { margin: var(--space-4) 0 0; }
+h1, h2, h3 { margin: 0; font-family: var(--f-prose); }
+h1 { font-size: var(--px-44); line-height: var(--lh-44); font-weight: var(--w-semi); letter-spacing: var(--tr-44); }
+h2 { font-size: var(--px-28); line-height: var(--lh-28); font-weight: var(--w-semi); letter-spacing: var(--tr-28); margin-top: 0; }
+h3 { font-size: var(--px-15); line-height: var(--lh-15); font-weight: var(--w-semi); margin-top: var(--s-6); }
+h4 { font-size: var(--px-13); line-height: var(--lh-13); font-weight: var(--w-semi); margin: var(--s-5) 0 0; }
+p { max-width: var(--w-measure); }
+p, ul, ol, dl { margin: var(--s-3) 0 0; }
 
-a { color: var(--link-color); text-decoration-line: underline; text-decoration-thickness: var(--link-thickness); text-underline-offset: var(--link-underline-offset); }
-a:hover { text-decoration-thickness: var(--link-thickness-hover); }
-a:focus-visible { outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+a { color: var(--ink); text-decoration-line: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+a:visited { color: var(--ink-3); }
+a:hover { text-decoration-thickness: 2px; }
+a:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-code, .sg-mono { font-family: var(--font-data); font-variant-numeric: tabular-nums; }
-code { font-size: var(--font-size-caption); }
-.sg-num { font-family: var(--font-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.sg-caption { color: var(--text-muted); font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
-.sg-lead { color: var(--text-secondary); font-size: var(--font-size-lead); line-height: var(--line-height-lead); }
+code, .sg-mono { font-family: var(--f-data); font-variant-numeric: tabular-nums; }
+code { font-size: var(--px-13); }
+.sg-num { font-family: var(--f-data); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sg-caption { color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); }
+.sg-lead { color: var(--ink-2); font-size: var(--px-15); line-height: var(--lh-15); }
 
-.sg-index { border-bottom: var(--table-border-width) solid var(--table-border); padding: var(--space-6) 0; }
-.sg-index ul { display: flex; flex-wrap: wrap; gap: var(--nav-gap); margin: 0; padding: 0; list-style: none; }
-.sg-index a { font-size: var(--font-size-caption); }
+.sg-index { border-bottom: 1px solid var(--rule); padding: var(--s-4) 0; }
+.sg-index ul { display: flex; flex-wrap: wrap; gap: var(--s-3); margin: 0; padding: 0; list-style: none; }
+.sg-index a { font-size: var(--px-13); }
 
-.sg-table { border-collapse: collapse; width: 100%; margin-top: var(--space-4); }
-.sg-table caption { text-align: left; color: var(--text-muted); font-size: var(--font-size-caption); padding-bottom: var(--space-2); }
-.sg-table th, .sg-table td { border-bottom: var(--table-border-width) solid var(--table-border); padding: var(--table-cell-padding-y) var(--table-cell-padding-x); text-align: left; vertical-align: top; }
-.sg-table th { color: var(--table-header-color); font-size: var(--table-cell-font-size); font-weight: var(--font-weight-regular); }
-.sg-table td { font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
+.sg-table { border-collapse: collapse; width: 100%; margin-top: var(--s-3); }
+.sg-table caption { text-align: left; color: var(--ink-3); font-size: var(--px-13); padding-bottom: var(--s-1); }
+.sg-table th, .sg-table td { border-bottom: 1px solid var(--rule-hair); padding: var(--cell-pad-y) var(--cell-pad-x); text-align: left; vertical-align: top; }
+.sg-table th { color: var(--ink-3); font-size: var(--px-13); font-weight: var(--w-reg); }
+.sg-table td { font-size: var(--px-13); line-height: var(--lh-13); }
 .sg-col-swatch { width: 40px; }
 .sg-col-measure { min-width: 220px; }
-.sg-resolved { color: var(--text-secondary); }
+.sg-resolved { color: var(--ink-2); }
 
-.sg-swatch { display: inline-block; width: var(--mark-size); height: var(--mark-size); border-radius: var(--mark-radius); vertical-align: middle; outline: var(--mark-unreached-width) solid var(--border-separator); }
+.sg-swatch { display: inline-block; width: 10px; height: 10px; vertical-align: middle; outline: 1px solid var(--rule-strong); }
 
-.sg-specimen { background: var(--card-bg); border: var(--card-border-width) solid var(--card-border); border-radius: var(--card-radius); padding: var(--card-padding); margin-top: var(--space-4); }
+.sg-specimen { background: var(--raised); border: 1px solid var(--rule); padding: var(--s-3); margin-top: var(--s-3); }
 .sg-specimen > :first-child { margin-top: 0; }
 
-.sg-row { display: flex; flex-wrap: wrap; gap: var(--space-4); align-items: center; margin-top: var(--space-4); }
-.sg-grid { display: grid; gap: var(--space-4); margin-top: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+.sg-row { display: flex; flex-wrap: wrap; gap: var(--s-3); align-items: center; margin-top: var(--s-3); }
+.sg-grid { display: grid; gap: var(--s-3); margin-top: var(--s-3); grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
 
 .sg-btn {
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: var(--cta-height);
-  padding: 0 var(--cta-padding-x);
-  background: var(--cta-bg);
-  color: var(--cta-fg);
-  border: var(--cta-border-width) solid var(--cta-border);
-  border-radius: var(--cta-radius);
-  font-family: var(--font-prose);
-  font-size: var(--cta-font-size);
-  font-weight: var(--cta-font-weight);
+  min-height: 44px;
+  padding: 0 var(--s-4);
+  background: var(--action);
+  color: var(--action-label);
+  border: 1px solid var(--action);
+  font-family: var(--f-prose);
+  font-size: var(--px-15);
+  font-weight: var(--w-semi);
   cursor: pointer;
-  transition: background-color var(--motion-fill) var(--motion-ease);
+  transition: background-color var(--dur-1) var(--ease);
 }
-.sg-btn:hover, .sg-btn.is-hover { background: var(--cta-bg-hover); color: var(--cta-fg-hover); }
-.sg-btn:active, .sg-btn.is-active { background: var(--cta-bg-active); color: var(--cta-fg-hover); }
-.sg-btn:focus-visible, .sg-btn.is-focus { outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
-.sg-btn:disabled, .sg-btn.is-disabled { background: var(--cta-bg-disabled); color: var(--cta-fg-disabled); border-color: var(--cta-border-disabled); cursor: not-allowed; }
+.sg-btn:hover, .sg-btn.is-hover { background: var(--action-hover); color: var(--action-label); }
+.sg-btn:active, .sg-btn.is-active { background: var(--action-hover); color: var(--action-label); }
+.sg-btn:focus-visible, .sg-btn.is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sg-btn:disabled, .sg-btn.is-disabled { background: var(--raised); color: var(--ink-3); border-color: var(--rule-strong); cursor: not-allowed; }
 
-.sg-link { color: var(--link-color); text-decoration-line: underline; text-decoration-thickness: var(--link-thickness); text-underline-offset: var(--link-underline-offset); transition: text-decoration-thickness var(--motion-underline) var(--motion-ease); }
-.sg-link:hover, .sg-link.is-hover { text-decoration-thickness: var(--link-thickness-hover); }
-.sg-link:focus-visible, .sg-link.is-focus { outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+.sg-link { color: var(--ink); text-decoration-line: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; transition: text-decoration-thickness var(--dur-1) var(--ease); }
+.sg-link:hover, .sg-link.is-hover { text-decoration-thickness: 2px; }
+.sg-link:focus-visible, .sg-link.is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-.sg-field { display: block; margin-top: var(--space-4); }
-.sg-field > span { display: block; color: var(--text-muted); font-size: var(--font-size-caption); line-height: var(--line-height-caption); margin-bottom: var(--input-label-gap); }
+.sg-field { display: block; margin-top: var(--s-3); }
+.sg-field > span { display: block; color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); margin-bottom: var(--s-1); }
 .sg-input, .sg-select {
   display: block; width: 100%; max-width: 320px;
-  min-height: var(--input-height);
-  padding: 0 var(--input-padding-x);
-  background: var(--input-bg);
-  color: var(--input-fg);
-  border: var(--input-border-width) solid var(--input-border);
-  border-radius: var(--input-radius);
-  font-family: var(--font-prose);
-  font-size: var(--input-font-size);
-  accent-color: var(--accent);
-  caret-color: var(--caret-color);
+  min-height: 44px;
+  padding: 0 var(--s-2);
+  background: var(--raised);
+  color: var(--ink);
+  border: 1px solid var(--rule-strong);
+  font-family: var(--f-prose);
+  font-size: var(--px-15);
+  caret-color: var(--ink);
 }
-.sg-input:focus-visible, .sg-select:focus-visible, .sg-input.is-focus, .sg-select.is-focus { outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
-.sg-input:disabled, .sg-select:disabled { background: var(--input-bg-disabled); color: var(--input-fg-disabled); border-color: var(--input-border-disabled); }
+.sg-input:focus-visible, .sg-select:focus-visible, .sg-input.is-focus, .sg-select.is-focus { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sg-input:disabled, .sg-select:disabled { background: var(--field); color: var(--ink-3); border-color: var(--rule); }
 
-.sg-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--nav-gap); min-height: var(--nav-height); border-bottom: var(--table-border-width) solid var(--table-border); }
-.sg-wordmark { color: var(--text-primary); font-weight: var(--font-weight-semibold); text-decoration: none; font-size: var(--font-size-body); }
-.sg-nav ul { display: flex; flex-wrap: wrap; gap: var(--nav-gap); margin: 0; padding: 0; list-style: none; }
-.sg-nav li a { color: var(--nav-link-color); font-size: var(--font-size-body); }
+.sg-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-4); min-height: 64px; border-bottom: 1px solid var(--rule); }
+.sg-wordmark { color: var(--ink); font-weight: var(--w-semi); text-decoration: none; font-size: var(--px-15); }
+.sg-nav ul { display: flex; flex-wrap: wrap; gap: var(--s-4); margin: 0; padding: 0; list-style: none; }
+.sg-nav li a { color: var(--ink); font-size: var(--px-15); }
 
-.sg-footer { border-top: var(--table-border-width) solid var(--table-border); margin-top: var(--space-24); padding: var(--space-6) 0 var(--space-12); color: var(--footer-color); font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
-.sg-footer p { display: flex; flex-wrap: wrap; gap: var(--footer-gap); margin: 0; }
+.sg-footer { border-top: 1px solid var(--rule); margin-top: var(--s-8); padding: var(--s-4) 0 var(--s-6); color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); }
+.sg-footer p { display: flex; flex-wrap: wrap; gap: var(--s-3); margin: 0; }
 
-.sg-hero { padding-top: var(--hero-padding-top); }
-.sg-hero-h1 { margin: 0; max-width: none; font-size: var(--font-size-h1-lg); line-height: var(--line-height-h1-lg); font-weight: var(--font-weight-semibold); letter-spacing: var(--tracking-h1); }
-.sg-hero-sub { color: var(--hero-subtext-color); font-size: var(--hero-subtext-size); line-height: var(--line-height-lead); margin-top: var(--space-4); }
-.sg-hero-state { color: var(--hero-state-color); font-family: var(--font-data); font-variant-numeric: tabular-nums; font-size: var(--hero-state-size); line-height: var(--line-height-caption); margin-top: var(--space-4); }
-.sg-hero-action { margin-top: var(--space-6); }
-.sg-hero-block { display: grid; grid-template-columns: repeat(var(--layout-grid-columns-lg), 1fr); gap: var(--space-6); }
-.sg-hero-copy { grid-column: span var(--layout-hero-span); }
-.sg-state-line { color: var(--text-muted); font-family: var(--font-data); font-variant-numeric: tabular-nums; font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
+.sg-hero { padding-top: 64px; }
+.sg-hero-h1 { margin: 0; max-width: none; font-size: var(--px-44); line-height: var(--lh-44); font-weight: var(--w-semi); letter-spacing: var(--tr-44); }
+.sg-hero-sub { color: var(--ink-2); font-size: var(--px-15); line-height: var(--lh-15); margin-top: var(--s-3); }
+.sg-hero-state { color: var(--ink-3); font-family: var(--f-data); font-variant-numeric: tabular-nums; font-size: var(--px-13); line-height: var(--lh-13); margin-top: var(--s-3); }
+.sg-hero-action { margin-top: var(--s-4); }
+.sg-state-line { color: var(--ink-3); font-family: var(--f-data); font-variant-numeric: tabular-nums; font-size: var(--px-13); line-height: var(--lh-13); }
 
-.sg-scroll { overflow-x: auto; border: var(--table-border-width) solid var(--table-scroll-border); border-radius: var(--table-scroll-radius); margin-top: var(--space-4); }
-.sg-scroll:focus-visible { outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color); outline-offset: var(--focus-ring-offset); }
+.sg-scroll { overflow-x: auto; border: 1px solid var(--table-rule); margin-top: var(--s-3); }
+.sg-scroll:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .sg-matrix { border-collapse: collapse; width: 100%; }
-.sg-matrix th, .sg-matrix td { border-bottom: var(--table-border-width) solid var(--table-border); padding: var(--table-cell-padding-y) var(--table-cell-padding-x); text-align: left; white-space: nowrap; }
-.sg-matrix th { color: var(--table-header-color); font-size: var(--table-cell-font-size); font-weight: var(--font-weight-regular); }
-.sg-matrix td { font-size: var(--table-cell-font-size); }
-.sg-matrix td:nth-child(1) { color: var(--text-primary); font-family: var(--font-prose); font-size: var(--font-size-body); }
-.sg-wrap-mono { white-space: normal; overflow-wrap: var(--digest-wrap); font-family: var(--font-data); }
+.sg-matrix th, .sg-matrix td { border-bottom: 1px solid var(--table-rule); padding: var(--cell-pad-y) var(--cell-pad-x); text-align: left; white-space: nowrap; }
+.sg-matrix th { color: var(--ink-3); font-size: var(--px-13); font-weight: var(--w-reg); }
+.sg-matrix td { font-size: var(--px-13); }
+.sg-matrix td:nth-child(1) { color: var(--ink); font-family: var(--f-prose); font-size: var(--px-15); }
+.sg-wrap-mono { white-space: normal; overflow-wrap: anywhere; font-family: var(--f-data); }
 
-.sg-mark { display: inline-block; width: var(--mark-size); height: var(--mark-size); border-radius: var(--mark-radius); vertical-align: middle; }
-.sg-mark-healthy { background: var(--mark-healthy); }
-.sg-mark-drift { background: var(--mark-drift); }
-.sg-mark-unreached { border: var(--mark-unreached-width) solid var(--mark-unreached); }
+.sg-mark { display: inline-block; width: 10px; height: 10px; vertical-align: middle; }
+.sg-state-present { background: var(--mark-present); }
+.sg-state-drift { background: var(--mark-drift); }
+.sg-state-missing { outline: 1px solid var(--mark-missing); }
+.sg-state-shadowed { background: var(--mark-shadowed); }
+.sg-state-unreadable { background: var(--mark-unreadable); }
 .sg-state { white-space: nowrap; }
-.sg-state-healthy { color: var(--text-primary); }
-.sg-state-drift { color: var(--status-drift); }
-.sg-origin { color: var(--text-secondary); }
-.sg-origin-foreign { color: var(--status-unreached); }
+.sg-state-settled { color: var(--ink); }
+.sg-state-faulted { color: var(--fault); }
+.sg-origin { color: var(--ink-2); }
+.sg-origin-foreign { color: var(--ink-3); }
 
-.sg-axis { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--mark-gap); row-gap: var(--space-1); align-items: baseline; margin: 0; background: var(--axis-bg); border: var(--axis-border-width) solid var(--axis-border-unreached); border-radius: var(--axis-radius); padding: var(--axis-padding-y) var(--axis-padding-x); }
-.sg-axis + .sg-axis { margin-top: var(--axis-gap); }
-.sg-axis.is-reached { border-color: var(--axis-border-reached); }
-.sg-axis.is-failed { border-color: var(--axis-border-failed); }
-.sg-axis-legend { display: inline-flex; align-items: center; gap: var(--mark-gap); color: var(--axis-name-color); font-size: var(--axis-name-size); line-height: var(--line-height-caption); font-weight: var(--font-weight-regular); }
-.sg-axis-mark { display: inline-block; width: var(--mark-size); height: var(--mark-size); border-radius: var(--mark-radius); vertical-align: middle; }
-.sg-axis.is-reached .sg-axis-mark { background: var(--mark-healthy); }
-.sg-axis.is-failed .sg-axis-mark { background: var(--mark-drift); }
-.sg-axis.is-unreached .sg-axis-mark { border: var(--mark-unreached-width) solid var(--mark-unreached); }
-.sg-axis-state { margin: 0; color: var(--axis-state-color); font-size: var(--axis-state-size); line-height: var(--line-height-body); font-weight: var(--axis-state-weight); }
-.sg-axis-state-failed { color: var(--axis-state-color-failed); }
-.sg-axis-evidence { grid-column: 2; margin: 0; color: var(--axis-evidence-color); font-size: var(--axis-evidence-size); line-height: var(--line-height-caption); overflow-wrap: var(--digest-wrap); }
+.sg-mark-reached { background: var(--mark-present); }
+.sg-mark-unreached { outline: 1px solid var(--mark-missing); }
+.sg-mark-failed { background: var(--mark-unreadable); }
 
-.sg-vocab-mark { display: inline-block; width: var(--mark-size); height: var(--mark-size); border-radius: var(--mark-radius); vertical-align: middle; }
-.sg-vocab-word { color: var(--text-primary); font-weight: var(--axis-state-weight); }
-.sg-vocab-box { display: inline-block; border: var(--axis-border-width) solid var(--axis-border-unreached); border-radius: var(--radius-control); padding: var(--space-1) var(--space-2); color: var(--text-muted); font-size: var(--font-size-caption); }
-.sg-border-reached { border-color: var(--axis-border-reached); }
-.sg-border-failed { border-color: var(--axis-border-failed); }
+.sg-axis { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: var(--s-1); row-gap: var(--s-1); align-items: baseline; margin: 0; background: var(--raised); border: 1px solid var(--rule); padding: var(--s-2) var(--s-3); }
+.sg-axis + .sg-axis { margin-top: var(--s-2); }
+.sg-axis.is-reached { border-color: var(--rule); }
+.sg-axis.is-failed { border-color: var(--fault); }
+.sg-axis-legend { display: inline-flex; align-items: center; gap: var(--s-1); color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); font-weight: var(--w-reg); }
+.sg-axis-mark { display: inline-block; width: 10px; height: 10px; vertical-align: middle; }
+.sg-axis.is-reached .sg-axis-mark { background: var(--mark-present); }
+.sg-axis.is-failed .sg-axis-mark { background: var(--mark-unreadable); }
+.sg-axis.is-unreached .sg-axis-mark { outline: 1px solid var(--mark-missing); }
+.sg-axis-state { margin: 0; color: var(--ink); font-size: var(--px-15); line-height: var(--lh-15); font-weight: var(--w-semi); }
+.sg-axis-state-failed { color: var(--fault); }
+.sg-axis-evidence { grid-column: 2; margin: 0; color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); overflow-wrap: anywhere; }
 
-.sg-notice { border: var(--notice-border-width) solid var(--notice-border-drift); border-radius: var(--notice-radius); padding: var(--notice-padding); margin-top: var(--space-4); }
+.sg-vocab-mark { display: inline-block; width: 10px; height: 10px; vertical-align: middle; }
+.sg-vocab-word { color: var(--ink); font-weight: var(--w-semi); }
+.sg-vocab-box { display: inline-block; border: 1px solid var(--rule); padding: var(--s-1) var(--s-2); color: var(--ink-3); font-size: var(--px-13); }
+.sg-border-reached { border-color: var(--rule-strong); }
+.sg-border-failed { border-color: var(--fault); }
+
+.sg-notice { border: 1px solid var(--fault); padding: var(--s-3); margin-top: var(--s-3); }
 .sg-notice p { margin: 0; }
-.sg-notice-word { color: var(--notice-state-color); font-weight: var(--axis-state-weight); }
+.sg-notice-word { color: var(--fault); font-weight: var(--w-semi); }
 
-.sg-handoff { background: var(--handoff-bg); border: var(--handoff-border-width) solid var(--handoff-border); border-radius: var(--handoff-radius); padding: var(--handoff-padding-y) var(--handoff-padding-x); margin-top: var(--space-4); }
-.sg-handoff-command { font-family: var(--font-data); font-size: var(--handoff-font-size); line-height: var(--line-height-body); color: var(--handoff-fg); user-select: var(--handoff-select); overflow-wrap: var(--digest-wrap); }
-.sg-handoff p { margin: var(--space-3) 0 0; }
+.sg-handoff { background: var(--raised); border: 1px solid var(--rule); padding: var(--s-3); margin-top: var(--s-3); }
+.sg-handoff-command { font-family: var(--f-data); font-size: var(--px-15); line-height: var(--lh-15); color: var(--ink); user-select: all; overflow-wrap: anywhere; }
+.sg-handoff p { margin: var(--s-2) 0 0; }
 .sg-handoff p:first-child { margin-top: 0; }
 
-.sg-result { background: var(--row-bg); border: var(--row-border-width) solid var(--row-border); border-radius: var(--row-radius); padding: var(--row-padding); margin-top: var(--space-3); }
-.sg-result-line1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-3); }
-.sg-result-name { font-size: var(--font-size-lead); line-height: var(--line-height-lead); }
-.sg-result-meta { color: var(--text-muted); font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
-.sg-result-digest { color: var(--digest-color); font-family: var(--font-data); font-size: var(--digest-font-size); overflow-wrap: var(--digest-wrap); }
-.sg-result-axes { display: flex; flex-wrap: wrap; gap: var(--space-4); margin-top: var(--space-2); }
-.sg-result-axis { font-size: var(--font-size-caption); line-height: var(--line-height-caption); }
-.sg-result-axis .sg-axis-name { color: var(--axis-name-color); }
-.sg-result-axis .sg-axis-word { color: var(--text-secondary); }
-.sg-result-axis .sg-axis-word-failed { color: var(--status-drift-text); }
+.sg-result { background: var(--raised); border: 1px solid var(--rule); padding: var(--s-3); margin-top: var(--s-2); }
+.sg-result-line1 { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--s-2); }
+.sg-result-name { font-size: var(--px-15); line-height: var(--lh-15); }
+.sg-result-meta { color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); }
+.sg-result-digest { color: var(--ink-2); font-family: var(--f-data); font-size: var(--px-13); overflow-wrap: anywhere; }
+.sg-result-axes { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-1); }
+.sg-result-axis { font-size: var(--px-13); line-height: var(--lh-13); }
+.sg-result-axis .sg-axis-name { color: var(--ink-3); }
+.sg-result-axis .sg-axis-word { color: var(--ink-2); }
+.sg-result-axis .sg-axis-word-failed { color: var(--fault); }
 
-.sg-empty { margin-top: var(--space-4); }
-.sg-empty-sentence { color: var(--empty-color); font-size: var(--empty-font-size); line-height: var(--line-height-lead); margin: 0; }
-.sg-empty-support { color: var(--empty-support-color); font-size: var(--empty-support-font-size); line-height: var(--line-height-caption); margin: var(--space-2) 0 0; }
+.sg-empty { margin-top: var(--s-3); }
+.sg-empty-sentence { color: var(--ink); font-size: var(--px-15); line-height: var(--lh-15); margin: 0; }
+.sg-empty-support { color: var(--ink-3); font-size: var(--px-13); line-height: var(--lh-13); margin: var(--s-1) 0 0; }
 
-.sg-type-sample { display: block; margin-top: var(--space-6); }
-.sg-type-sample .sg-type-meta { color: var(--text-muted); font-family: var(--font-data); font-size: var(--font-size-caption); line-height: var(--line-height-caption); display: block; margin-bottom: var(--space-2); }
+.sg-type-sample { display: block; margin-top: var(--s-4); }
+.sg-type-sample .sg-type-meta { color: var(--ink-3); font-family: var(--f-data); font-size: var(--px-13); line-height: var(--lh-13); display: block; margin-bottom: var(--s-1); }
 
-.sg-space-track { display: block; background: var(--accent); height: var(--space-3); border-radius: var(--radius-mark); }
-.sg-space-row { display: grid; grid-template-columns: max-content max-content 1fr; align-items: center; gap: var(--space-3); margin-top: var(--space-3); font-size: var(--font-size-caption); color: var(--text-secondary); }
+.sg-space-track { display: block; background: var(--ink-3); height: var(--s-1); }
+.sg-space-row { display: grid; grid-template-columns: max-content max-content 1fr; align-items: center; gap: var(--s-2); margin-top: var(--s-2); font-size: var(--px-13); color: var(--ink-2); }
 
-.sg-radius-box { display: block; width: var(--space-24); height: var(--space-24); background: var(--card-bg); border: var(--card-border-width) solid var(--card-border); }
-.sg-radius-row { display: flex; flex-wrap: wrap; gap: var(--space-6); align-items: flex-end; margin-top: var(--space-4); }
+.sg-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--s-1) var(--s-3); margin-top: var(--s-3); font-size: var(--px-13); }
+.sg-kv dt { color: var(--ink-3); }
+.sg-kv dd { margin: 0; font-family: var(--f-data); overflow-wrap: anywhere; }
 
-.sg-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-4); margin-top: var(--space-4); font-size: var(--font-size-caption); }
-.sg-kv dt { color: var(--text-muted); }
-.sg-kv dd { margin: 0; font-family: var(--font-data); overflow-wrap: var(--digest-wrap); }
-
-.sg-motion-demo { display: inline-block; background: var(--cta-bg); color: var(--cta-fg); border-radius: var(--cta-radius); padding: var(--space-2) var(--space-4); transition: background-color var(--motion-state) var(--motion-ease); }
-.sg-motion-demo:hover { background: var(--cta-bg-active); }
+.sg-motion-demo { display: inline-block; background: var(--action); color: var(--action-label); padding: var(--s-1) var(--s-3); transition: background-color var(--dur-2) var(--ease); }
+.sg-motion-demo:hover { background: var(--action-hover); }
 
 @media (min-width: 768px) {
-  .sg-wrap { padding: 0 var(--space-8); }
-  main > section { margin-top: var(--space-16); }
+  main > section { margin-top: var(--s-7); }
 }
 @media (min-width: 1024px) {
-  main > section { margin-top: var(--space-24); }
-}
-@media (max-width: 1023px) {
-  .sg-hero-block { grid-template-columns: repeat(var(--layout-grid-columns), 1fr); }
-  .sg-hero-copy { grid-column: 1 / -1; }
-  .sg-hero-h1 { font-size: var(--font-size-h1); line-height: var(--line-height-h1); }
+  .sg-hero-h1 { font-size: var(--px-60); line-height: var(--lh-60); letter-spacing: var(--tr-60); }
 }
 `;
 
 
 /** The styleguide, rendered from the token model. Pure: same tokens, same page, always. */
 export function renderStyleguide() {
+  assertDistinctLayers();
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
 <title>Styleguide - installagents</title>
 <style>
 ${CSS_TEXT}
@@ -533,7 +682,7 @@ ${OWN_CSS}
 <li><a href="#contrast">Measured contrast</a></li>
 <li><a href="#type">Type scale</a></li>
 <li><a href="#space">Space scale</a></li>
-<li><a href="#radius">Radius scale</a></li>
+<li><a href="#radius">Radius</a></li>
 <li><a href="#nav">Nav</a></li>
 <li><a href="#hero">Hero</a></li>
 <li><a href="#buttons">Buttons</a></li>
@@ -543,6 +692,7 @@ ${OWN_CSS}
 <li><a href="#results">Catalog results</a></li>
 <li><a href="#axes">Trust axes</a></li>
 <li><a href="#vocabulary">Axis vocabulary</a></li>
+<li><a href="#states">State vocabulary</a></li>
 <li><a href="#notices">Notices</a></li>
 <li><a href="#handoff">Handoff</a></li>
 <li><a href="#artifact">Artifact card</a></li>
@@ -554,20 +704,21 @@ ${OWN_CSS}
 </nav>
 <h1>Styleguide</h1>
 <p class="sg-lead">Every token and every component state of the public catalog design system, rendered by one page that makes no network request and runs no script.</p>
-<p class="sg-caption">Normative source: docs/DESIGN.md. Technical source of every value on this page: packages/web/src/tokens.css. Colors, type, space, shape and motion are shown at their shipped values; every ratio printed here is computed from the two hex values with the WCAG 2.x relative luminance formula and is reproducible by hand.</p>
+<p class="sg-caption">Normative source: docs/DESIGN.md. Technical source of every value on this page: packages/web/src/tokens.css. Colors, type, space, shape and motion are shown at their shipped values; every ratio printed here is computed from the two hex values with the WCAG 2.x relative luminance formula, for the theme named above the table, and is reproducible by hand.</p>
 </header>
 
 <main id="content" tabindex="-1">
 
 <section id="duplication">
 <h2>What is duplicated, and where</h2>
-<p>The three token layers, the base rules and the reduced-motion block below are inlined into this page's single <code>&lt;style&gt;</code> element <strong>verbatim, byte for byte</strong>, from <code>packages/web/src/tokens.css</code>. GitHub Pages serves static files with no build step, so this page cannot fetch the stylesheet, and a page that opened from the filesystem with a request to a sibling CSS file would fail the one rule the surface is built on.</p>
+<p>The three token layers and the restatements between them are inlined into this page's single <code>&lt;style&gt;</code> element <strong>verbatim, byte for byte</strong>, from <code>packages/web/src/tokens.css</code>. GitHub Pages serves static files with no build step, so this page cannot fetch the stylesheet, and a page that opened from the filesystem with a request to a sibling CSS file would fail the one rule the surface is built on.</p>
 <p>So the duplication is stated rather than hidden: it lives at <strong>exactly one place</strong>, the <code>&lt;style&gt;</code> element in the head of <code>docs/styleguide.html</code>, between the duplication notice and the marker comment that closes it. There is no second copy in this document, no partial copy, and no restatement of a value anywhere else on the page. Every table below is generated from that same block, so the page cannot print a value the stylesheet does not carry.</p>
 <dl class="sg-kv">
 <dt>Normative design source</dt><dd>docs/DESIGN.md</dd>
 <dt>Normative technical source</dt><dd>packages/web/src/tokens.css</dd>
 <dt>Machine-readable echo</dt><dd>assets/design-tokens.json</dd>
 <dt>Token layers inlined</dt><dd>${TOKENS.primitive.length} primitive, ${TOKENS.semantic.length} semantic, ${TOKENS.component.length} component</dd>
+<dt>Themes stated</dt><dd>light on <code>:root</code>, dark twice: behind the system preference and behind <code>data-theme</code></dd>
 <dt>Change rule</dt><dd>both files change in one commit</dd>
 </dl>
 
@@ -584,118 +735,58 @@ ${OWN_CSS}
 
 <section id="tokens">
 <h2>Tokens</h2>
-<p>Three layers, in this order. A primitive holds a raw value and is the only layer where a colour literal appears. A semantic token is a purpose alias of a primitive. A component token is an alias of a semantic token. Every value in layers 2 and 3 is a <code>var()</code> reference and nothing else, so "which layer does this belong to" is a question with one answer.</p>
+<p>Three layers, in this order. A primitive holds a raw value and is the only layer where a colour literal appears. Layer 2 declares the roles, and each value is a <code>var()</code> of a layer 1 name except the measures the direction states directly: a line height, a tracking, a page width, a duration. Layer 3 is the twelve roles the rules compose from, written as <code>var()</code> of a layer 1 or 2 name and nothing else. A measure a component owns (a 10px mark, a 44px control, a 2px focus ring) is a literal beside the rule that uses it, not a token, because a primitive that exists for one component is a token wearing the wrong layer's clothes.</p>
 
 <h3 id="layer-1">Layer 1, primitive</h3>
-<p>Raw values with no role. The palette, the faces, the type scale, the space scale, the radius scale, the durations, and the layout constants.</p>
+<p>Raw values with no role: the neutral ramp, the one signal, the two faces, six type steps, eight space steps, the radius, and the collapsed duration.</p>
 ${tokenTable("primitive", "Layer 1 of 3. Raw values. The only layer where a colour literal may appear.")}
 
 <h3 id="layer-2">Layer 2, semantic</h3>
-<p>Purpose aliases. The colour roles of docs/DESIGN.md section 4.2, the type roles of section 5.2, the nine space steps of section 6, the three radius roles of section 7, and the page skeleton.</p>
-${tokenTable("semantic", "Layer 2 of 3. Every value is a var() reference to a layer 1 token.")}
+<p>The roles: the three grounds, three ink tiers, three rule weights, the action, the signal, focus, the type roles, the layout constants and the two durations. Every colour here states the ratio it was chosen by.</p>
+${tokenTable("semantic", "Layer 2 of 3. The roles every rule reads.")}
 
 <h3 id="layer-3">Layer 3, component</h3>
-<p>Per-component tokens. Every value is a <code>var()</code> reference to a layer 2 token.</p>
-${tokenTable("component", "Layer 3 of 3. Every value is a var() reference to a layer 2 token.")}
+<p>The twelve roles the composition needs, each a <code>var()</code> of a layer 2 name. The remaining rows are the compat block: the old sheet's names, re-pointed at the value that means the same thing, so the shipped rules keep rendering until stage 6 rewrites them. They carry no purpose or measure because they state no promise of their own, and the whole block is deleted in that stage.</p>
+${tokenTable("component", "Layer 3 of 3. Twelve roles, then the compat block.")}
 </section>
 
 <section id="contrast">
 <h2>Measured contrast</h2>
-<p>Two grounds ship and nothing else, so every text and border pairing is measured against both. Below this line, every figure is computed on this page from the two hex values; none of them is copied from a document.</p>
-
-<h3>Semantic roles</h3>
-<div class="sg-scroll" tabindex="0" role="region" aria-label="Semantic roles">
-<table class="sg-table">
-<caption>docs/DESIGN.md section 4.2, recomputed. The floor is 4.5:1 for text below 24px and 3:1 for a non-text boundary or mark.</caption>
-<thead><tr><th scope="col">Token</th><th scope="col">Value</th><th scope="col">Role</th><th scope="col">On page</th><th scope="col">On raised</th><th scope="col">Floor</th><th scope="col">Verdict</th></tr></thead>
-<tbody>
-${[
-  ["--text-primary", "#f8fafc", 4.5, "body, headings, state words, command text"],
-  ["--text-secondary", "#cbd5e1", 4.5, "lead paragraph, digests, values a reader compares"],
-  ["--text-muted", "#94a3b8", 4.5, "captions, axis names, meta, table headers, 13px evidence"],
-  ["--accent", "#22c55e", 4.5, "links as text, the focus ring (3:1 floor as a ring)"],
-  ["--accent-hover", "#16a34a", 3, "call to action fill on hover and active, never text"],
-  ["--border-separator", "#6b7a90", 3, "table row rules, panel and block outlines. The corrected border"],
-  ["--border-input", "#94a3b8", 3, "the boundary of every text input and select. The corrected border"],
-  ["--border-status-healthy", "#22c55e", 3, "boundary and mark of a settled state"],
-  ["--border-status-drift", "#ef4444", 3, "boundary and mark of drift, of a missing row, of a failed format check"],
-  ["--border-status-unreached", "#94a3b8", 3, "boundary and mark of an unreached axis, and of a foreign row"],
-  ["--status-healthy", "#22c55e", 3, "the fill of a settled mark only, never text"],
-  ["--status-drift", "#ef4444", 3, "the fill of a drift mark, and drift text on the page ground only"],
-  ["--status-drift-text", "#f87171", 4.5, "drift text wherever the ground is raised"],
-  ["--status-unreached", "#94a3b8", 3, "the boundary and mark of the source states nothing"],
-  ["--focus-ring", "#22c55e", 3, "every focus ring, drawn outside the control with a 2px offset"],
-].map(([tk, v, f, role]) => contrastRow(tk, v, f, role)).join("\n")}
-</tbody>
-</table>
-</div>
-
-<h3>The label on the accent fill, and inside a selection</h3>
-<div class="sg-scroll" tabindex="0" role="region" aria-label="Label on accent">
-<table class="sg-table">
-<caption>Measured against the fill it sits on, not against a ground.</caption>
-<thead><tr><th scope="col">Foreground</th><th scope="col">Background</th><th scope="col">Ratio</th><th scope="col">Floor</th><th scope="col">Verdict</th></tr></thead>
-<tbody>
-${[
-  ["#0f172a", "--text-on-accent", "#22c55e", "--accent", 4.5],
-  ["#0f172a", "--text-on-accent", "#16a34a", "--accent-hover", 4.5],
-  ["#f8fafc", "white", "#22c55e", "--accent", 4.5],
-].map(([fg, fgn, bg, bgn, floor]) => {
-  const v = parseFloat(r2(fg, bg));
-  return `<tr><td>${code(fgn)} ${code(fg)}</td><td>${code(bgn)} ${code(bg)}</td><td class="sg-num">${r2(fg, bg)}:1</td><td class="sg-num">${floor}</td><td>${v >= floor ? "passes" : "fails, so this pairing is banned"}</td></tr>`;
-}).join("\n")}
-</tbody>
-</table>
-</div>
-
-<h3>The two grounds</h3>
-<div class="sg-scroll" tabindex="0" role="region" aria-label="Two grounds">
-<table class="sg-table">
-<caption>A third surface is not permitted, and a value that measures below the floor on either ground is rejected.</caption>
-<thead><tr><th scope="col">Pairing</th><th scope="col">Ratio</th><th scope="col">Note</th></tr></thead>
-<tbody>
-<tr><td><code>--surface-page</code> against <code>--surface-raised</code></td><td class="sg-num">${r2(GROUNDS.page, GROUNDS.raised)}:1</td><td>the separation the two grounds are read by</td></tr>
-${["#475569", "#64748b", "#334155"].map((v) => `<tr><td>${code(v)} against both grounds</td><td class="sg-num">${r2(v, GROUNDS.page)}:1 / ${r2(v, GROUNDS.raised)}:1</td><td>recorded and rejected: ${v === "#475569" ? "below the 3:1 non-text floor on both grounds" : v === "#64748b" ? "passes, but 2.3 percent above the floor leaves no headroom" : "not a boundary; it is a third surface"}</td></tr>`).join("\n")}
-</tbody>
-</table>
-</div>
+<p>Three grounds ship and nothing else: the sheet, the field and the raised ground. A role is measured against every ground it may sit on, in both themes, and below this line every figure is computed on this page from the two hex values; none of them is copied from a document. The floor is 4.5:1 for text below 24px and 3:1 for a non-text boundary or a mark. The dark theme's ratios are printed beside the light theme's because a themed sheet that states one theme's numbers is stating half a contract.</p>
+${themeContrast("light")}
+${themeContrast("dark")}
 </section>
 
 <section id="type">
 <h2>Type scale</h2>
-<p>One modular scale, ratio 1.250, base 16px, shipped as whole pixels. No other size may appear anywhere on the site. Two weights, 400 and 600. The samples below are set at their shipped size and line height.</p>
+<p>Six steps in two registers with a void between them: <strong>11, 13 and 15</strong> for what a reader compares, then nothing at all until <strong>28</strong>, then <strong>28, 44 and 60</strong> for what a page asserts. The void is the hierarchy, and it is why this is not a modular scale: a single ratio makes a zero-radius page read as a template. Every size on the site is one of the six, and every line height is the one paired with it.</p>
 ${[
-  ["--font-size-caption", "--line-height-caption", "step -1, 13px", "Axis names, captions, table headers, evidence text, mono data, meta lines."],
-  ["--font-size-body", "--line-height-body", "step 0, 16px", "Body prose, state words, link text, command text."],
-  ["--font-size-lead", "--line-height-lead", "step 1, 20px", "The hero subtext, a catalog row's title, the lead paragraph."],
-  ["--font-size-h2", "--line-height-h2", "step 2, 25px", "Section headings."],
-  ["--font-size-h1", "--line-height-h1", "step 3, 31px", "Page titles on the matrix, catalog and artifact pages."],
-  ["--font-size-h1-md", "--line-height-h1-md", "step 4, 39px", "The overview title from 768px to 1023px."],
-  ["--font-size-h1-lg", "--line-height-h1-lg", "step 5, 49px", "The overview title at 1024px and above only."],
-].map(([sz, lh, meta, use]) => `<div class="sg-type-sample"><span class="sg-type-meta">${esc(meta)} ${code(sz)} ${code(lh)}</span><span style="font-size: var(${sz}); line-height: var(${lh}); font-weight: var(--font-weight-semibold); letter-spacing: var(--tracking-h1)">Agent skills and MCP servers</span><span class="sg-caption" style="display:block; margin-top: var(--space-2)">${esc(use)}</span></div>`).join("\n")}
+  ["--px-11", "--lh-11", "11 / 15", "A label: an axis name, a table header, a meta line.", "--w-reg"],
+  ["--px-13", "--lh-13", "13 / 19", "A caption: evidence, mono data, a table cell.", "--w-reg"],
+  ["--px-15", "--lh-15", "15 / 24", "Body prose, a state word, a command line.", "--w-reg"],
+  ["--px-28", "--lh-28", "28 / 32", "A section heading.", "--w-semi"],
+  ["--px-44", "--lh-44", "44 / 46", "A page title.", "--w-semi"],
+  ["--px-60", "--lh-60", "60 / 58", "The cover's one claim, at 1024 and above only.", "--w-semi"],
+].map(([size, line, meta, use, weight]) => `<div class="sg-type-sample"><span class="sg-type-meta">${esc(meta)} ${code(size)} ${code(line)}</span><span style="font-size: var(${size}); line-height: var(${line}); font-weight: var(${weight})">Agent skills and MCP servers</span><span class="sg-caption" style="display:block; margin-top: var(--s-1)">${esc(use)}</span></div>`).join("\n")}
 
 <h3>Faces, and the honest degradation</h3>
-<p>Both named faces are absent on the machine this system was specified on, so the stacks resolve to the platform faces and the specification does not pretend otherwise. A face is reached by naming it in the stack and never by a remote reference, because a remote reference is a network request and the surface forbids one. No layout depends on a named face being present: no fixed-height text box, no column width in character units for prose, no icon font, and no glyph that exists in only one face.</p>
+<p>No face is loaded and no address is reached: both stacks start at the platform's own face, so every machine renders the same faces and the screenshots are reproducible. No layout depends on a named face being present: no fixed-height text box, no column width in character units for prose, no icon font, and no glyph that exists in only one face.</p>
 <dl class="sg-kv">
-<dt>Prose</dt><dd>${code(resolve(VALUE.get("--font-prose")))}</dd>
-<dt>Data</dt><dd>${code(resolve(VALUE.get("--font-data")))}</dd>
+<dt>Prose</dt><dd>${code(resolve(VALUE.get("--f-prose")))}</dd>
+<dt>Data</dt><dd>${code(resolve(VALUE.get("--f-data")))}</dd>
 </dl>
 </section>
 
 <section id="space">
 <h2>Space scale</h2>
-<p>One scale, base 4px, nine steps. Every margin, padding and gap on the site is one of these nine; an ad-hoc pixel value is a defect. The bars below are the real widths.</p>
-${["1", "2", "3", "4", "6", "8", "12", "16", "24"].map((n) => `<span class="sg-space-row"><span>${code(`--space-${n}`)}</span><span class="sg-num">${esc(resolve(VALUE.get(`--space-${n}`)))}</span><span class="sg-space-track" style="width: var(--space-${n})"></span></span>`).join("\n")}
-<p class="sg-caption">Two rhythm rules: the space above a heading is one step larger than the space below it, and the hero's top padding is 64px at every width and never more.</p>
+<p>One scale, base 6px, eight steps: 6, 12, 18, 24, 36, 54, 84, 132. Every margin, padding and gap on the site is one of these eight, and an ad-hoc pixel value in a rule is a defect. The bars below are the real widths.</p>
+${["1", "2", "3", "4", "5", "6", "7", "8"].map((n) => `<span class="sg-space-row"><span>${code(`--s-${n}`)}</span><span class="sg-num">${esc(resolve(VALUE.get(`--s-${n}`)))}</span><span class="sg-space-track" style="width: var(--s-${n})"></span></span>`).join("\n")}
+<p class="sg-caption">Two rhythm rules: the space above a heading is one step larger than the space below it, and the gutter is one step of this scale re-valued twice, to 36px at 768 and 54px at 1024.</p>
 </section>
 
 <section id="radius">
-<h2>Radius scale</h2>
-<p>One scale, three values, and the rule that selects between them: <strong>radius follows the element's role, not its size</strong>. An element that is read takes 12px, an element that is pressed takes 8px, an indicator smaller than 16px takes 1px. Table cells and rules take 0. Nothing on the site is a pill, and no fourth value may be introduced.</p>
-<div class="sg-radius-row">
-${[["--radius-container", "Anything whose corner encloses a region a reader reads."], ["--radius-control", "Anything a reader acts on."], ["--radius-mark", "Any indicator 16px or smaller."]].map(([tk, use]) => `<span><span class="sg-radius-box" style="border-radius: var(${tk})"></span><span class="sg-caption" style="display:block; margin-top: var(--space-2)">${code(tk)} ${esc(resolve(VALUE.get(tk)))}<br>${esc(use)}</span></span>`).join("\n")}
-</div>
-<p>Elevation is declared once, as a border. No box shadow ships anywhere; depth is carried by the two grounds and a 1px separator.</p>
+<h2>Radius</h2>
+<p>One value, and it is zero: <strong>a measured sheet has corners</strong>. Every corner on the site takes ${code("--r")} ${esc(resolve(VALUE.get("--r")))}, nothing is a pill, and no second radius may be introduced. Elevation is declared once, as a rule in the boundary weight: no box shadow ships anywhere, and depth is carried by the three grounds and a one-pixel rule.</p>
 </section>
 
 <section id="components">
@@ -713,7 +804,7 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <li><a href="#nav" class="sg-link">Doctor</a></li>
 </ul>
 </nav>
-<p class="sg-caption">One line at 64px while the five nav anchors fit; below that width the row wraps to a second line and the bar measures 76px. There is no hamburger, because there is no script to open one. <code>Doctor</code> is served-mode only. One label per destination: <code>Catalog</code> is the word here, in the hero action and in the footer.</p>
+<p class="sg-caption">One line at 64px while the five nav anchors fit; below that width the row wraps to a second line. There is no hamburger, because there is no script to open one. <code>Doctor</code> is served-mode only. One label per destination: <code>Catalog</code> is the word here, in the hero action and in the footer.</p>
 </div>
 
 <h3>Skip link</h3>
@@ -725,7 +816,6 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <h3 id="hero">Hero</h3>
 <div class="sg-specimen">
 <div class="sg-hero">
-<div class="sg-hero-block">
 <div class="sg-hero-copy">
 <p class="sg-hero-h1">Agent skills and MCP servers, with evidence attached</p>
 <p class="sg-hero-sub">Every artifact shows four trust axes, each with the raw evidence behind it.</p>
@@ -733,19 +823,18 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <p class="sg-hero-action"><button class="sg-btn" type="button">Catalog</button></p>
 </div>
 </div>
-</div>
-<p class="sg-caption">Four text elements and no more: the headline (an <code>h1</code> on the overview page, a paragraph here so that this page keeps its one <code>h1</code>), one subtext, one state line in mono with tabular numerals, and one button. The copy block occupies 8 of 12 columns with the remainder left as white space. A centred hero is not permitted. Forbidden without exception: an eyebrow, a tagline under the action, a trust strip, a logo wall, a statistic block, a version label, a scroll cue, a decorative rule, a second button.</p>
+<p class="sg-caption">Four text elements and no more: the headline (an <code>h1</code> on the overview page, a paragraph here so that this page keeps its one <code>h1</code>), one subtext, one state line in mono with tabular numerals, and one button. The claim takes the 60px step at 1024 and above and the 44px step below it. Forbidden without exception: an eyebrow, a tagline under the action, a trust strip, a logo wall, a statistic block, a version label, a scroll cue, a decorative rule, a second button.</p>
 </div>
 
 <h3 id="buttons">Buttons, in five states</h3>
 <div class="sg-specimen">
 <h4>Frozen, so every state is visible at once</h4>
 <div class="sg-row">
-<span><button class="sg-btn" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--space-2)">default</span></span>
-<span><button class="sg-btn is-hover" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--space-2)">hover</span></span>
-<span><button class="sg-btn is-active" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--space-2)">active</span></span>
-<span><button class="sg-btn is-disabled" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--space-2)">disabled</span></span>
-<span><button class="sg-btn is-focus" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--space-2)">focus</span></span>
+<span><button class="sg-btn" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--s-1)">default</span></span>
+<span><button class="sg-btn is-hover" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--s-1)">hover</span></span>
+<span><button class="sg-btn is-active" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--s-1)">active</span></span>
+<span><button class="sg-btn is-disabled" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--s-1)">disabled</span></span>
+<span><button class="sg-btn is-focus" type="button">Catalog</button><span class="sg-caption" style="display:block; margin-top: var(--s-1)">focus</span></span>
 </div>
 <h4>Live, so the real states can be felt</h4>
 <div class="sg-row">
@@ -753,25 +842,22 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <button class="sg-btn" type="button" disabled>Catalog</button>
 <a class="sg-btn" href="#buttons">Catalog</a>
 </div>
-<p class="sg-caption">One primary action per page and it is the only accent fill. Hover and active both use the hover fill, because every third green step is rejected: <code>#15803d</code> measures 3.56:1 behind a 16px label, below the 4.5:1 text floor. The disabled treatment is an <strong>addition</strong> to docs/DESIGN.md, which specifies no disabled state: it is a neutral fill with a measured boundary rather than an opacity fade, because opacity would drag the fill below the 3:1 non-text floor. It is raised with the owner rather than folded silently into the contract.</p>
+<p class="sg-caption">One primary action per page, and its fill is ink: a button is a black rectangle because a button is not news. Hover and active both use the ink-2 step, because a coloured hover would spend the signal colour on something that is not a fault. The disabled state is a neutral fill with a measured boundary rather than an opacity fade, because opacity would drag the fill below the 3:1 non-text floor.</p>
 <dl class="sg-kv">
-<dt>--cta-bg</dt><dd>${code(resolve(VALUE.get("--cta-bg")))} ${r2(resolve(VALUE.get("--cta-bg")), GROUNDS.page)}:1 against the page ground as a fill</dd>
-<dt>--cta-fg</dt><dd>${code(resolve(VALUE.get("--cta-fg")))} ${r2(resolve(VALUE.get("--cta-fg")), resolve(VALUE.get("--cta-bg")))}:1 on the fill</dd>
-<dt>--cta-bg-hover</dt><dd>${code(resolve(VALUE.get("--cta-bg-hover")))} ${r2(resolve(VALUE.get("--cta-bg-hover")), GROUNDS.page)}:1 against the page ground</dd>
-<dt>--cta-bg-disabled</dt><dd>${code(resolve(VALUE.get("--cta-bg-disabled")))} fill, with a ${r2(resolve(VALUE.get("--cta-border-disabled")), resolve(VALUE.get("--cta-bg-disabled")))}:1 boundary</dd>
-<dt>--cta-fg-disabled</dt><dd>${code(resolve(VALUE.get("--cta-fg-disabled")))} ${r2(resolve(VALUE.get("--cta-fg-disabled")), resolve(VALUE.get("--cta-bg-disabled")))}:1 on the inert fill</dd>
+<dt>--action</dt><dd>${code(resolve(VALUE.get("--action")))} fill ${ratioOn("light", "--action-label", "--action").toFixed(2)}:1 behind its label</dd>
+<dt>--action-label</dt><dd>${code(resolve(VALUE.get("--action-label")))} ${ratioOn("light", "--action-label", "--action-hover").toFixed(2)}:1 on the hover fill</dd>
 </dl>
 </div>
 
 <h3 id="links">Links, in three states</h3>
 <div class="sg-specimen">
 <div class="sg-row">
-<span><a class="sg-link" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--space-2)">default, underlined at 1px</span></span>
-<span><a class="sg-link is-hover" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--space-2)">hover, 2px at a 3px offset</span></span>
-<span><a class="sg-link is-focus" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--space-2)">focus</span></span>
+<span><a class="sg-link" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--s-1)">default, underlined at 1px</span></span>
+<span><a class="sg-link is-hover" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--s-1)">hover, 2px at a 3px offset</span></span>
+<span><a class="sg-link is-focus" href="#links">Install the artifact</a><span class="sg-caption" style="display:block; margin-top: var(--s-1)">focus</span></span>
 </div>
-<p class="sg-caption">Links are underlined in the accent, because colour is never the only marker of a link. Hover changes the underline thickness and nothing else: the hover colour measures 4.44:1 as text on a raised ground, below the 4.5:1 that link text needs, so it is never link text. Text selection uses the accent with the inverted label at 7.83:1, where white on the accent would be 2.18:1.</p>
-<p style="max-width: var(--layout-measure)">A sentence with <a class="sg-link" href="#links">a link inside it</a>, to show that the underline never touches a descender and that the 24 by 24 pixel hit area exception for links inside a sentence does not make the link the only way to reach its destination.</p>
+<p class="sg-caption">Links are ink and underlined, because colour is never the only marker of a link and a link is never the signal. Hover changes the underline thickness and nothing else. A visited link takes the third ink tier, which is this sheet's deliberate replacement for the browser's violet.</p>
+<p style="max-width: var(--w-measure)">A sentence with <a class="sg-link" href="#links">a link inside it</a>, to show that the underline never touches a descender and that the 24 by 24 pixel hit area exception for links inside a sentence does not make the link the only way to reach its destination.</p>
 </div>
 
 <h3 id="controls">Form controls</h3>
@@ -798,27 +884,27 @@ ${[["--radius-container", "Anything whose corner encloses a region a reader read
 <label class="sg-field" for="sg-demo-disabled" style="margin-top:0"><span>Search by name, disabled</span><input class="sg-input" id="sg-demo-disabled" name="demo-disabled" type="search" value="demo" disabled></label>
 <label class="sg-field" for="sg-demo-select-disabled" style="margin-top:0"><span>Kind, disabled</span><select class="sg-select" id="sg-demo-select-disabled" name="demo-select-disabled" disabled><option>skill</option></select></label>
 </div>
-<p class="sg-caption">The input boundary is deliberately one ramp step brighter than the separator: a control the reader can act on outranks a rule between two rows. There is no placeholder text anywhere, in the HTML sense or the copy sense.</p>
+<p class="sg-caption">The input's boundary is the strongest rule in the sheet, because a control the reader can act on outranks a rule between two rows. There is no placeholder text anywhere, in the HTML sense or the copy sense.</p>
 </div>
 
 <h3 id="matrix">Installed matrix</h3>
-<p>Columns: Artifact, Harness, State, Origin, Path. The state vocabulary is closed: symlink, copy, missing, drift. Each state cell carries a 10px mark plus the word, so colour is redundant. Origin is its own column, and a foreign artifact is neutral, never red: someone else's artifact is not a defect.</p>
+<p>Columns: Artifact, Harness, State, Origin, Path. The state vocabulary is closed to the five words below, and each state cell carries a 10px mark plus the word, so colour is redundant. Origin is its own column, and a foreign artifact is neutral, never red: someone else's artifact is not a defect.</p>
 <div class="sg-scroll" tabindex="0" role="region" aria-label="Installed artifacts">
 <table class="sg-matrix">
-<caption class="sg-caption" style="text-align:left; color: var(--text-muted); padding: var(--space-2) var(--space-3)">A snapshot taken by the machine that exported this site. Exported pages render the path relative to the home directory.</caption>
+<caption class="sg-caption" style="text-align:left; color: var(--ink-3); padding: var(--s-1) var(--cell-pad-x)">A snapshot taken by the machine that exported this site. Exported pages render the path relative to the home directory.</caption>
 <thead><tr><th scope="col">Artifact</th><th scope="col">Harness</th><th scope="col">State</th><th scope="col">Origin</th><th scope="col">Path</th></tr></thead>
 <tbody>
 ${matrixBody}
 </tbody>
 </table>
 </div>
-<p class="sg-caption">The region scrolls horizontally below 768px instead of collapsing the table, and it carries the focus ring like any other control so a keyboard reader can scroll it. There is no sticky header, no fixed footer and no overlay: a focused cell is never covered.</p>
+<p class="sg-caption">The region scrolls horizontally below 899px, where the table transposes into a stack of labelled rows instead of collapsing a column. It carries the focus ring like any other control, so a keyboard reader can scroll it. There is no sticky header, no fixed footer and no overlay: a focused cell is never covered.</p>
 
 <h3>Matrix, empty</h3>
 <div class="sg-empty">
 <p class="sg-empty-sentence">No artifacts are installed in any harness root on this machine.</p>
 </div>
-<p class="sg-caption">The table is not rendered at all. A header-only table reads as a broken page and is banned. In served mode one plain sentence naming the install command follows, and the empty state carries no accent and no red.</p>
+<p class="sg-caption">The table is not rendered at all. A header-only table reads as a broken page and is banned. In served mode one plain sentence naming the install command follows, and the empty state carries no signal colour and no red.</p>
 
 <h3 id="results">Catalog result rows</h3>
 <div class="sg-specimen">
@@ -848,8 +934,8 @@ ${matrixBody}
 <span class="sg-result-axis"><span class="sg-axis-name">Signed:</span> <span class="sg-axis-word">no attestation</span></span>
 </div>
 </div>
-<p class="sg-caption">One row per artifact, one link per row, four axes as four separate inline elements and no axis dropped. The digest in a list is a handle for telling two entries apart, never the value a reader verifies against: the visible ellipsis is what says so, and the artifact card prints all 64 characters. A state word in the red family is legal here only for a failed state, and it uses the drift text colour because the row sits on a raised ground. A broken artifact is never dropped from the list, because a list that silently omits an entry is a false statement about the machine.</p>
-<p class="sg-caption">Result count above the rows, at step -1: <span class="sg-state-line">12 artifacts match.</span></p>
+<p class="sg-caption">One row per artifact, one link per row, four axes as four separate inline elements and no axis dropped. The digest in a list is a handle for telling two entries apart, never the value a reader verifies against: the visible ellipsis is what says so, and the artifact card prints all 64 characters. A state word in the signal colour is legal here only for a failed state, and it uses the fault colour because the row sits on the raised ground. A broken artifact is never dropped from the list, because a list that silently omits an entry is a false statement about the machine.</p>
+<p class="sg-caption">Result count above the rows, at the caption step: <span class="sg-state-line">12 artifacts match.</span></p>
 </div>
 
 <h3 id="axes">Trust axes</h3>
@@ -865,8 +951,8 @@ ${AXIS_GROUPS.map((g) => `<h4>${esc(g.title)}</h4>\n<div class="sg-specimen">\n$
 </ul>
 
 <h3 id="vocabulary">Axis vocabulary, closed</h3>
-<p>Eleven state phrases exist. A page may not invent a twelfth, and it may not replace a phrase with a colour.</p>
-<div class="sg-scroll" tabindex="0" role="region" aria-label="Closed vocabulary">
+<p>Eleven axis phrases exist. A page may not invent a twelfth, and it may not replace a phrase with a colour.</p>
+<div class="sg-scroll" tabindex="0" role="region" aria-label="Closed axis vocabulary">
 <table class="sg-table">
 <caption>Every phrase, with the mark and the boundary it ships with.</caption>
 <thead><tr><th scope="col">Axis</th><th scope="col">Phrase, with its mark</th><th scope="col">Boundary and note</th></tr></thead>
@@ -877,6 +963,19 @@ ${vocabularyRows}
 </div>
 <p class="sg-caption">An unreached axis is the honest default in this product, not an error: an unrun scan and an unstated signature are the normal case, not a fault to be fixed. Their marks and words are neutral, and the word error appears nowhere near them. The signed axis has no failed state, because the hub verifies the source's claim and never makes one.</p>
 
+<h3 id="states">State vocabulary, closed</h3>
+<p>Five install states exist, and they are the matrix's whole vocabulary. A sixth word is a defect, and no state is carried by colour alone: every mark is printed beside its word.</p>
+<div class="sg-scroll" tabindex="0" role="region" aria-label="Closed state vocabulary">
+<table class="sg-table">
+<caption>Every state, with its mark and what it asserts. Two of the five take the signal colour, and both mean a person is needed.</caption>
+<thead><tr><th scope="col">State</th><th scope="col">What it asserts</th><th scope="col">Mark</th></tr></thead>
+<tbody>
+${stateCells}
+</tbody>
+</table>
+</div>
+<p class="sg-caption">A shadowed row is not drift: the bytes on disk are the ones a lock entry records, and a second entry claims the same name. An unreadable row is not missing: nothing was read, so nothing can be stated, and the page prints that instead of guessing. The three neutral states never take the signal colour, because nothing about them needs a person.</p>
+
 <h3 id="notices">Notices</h3>
 <div class="sg-specimen">
 <div class="sg-notice">
@@ -885,7 +984,7 @@ ${vocabularyRows}
 <div class="sg-notice">
 <p><span class="sg-notice-word">missing</span> The recorded file is no longer in the target. <a class="sg-link" href="#matrix">Installed matrix</a></p>
 </div>
-<p class="sg-caption">One bordered notice above the handoff block. A 1px full border on all four sides, never a thick left bar. The state word is always present, so colour is redundant.</p>
+<p class="sg-caption">One bordered notice above the handoff block. A one-pixel full border on all four sides in the fault colour, never a thick left bar. The state word is always present, so colour is redundant.</p>
 </div>
 
 <h3 id="handoff">Handoff block</h3>
@@ -907,7 +1006,7 @@ ${vocabularyRows}
 <h3 id="artifact">Artifact card</h3>
 <div class="sg-specimen">
 <p class="sg-caption" style="margin-top:0"><a class="sg-link" href="#results">Catalog</a></p>
-<h4 style="font-size: var(--font-size-h1); line-height: var(--line-height-h1); letter-spacing: var(--tracking-h1); margin-top: var(--space-4)">demo-skill</h4>
+<h4 style="font-size: var(--px-44); line-height: var(--lh-44); letter-spacing: var(--tr-44); margin-top: var(--s-3)">demo-skill</h4>
 <p class="sg-caption">Kind <span class="sg-mono">skill</span>, version <span class="sg-mono">1.4.0</span>, licence <span class="sg-mono">Apache-2.0</span></p>
 <div class="sg-handoff">
 <p class="sg-handoff-command">installagents install ~/.agents/skills/demo --confirm</p>
@@ -945,7 +1044,7 @@ ${vocabularyRows}
 <div class="sg-empty">
 <p class="sg-state-line">0 artifacts, 0 harnesses, 0 drifted</p>
 </div>
-<p class="sg-caption">An empty state never carries the accent and never carries red: emptiness is not failure, and the page does not spend its alarm colour on a normal state. A list is not rendered at all when it would be empty; no header-only table, no zero-row table, and no filter form in exported mode.</p>
+<p class="sg-caption">An empty state never takes the signal colour: emptiness is not failure, and the page does not spend its alarm colour on a normal state. A list is not rendered at all when it would be empty; no header-only table, no zero-row table, and no filter form in exported mode.</p>
 </div>
 
 <h3 id="errors">Error presentations</h3>
@@ -964,7 +1063,7 @@ ${vocabularyRows}
 
 <h3>Footer</h3>
 <div class="sg-specimen">
-<footer class="sg-footer" style="margin-top:0; border-top: var(--table-border-width) solid var(--table-border); padding-bottom: 0">
+<footer class="sg-footer" style="margin-top:0; border-top: 1px solid var(--rule); padding-bottom: 0">
 <p><span>Apache-2.0</span><span>No analytics, no cookies, no network calls.</span><a class="sg-link" href="#results">llms.txt</a></p>
 </footer>
 <p class="sg-caption">One line. No version number, no build stamp, no copyright year. The page's own footer at the end of this document is the same component, not a second copy of the markup.</p>
@@ -978,15 +1077,15 @@ ${vocabularyRows}
 <caption>The whole motion budget.</caption>
 <thead><tr><th scope="col">Motion</th><th scope="col">Token</th><th scope="col">Duration</th><th scope="col">Easing</th><th scope="col">Property</th></tr></thead>
 <tbody>
-<tr><td>Link underline on hover</td><td>${code("--motion-underline")}</td><td class="sg-num">${esc(resolve(VALUE.get("--motion-underline")))}</td><td>${code(resolve(VALUE.get("--motion-ease")))}</td><td><code>text-decoration-thickness</code></td></tr>
-<tr><td>Control fill on hover and active</td><td>${code("--motion-fill")}</td><td class="sg-num">${esc(resolve(VALUE.get("--motion-fill")))}</td><td>${code(resolve(VALUE.get("--motion-ease")))}</td><td><code>background-color</code></td></tr>
-<tr><td>Border and mark colour on a state change</td><td>${code("--motion-state")}</td><td class="sg-num">${esc(resolve(VALUE.get("--motion-state")))}</td><td>${code(resolve(VALUE.get("--motion-ease")))}</td><td><code>border-color</code>, <code>background-color</code></td></tr>
+<tr><td>Link underline on hover</td><td>${code("--dur-1")}</td><td class="sg-num">${esc(resolve(VALUE.get("--dur-1")))}</td><td>${code(resolve(VALUE.get("--ease")))}</td><td><code>text-decoration-thickness</code></td></tr>
+<tr><td>Control fill on hover and active</td><td>${code("--dur-1")}</td><td class="sg-num">${esc(resolve(VALUE.get("--dur-1")))}</td><td>${code(resolve(VALUE.get("--ease")))}</td><td><code>background-color</code></td></tr>
+<tr><td>Border and mark colour on a state change</td><td>${code("--dur-2")}</td><td class="sg-num">${esc(resolve(VALUE.get("--dur-2")))}</td><td>${code(resolve(VALUE.get("--ease")))}</td><td><code>border-color</code>, <code>background-color</code></td></tr>
 <tr><td>Focus ring appearing</td><td class="sg-caption">no duration token, by design</td><td class="sg-num">0ms</td><td>none</td><td>drawn instantly, never faded in</td></tr>
 </tbody>
 </table>
 <div class="sg-specimen">
 <p style="margin-top:0"><span class="sg-motion-demo">Hover me, with reduced motion off</span></p>
-<p class="sg-caption">Under <code>@media (prefers-reduced-motion: reduce)</code> every transition duration collapses to 0.01ms. The two semantic durations are collapsed and the three component duration tokens alias them, so they collapse with them: a custom property resolves at use time. A universal rule with zero specificity carries the guarantee for anything authored later, and it uses <code>!important</code> because an authored class rule would otherwise beat it. Structure, colour and meaning are identical: nothing moves and nothing fades.</p>
+<p class="sg-caption">Under <code>@media (prefers-reduced-motion: reduce)</code> both semantic durations are restated as ${code("--dur-0")} (${esc(resolve(VALUE.get("--dur-0")))}), and the component duration tokens alias them, so they collapse with them: a custom property resolves at use time. A universal rule with zero specificity carries the guarantee for anything authored later, and it uses <code>!important</code> because an authored class rule would otherwise beat it. Structure, colour and meaning are identical: nothing moves and nothing fades.</p>
 </div>
 </section>
 
@@ -994,10 +1093,11 @@ ${vocabularyRows}
 <h2>How to check this page</h2>
 <ol>
 <li><strong>No script, no network.</strong> The document contains no script element, no resource-loading CSS function, no remote stylesheet reference and no absolute address carrying a protocol scheme. Opening it from the filesystem issues one request for the document itself and nothing else.</li>
-<li><strong>Byte-identical tokens.</strong> The inlined block between the duplication notice and <code>END OF INLINED TOKENS</code> is byte for byte the layer blocks, the base rules and the reduced-motion block of <code>packages/web/src/tokens.css</code>.</li>
-<li><strong>Contrast.</strong> Recompute every ratio above from the two hex values with the WCAG relative luminance formula. No non-text boundary falls below 3:1 on either ground and no text pairing below 4.5:1.</li>
+<li><strong>Byte-identical tokens.</strong> The inlined block between the duplication notice and <code>END OF INLINED TOKENS</code> is byte for byte the three layer blocks and the restatements of <code>packages/web/src/tokens.css</code>.</li>
+<li><strong>Three distinct layers.</strong> ${TOKENS.primitive.length} primitive, ${TOKENS.semantic.length} semantic and ${TOKENS.component.length} component declarations, read from three different blocks of one file. The renderer refuses to write the page when two markers resolve to the same block or the same token set, because three equal counts would then agree with each other and measure nothing.</li>
+<li><strong>Contrast, in both themes.</strong> Recompute every ratio above from the two hex values with the WCAG relative luminance formula. No non-text boundary falls below 3:1 on any ground and no text pairing below 4.5:1, in either theme.</li>
 <li><strong>Four axes.</strong> Every axis group on this page contains four elements, each with its own state word and its own evidence text, and no element summarises the other three.</li>
-<li><strong>States present.</strong> Buttons in five states, links in three, inputs in three, the matrix with symlink, copy, missing, drift and a foreign row, the trust axis in filled, unfilled, failed and missing-evidence states, all eleven state phrases, both notices, the handoff block and its foreign form, and four empty states.</li>
+<li><strong>States present.</strong> Buttons in five states, links in three, inputs in three, the matrix with all five state words plus a foreign row, the trust axis in filled, unfilled, failed and missing-evidence states, all eleven axis phrases, both notices, the handoff block and its foreign form, and four empty states.</li>
 <li><strong>Dashes and language.</strong> No U+2014, no U+2013, and no Cyrillic code point.</li>
 <li><strong>Keyboard.</strong> Tab from the top: the first stop is the skip link, every subsequent stop is visible and ringed, the matrix scroll region is reachable, and nothing obscures a focused element.</li>
 </ol>
@@ -1072,7 +1172,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     reportDrift(run, relative(root, STYLEGUIDE_PATH), html);
   } else if (flag === "--stdout") {
     // See the same branch in generate-tokens.mjs: exiting beside the write instead of after it
-    // truncated a piped stream at one buffer — 65536 of 217490 bytes — while still reporting success.
+    // truncated a piped stream at one buffer while still reporting success.
     await new Promise((flushed) => process.stdout.write(html, flushed));
     process.exit(0);
   } else if (flag) {

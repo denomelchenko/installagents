@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Allowed, WRITE_VERBS, askDoor, type WriteRequest } from "../src/authorise.js";
+import { Allowed, WRITE_VERBS, askDoor, authorizeCommand, writeAllowed, type WriteRequest } from "../src/authorise.js";
 import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../src/grant.js";
 
 const request: WriteRequest = {
@@ -22,6 +22,7 @@ const grantFor = (sources: string[], over: Partial<Grant> = {}): Grant => ({
   operations: ["install", "update"],
   expiresAt: null,
   grantedAt: "2026-10-29T00:00:00.000Z",
+  projectRoot: null,
   ...over,
 });
 const write = (source: string, targets: string[] = ["codex"], verb: WriteRequest["verb"] = "install"): WriteRequest => ({
@@ -49,7 +50,7 @@ describe("askDoor", () => {
     expect(answer.by).toBe("confirmation");
   });
   it("lists every writing verb in the order the usage line names them", () => {
-    expect([...WRITE_VERBS]).toEqual(["install", "remove", "repair", "update"]);
+    expect([...WRITE_VERBS]).toEqual(["install", "remove", "repair", "update", "prune"]);
   });
   it("mints an answer only through the door", () => {
     const answer = askDoor(request, { confirmed: true });
@@ -57,8 +58,54 @@ describe("askDoor", () => {
     // The guard is the compiler: make the constructor public and this directive becomes unused,
     // which fails `pnpm typecheck`. The runtime tail only keeps the case from being empty.
     // @ts-expect-error -- a private constructor cannot be called from outside the module
-    const forged = (): Allowed => new Allowed();
+    const forged = (): Allowed => new Allowed("confirmation", request);
     expect(forged).not.toBe(answer);
+  });
+
+  // S1.11: `Allowed` was minted and read by nobody. The true claim is narrower than the old one:
+  // `writeAllowed` is the one way a write that goes through it can be built, and its argument is the
+  // answer — a refusal, or a request that never met the door, has nothing it may pass. A verb that
+  // calls `rmSync` itself bypasses all of this and compiles; only review and the tests catch that.
+  it("lets nothing but the door's answer start a write", () => {
+    const answer = askDoor(request, { confirmed: true });
+    expect(answer.allowed).toBe(true);
+    if (!answer.allowed) return;
+    // The answer carries the preview it was asked about, which is what a surface renders (S1.5).
+    expect(answer.preview).toEqual(request);
+    expect(writeAllowed(answer, (allowed) => allowed.preview.name)).toBe("alpha");
+
+    const refusal = askDoor(request, { confirmed: false, grant: null });
+    // @ts-expect-error -- a refusal is not an answer: only `Allowed` reaches a write
+    const refusedWrite = (): number => writeAllowed(refusal, () => 0);
+    // @ts-expect-error -- a request is not an answer either: nobody has allowed it
+    const unaskedWrite = (): number => writeAllowed(request, () => 0);
+    expect(refusal.allowed).toBe(false);
+    expect(refusedWrite).toBeTypeOf("function");
+    expect(unaskedWrite).toBeTypeOf("function");
+  });
+});
+
+// S1.14: the command is only a fix if `authorize` would run it. It requires an existing *directory*
+// as its source, so a path that is a file, or is gone, has no command to print.
+describe("authorizeCommand", () => {
+  it("mints a command only for a source authorize would accept", () => {
+    const dir = tempDir();
+    const file = join(dir, "not-a-directory");
+    writeFileSync(file, "x");
+    expect(authorizeCommand({ ...request, source: dir })).toContain(`--source ${dir} `);
+    expect(authorizeCommand({ ...request, source: file })).toBeNull();
+    expect(authorizeCommand({ ...request, source: join(dir, "gone") })).toBeNull();
+  });
+
+  // A project grant is filed under the directory `authorize` runs in, so a project-scope line that
+  // named no project would grant whatever checkout the person happens to be in.
+  it("moves a project-scope command to its project, and none at all without one", () => {
+    const source = tempDir();
+    const project = tempDir();
+    const command = authorizeCommand({ ...request, source, scope: "project" }, { projectRoot: project });
+    // `shellWord` quotes only what the shell would split, so a plain temp path stays bare.
+    expect(command).toBe(`cd ${canonical(project)} && installagents authorize --source ${source} --targets openhands --operations install --scope project`);
+    expect(authorizeCommand({ ...request, source, scope: "project" })).toBeNull();
   });
 });
 

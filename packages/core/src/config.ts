@@ -67,6 +67,17 @@ function jsonBody(before: string | null, site: ConfigSite, name: string, value: 
 
 const header = (key: string, name: string): string => `[${key}.${name}]`;
 
+/**
+ * A TOML table header names this one entry. A key with no dot may be written bare; TOML.stringify
+ * quotes anything else, so both spellings address the same key and both have to be found (C2.5).
+ */
+function sameHeader(line: string, key: string, name: string): boolean {
+  if (line === `[${key}.${name}]` || line === `[${key}."${name}"]` || line === `["${key}".${name}]` || line === `["${key}"."${name}"]`) return true;
+  // `[a.b]` with a dotted part is a nested table, so the bare form is only accepted when nothing in the
+  // line could be a second level: the exact literal comparison above already covers the plain case.
+  return false;
+}
+
 // @iarna/toml's shipped typings refuse a plain object whose leaves are unknown; the caller passes a
 // JSON object at runtime, so the cast states what the writer already knows.
 const tomlBlock = (site: ConfigSite, name: string, value: unknown): string =>
@@ -80,7 +91,11 @@ function tomlBody(before: string, site: ConfigSite, name: string, value: unknown
   const lines = before.split(/\r?\n/);
   const kept = lines.join(eol);   // identical to `before` for a file with one ending; normalises a mixed one
   const block = (): string[] => tomlBlock(site, name, value).split("\n");
-  const start = lines.findIndex((line) => line.trim() === header(site.key, name));
+  // C2.5: `TOML.stringify` quotes a key containing a dot, so the block it writes is
+  // `[mcp_servers."my.server"]` while `header()` spells `[mcp_servers.my.server]`. Comparing the two
+  // forms verbatim meant the writer's own entry was invisible to the reader: `remove` was a no-op with
+  // exit 0 and `repair` appended a second block. One accepted form covers both.
+  const start = lines.findIndex((line) => sameHeader(line.trim(), site.key, name));
   if (start === -1) {
     if (remove) return before;
     const lead = before === "" || before.endsWith("\n") ? "" : eol;
