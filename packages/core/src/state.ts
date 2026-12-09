@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Scope } from "./adapter.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import { isInstant } from "./lock.js";
+import { canonical, readGrant, type Grant } from "./grant.js";
 import { dirname } from "node:path";
 
 /**
@@ -141,4 +143,20 @@ export function lockPath(surface: Surface, scope: Scope): string {
 
 export function statePath(surface: Surface, scope: Scope): string {
   return join(stateRoot(surface, scope), "state.json");
+}
+
+/**
+ * A project grant is the user root's record, not the project's: a permission sitting inside the
+ * project would be a permission the project grants itself, so a clone would arrive carrying it
+ * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
+ */
+export function grantPath(surface: Surface, scope: Scope): string {
+  if (scope === "user") return join(stateRoot(surface, "user"), "grant.json");
+  const key = createHash("sha256").update(canonical(surface.projectRoot)).digest("hex").slice(0, 12);
+  return join(stateRoot(surface, "user"), "projects", `${key}.json`);
+}
+
+/** The grant that authorises a write in this scope; a project grant must name this project. */
+export function readScopeGrant(surface: Surface, scope: Scope): Grant | null {
+  return readGrant(grantPath(surface, scope), scope === "project" ? canonical(surface.projectRoot) : null);
 }

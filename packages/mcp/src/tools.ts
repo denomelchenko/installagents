@@ -4,15 +4,15 @@ import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
-import { readState } from "../../core/src/state.js";
+import { readScopeGrant, readState } from "../../core/src/state.js";
 import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
-import { readScopeGrant, runCli } from "../../cli/src/index.js";
+import { runCli } from "../../cli/src/index.js";
 import { stateRoot } from "../../core/src/state.js";
-import { readRoots, verify } from "../../core/src/usecases.js";
+import { diagnose, readRoots, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -268,7 +268,18 @@ export function createHubTools(deps: HubDeps) {
         return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: out.join("; ") || `verify exited ${answer.code}` }, lines: out };
       }
       case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
-      case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${exit}` }, lines }; }
+      case "hub_doctor": {
+        // A3.1: the findings come from the same use case `doctor` answers from, so the tool and the
+        // verb cannot disagree — and a damaged record is a sentence here, not a CLI exit code.
+        let answer: { code: number; lines: string[] };
+        try {
+          answer = diagnose(adapters, deps, readRoots(deps), "all");
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
+        }
+        return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
+      }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
   }
