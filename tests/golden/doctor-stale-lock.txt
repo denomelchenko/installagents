@@ -1,0 +1,14 @@
+$ installagents doctor
+--- stdout ---
+grant (user): none; every write needs --confirm
+grant (project): none; every write needs --confirm
+writer lock: $FIXTURE/doctor-stale-lock/home/.installagents/lock.json.writer pid 999999 stale - a killed writer left it; the next install in this base clears it
+directory (user): mode 0755 is wider than 0700; chmod 700 $FIXTURE/doctor-stale-lock/home/.installagents
+symlink 0
+copy 0
+missing 0
+drift 0
+unreadable 0
+--- stderr ---
+
+--- exit code: 1
