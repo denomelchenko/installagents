@@ -82,7 +82,6 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
   return files;
 }
 
-/** One digest for a tree, used by install and by every reader of the installed copy. */
 /**
  * Whether this destination is the hub's to replace, and what a replacement costs (`D-93`, 2026-12-08).
  *
@@ -122,6 +121,7 @@ export function assertOwnedTarget(
   };
 }
 
+/** One digest for a tree, used by install and by every reader of the installed copy. */
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))

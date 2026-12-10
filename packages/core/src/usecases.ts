@@ -2,15 +2,14 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs
 import { basename, delimiter, join } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeRecord } from "./store.js";
 import { readStoredServer } from "./manifest.js";
-import { ConfigError, readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
+import { readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
 import { askDoor, grantedLineFor, refusalLinesFor, writeAllowed } from "./authorise.js";
-import { LockError, assertArtifactName, assertDirectChild, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
+import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
 import { RecordError, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
-import { WRITER, holderAlive } from "./lock.js";
 
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -281,7 +280,17 @@ export async function remove(
     if (!(error instanceof LockError)) throw error;
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
-  const entry = (readLock(lockPath(surface, scope)) ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
+  // A lock that will not parse is a refusal, not a defect: both callers read this file before they
+  // dispatch, and a third surface must get the same sentence rather than a stack (D-34's shape).
+  let lock: Lockfile | null;
+  try {
+    lock = readLock(lockPath(surface, scope));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [(error as Error).message] };
+  }
+  const entry = (lock ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
 
   // A config destination is the file itself, not a child of a skills root, so the directory branch
@@ -301,7 +310,7 @@ export async function remove(
   try {
     state = readState(statePath(surface, scope));
   } catch (error) {
-    if (!(error instanceof RecordError)) throw error;   // imported below via state.ts
+    if (!(error instanceof RecordError)) throw error;   // a record the store cannot read is a sentence, not a defect
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
   // Every destination is validated before the first delete, so a refused name cannot leave a

@@ -18,16 +18,20 @@ import { StoreError } from "./store.js";
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
 
 /**
- * What a named refusal exits with, or `null` when the error is not ours and must keep climbing to
- * `main`, which rethrows it so the process exits 1 with its stack instead of dressing a defect as a
- * refusal (S1.9, S1.14; `D-32`, 2026-12-10).
+ * The refusals the hub names. Anything else is a defect, and it belongs to `main`, which rethrows it
+ * so the process still exits 1 with its stack instead of dressing a bug as a refusal (S1.9, S1.14).
  *
- * Six classes are ours. A use case answers with a code, so it needs one answer to "what does this
- * refusal exit with" rather than the eleven inline translations the CLI carries today.
+ * One list, read by `exitFor` and by the CLI's `named` — a seventh refusal is typed here once
+ * (`D-32`, 2026-12-10; `A3.3` adds the journal's write error, which is exactly this list).
  */
+const NAMED_ERRORS = [StoreError, RecordError, LockError, GrantError, ManifestError, ConfigError] as const;
+
+/** Whether the hub named this error, so a verb may phrase it and a person can act on the sentence. */
+export function isNamedError(error: unknown): error is Error & { message: string } {
+  return NAMED_ERRORS.some((kind) => error instanceof kind);
+}
+
+/** What a named refusal exits with, or `null` when the error is not ours and must keep climbing. */
 export function exitFor(error: unknown): number | null {
-  return error instanceof StoreError || error instanceof RecordError || error instanceof LockError
-    || error instanceof GrantError || error instanceof ManifestError || error instanceof ConfigError
-    ? EXIT.needsHuman
-    : null;
+  return isNamedError(error) ? EXIT.needsHuman : null;
 }

@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
 import { assertNoDates, type Lockfile } from "../src/lock.js";
+import { EXIT, exitFor, isNamedError } from "../src/exit.js";
+import { StoreError } from "../src/store.js";
+import { ConfigError } from "../src/config.js";
+import { GrantError } from "../src/grant.js";
+import { LockError } from "../src/lock.js";
+import { ManifestError } from "../src/manifest.js";
 
 const statePath = (): string => join(mkdtempSync(join(tmpdir(), "state-")), "state.json");
 const AT = "2026-10-18T09:00:00.000Z";
@@ -93,5 +99,23 @@ describe("user state", () => {
     expect(() => readState(path)).toThrow(RecordError);
     expect(() => readState(path)).toThrow(/EACCES/);
     chmodSync(path, 0o600);
+  });
+});
+
+// D-32: one list of the refusals the hub names. A seventh class is typed once, and the CLI's `named`
+// reads this answer instead of retyping it — the split `A3.3` would otherwise reopen silently.
+describe("named refusals", () => {
+  it("answers exit 5 for every class the hub names", () => {
+    for (const error of [new StoreError("x"), new RecordError("x"), new LockError("x"), new GrantError("x"), new ManifestError("x"), new ConfigError("x")]) {
+      expect(exitFor(error)).toBe(EXIT.needsHuman);
+      expect(isNamedError(error)).toBe(true);
+    }
+  });
+
+  it("answers null for a defect, so main rethrows it with its stack", () => {
+    expect(exitFor(new Error("boom"))).toBe(null);
+    expect(exitFor(new TypeError("boom"))).toBe(null);
+    expect(exitFor("not even an error")).toBe(null);
+    expect(isNamedError(new Error("boom"))).toBe(false);
   });
 });

@@ -7,8 +7,8 @@ import { diagnose, expectedEntries as coreExpectedEntries, interruptedTemps, lis
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
-import { EXIT } from "../../core/src/exit.js";
-import { WRITE_VERBS, askDoor, authorizeCommand, grantTag as coreGrantTag, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
+import { EXIT, isNamedError } from "../../core/src/exit.js";
+import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -28,13 +28,11 @@ export interface CliDeps {
 export { EXIT } from "../../core/src/exit.js";
 
 /**
- * Whether the hub named this error, so a verb may phrase it and a person can act on the sentence.
- * Only these six are ours: anything else is a defect, and it belongs to `main`, which rethrows it so
- * the process still exits 1 with its stack instead of dressing a bug as a refusal (S1.9, S1.14).
+ * Whether the hub named this error — core's one list (`isNamedError`), so a seventh refusal is typed
+ * once. Anything else is a defect and belongs to `main`, which rethrows it (S1.9, S1.14).
  */
 function named(error: unknown): error is Error {
-  return error instanceof StoreError || error instanceof RecordError || error instanceof LockError
-    || error instanceof GrantError || error instanceof ManifestError || error instanceof ConfigError;
+  return isNamedError(error);
 }
 
 /**
@@ -193,8 +191,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       throw error;
     }
   };
-    /** How a grant is named in one line — core's `grantTag`, which also names the project it binds. */
-  const grantTag = (which: Scope, value: Grant | null): string => coreGrantTag(which, value);
   /** What allowed a write that was not confirmed, printed by the caller (core returns the sentence). */
   const grantedLine = (answer: Allowed, grant: Grant | null): void => {
     const line = grantedLineFor(answer, grant);
