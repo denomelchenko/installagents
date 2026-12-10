@@ -1,13 +1,16 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { delimiter, join } from "node:path";
-import type { Adapter, InstallTarget, Scope } from "./adapter.js";
-import { EXIT } from "./exit.js";
-import { StoreError, readTreeRecordAt, type TreeRecord } from "./store.js";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { basename, delimiter, join } from "node:path";
+import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
+import { EXIT, exitFor } from "./exit.js";
+import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { readStoredServer } from "./manifest.js";
-import type { Grant } from "./grant.js";
-import { WRITER, holderAlive, readLock, type Lockfile } from "./lock.js";
+import { ConfigError, readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
+import { askDoor, grantedLineFor, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { LockError, assertArtifactName, assertDirectChild, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
+import { GrantError, canonical, type Grant } from "./grant.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
+import { RecordError, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
+import { WRITER, holderAlive } from "./lock.js";
 
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -237,4 +240,244 @@ export function interruptedTemps(adapterList: readonly Adapter[], surface: Surfa
     }
   }
   return [...new Set(found)];
+}
+
+/** A verb's answer: the code the caller exits with, and the lines a person reads. */
+export interface Decision {
+  code: number;
+  lines: string[];
+}
+
+export interface RemoveRequest {
+  name: string;
+  confirmed: boolean;
+  /** `--force` is the way past a destination holding files the hub never wrote. */
+  force: boolean;
+}
+
+/**
+ * `remove`, as a use case: it takes back what the hub wrote, in both shapes — a skills copy, and a
+ * `mcp_server` registration in a harness config file.
+ *
+ * `A3.1`/`A3.6` (`D-9`): the MCP surface calls this instead of building argv, so the two surfaces
+ * cannot disagree about what a removal is. Behaviour is `index.ts:780-898` moved, not reinterpreted:
+ * the verb answers 0 or 5 only, every destination is validated before the first delete, and a
+ * refused name or a damaged record is one sentence.
+ */
+export async function remove(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: RemoveRequest,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const { name, confirmed, force } = request;
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
+
+  try {
+    assertArtifactName(name, "remove");
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  const entry = (readLock(lockPath(surface, scope)) ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
+  if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
+
+  // A config destination is the file itself, not a child of a skills root, so the directory branch
+  // does not apply and the dated state never records it.
+  if (entry.kind === "mcp_server") {
+    try { return await removeServer(adapterList, surface, scope, name, entry, confirmed); }
+    catch (error) {
+      // A held writer lock, a config the person cannot parse, a record that will not read: all named,
+      // all sentences a person can act on, none of them a stack (S1.9, S1.14).
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { code, lines: [(error as Error).message] };
+    }
+  }
+
+  let state: UserState | null;
+  try {
+    state = readState(statePath(surface, scope));
+  } catch (error) {
+    if (!(error instanceof RecordError)) throw error;   // imported below via state.ts
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  // Every destination is validated before the first delete, so a refused name cannot leave a
+  // half-removal behind.
+  const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];
+  for (const id of entry.targets) {
+    const adapter = byId(id);
+    if (!adapter) continue;
+    for (const target of adapter.targets(scope, opts)) {
+      const dest = join(target.base, name);
+      try {
+        assertDirectChild(target.base, dest);
+      } catch (error) {
+        if (!(error instanceof LockError)) throw error;
+        return { code: EXIT.needsHuman, lines: [error.message] };
+      }
+      // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
+      // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
+      const recorded = ownership(state, dest) === "hub";
+      const matchesLock = !recorded && existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
+      if (existsSync(dest) && !recorded && !matchesLock) {
+        return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+      }
+      destinations.push({ adapter, target, dest });
+    }
+  }
+  // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact never
+  // named is the person's now, and deleting it would take their work with no undo.
+  const removingByDigest = (() => {
+    try {
+      return new Set((new Store(join(stateRoot(surface, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
+    } catch {
+      return new Set<string>();
+    }
+  })();
+  for (const { dest } of destinations) {
+    const verdict = assertOwnedTarget(dest, entry.digest, force, removingByDigest);
+    lines.push(...verdict.lines);
+    if (!verdict.ok) return { code: EXIT.needsHuman, lines };
+  }
+  // A destination the adapters no longer list keeps its record and still reads as ours.
+  const listed = new Set(destinations.map((d) => d.dest));
+  const unreadable: string[] = [];
+  const stale = (state?.records ?? [])
+    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target))
+    .filter((r) => {
+      if (!existsSync(r.target)) return false;
+      try {
+        return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
+      } catch {
+        unreadable.push(r.target);
+        return false;
+      }
+    })
+    .map((r) => r.target);
+  for (const path of unreadable) lines.push(`skipped ${path}: it could not be read to prove it is the hub's`);
+
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    return { code: EXIT.needsHuman, lines: [...lines, error.message] };
+  }
+  const lockFile = lockPath(surface, scope);
+  // Same floor as install: the destinations are named, nothing is deleted until the call says so.
+  const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
+  if (!answer.allowed) {
+    return {
+      code: EXIT.needsHuman,
+      lines: [...lines,
+        `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+        ...refusalLinesFor(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, surface.projectRoot, { source: canonical(entry.ref) })],
+    };
+  }
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  try {
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      for (const { adapter, target, dest } of destinations) {
+        if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+        forgetTarget(statePath(surface, scope), dest);
+      }
+      for (const path of stale) {
+        rmSync(path, { recursive: true, force: true });
+        forgetTarget(statePath(surface, scope), path);
+      }
+      // C2.2: the entries are read again under the lock.
+      const current = readLock(lockFile) ?? { version: 1, entries: [] };
+      writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+    }));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [...lines, (error as Error).message] };
+  }
+  return { code: EXIT.clean, lines: [...lines, `removed ${name}`] };
+}
+
+/** The config files the lock entry's harnesses declare in this scope. Never `adapter.targets()`. */
+export function configSites(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): ConfigTarget[] {
+  return entry.targets.flatMap((id) => {
+    const site = adapterList.find((a) => a.id === id)?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
+    return site ? [site] : [];
+  });
+}
+
+/** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
+export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): { site: ConfigTarget; value: Record<string, unknown> }[] | null {
+  let server;
+  try {
+    server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    server = null;
+  }
+  if (!server) return null;
+  return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server) }));
+}
+
+/** `remove` for an `mcp_server`: one config entry per harness, and the lock entry that named them. */
+async function removeServer(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  name: string,
+  entry: LockEntry,
+  confirmed: boolean,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const expected = expectedEntries(adapterList, entry, scope, surface);
+  if (!expected) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}; reinstall it from a source before removing`] };
+  const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
+  const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
+  if (drifted.length) {
+    return {
+      code: EXIT.needsHuman,
+      lines: [
+        `not ours: ${drifted[0]!.site.file} holds a ${name} that differs from the recorded entry`,
+        `run repair ${name} --confirm to put the recorded entry back, then remove`,
+      ],
+    };
+  }
+  const destinations = present.map(({ site }) => site.file);
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  const lockFile = lockPath(surface, scope);
+  const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
+  if (!answer.allowed) {
+    return {
+      code: EXIT.needsHuman,
+      lines: [
+        `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+        ...refusalLinesFor(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, surface.projectRoot, { source: canonical(entry.ref) }),
+      ],
+    };
+  }
+  // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names it
+  // is a state that disagrees with itself. Each removal hands back its undo.
+  const undone: Array<() => void> = [];
+  await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+    try {
+      for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
+      const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
+      writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+    } catch (error) {
+      for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+      throw error;
+    }
+  }));
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  return { code: EXIT.clean, lines: [...lines, `removed ${name}`] };
 }

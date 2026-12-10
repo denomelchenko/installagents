@@ -83,6 +83,45 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
 }
 
 /** One digest for a tree, used by install and by every reader of the installed copy. */
+/**
+ * Whether this destination is the hub's to replace, and what a replacement costs (`D-93`, 2026-12-08).
+ *
+ * It is ours when the bytes are exactly the ones about to be written (nothing dies), or when every
+ * file under it is one the caller names — a damaged or older copy of our own install. A directory
+ * holding a file we never wrote is somebody else's, whatever the record says; `--force` is the way
+ * through, and it prints what it destroys first.
+ *
+ * Returns the lines a caller prints and whether the write may go ahead. Core never prints.
+ */
+export function assertOwnedTarget(
+  dest: string,
+  expected: string,
+  force: boolean,
+  owned?: ReadonlySet<string>,
+): { ok: boolean; lines: string[] } {
+  if (!existsSync(dest)) return { ok: true, lines: [] };
+  let present: TreeFile[];
+  try {
+    present = readTree(dest, TREE_CEILING);
+  } catch {
+    present = [];   // unreadable: the caller's own read names the cause
+  }
+  if (present.length === 0) return { ok: true, lines: [] };
+  if (treeDigest(present) === expected) return { ok: true, lines: [] };
+  const ours = owned ? present.every((f) => owned.has(f.path)) : false;
+  if (!ours && !force) {
+    return { ok: false, lines: [`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`] };
+  }
+  // Either way a person sees what dies: their edit of an installed copy reads as ours, and silence is
+  // the thing that costs them the work.
+  return {
+    ok: true,
+    lines: [ours
+      ? `replacing ${dest}: ${present.length} file(s) that differ from the copy this write makes`
+      : `replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`],
+  };
+}
+
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))

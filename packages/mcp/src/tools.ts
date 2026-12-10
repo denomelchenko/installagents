@@ -12,7 +12,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
 import { runCli } from "../../cli/src/index.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, list, readRoots, verify } from "../../core/src/usecases.js";
+import { diagnose, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -191,8 +191,11 @@ export function createHubTools(deps: HubDeps) {
           answers.set(scope, door);
         }
         for (const { scope } of found) {
-          const exit = await writeAllowed(answers.get(scope)!, () => cli(["remove", name, ...(scope === "project" ? ["--project"] : [])]));
-          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `remove exited ${exit}`, name, scope }, lines };
+          // A3.1/A3.6: the verb is a core use case, so the tool calls it instead of building argv
+          // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
+          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, deps, scope, { name, confirmed: false, force: false }));
+          lines.push(...answer.lines);
+          if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: `remove exited ${answer.code}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
       }
