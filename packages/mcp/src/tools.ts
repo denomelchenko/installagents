@@ -261,8 +261,9 @@ export function createHubTools(deps: HubDeps) {
         return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: out.join("; ") || `verify exited ${answer.code}` }, lines: out };
       }
       case "hub_list": {
-        // A3.1: one use case for both surfaces, and `data` carries the grant beside the rows — the
-        // shape `list --json` prints, so a client reads the same thing from either door.
+        // A3.1: one use case for both surfaces, so the two cannot disagree about what is installed.
+        // `data` is the row array; the `{ grant, rows }` envelope is `list --json`'s own, and the
+        // grant stays out of a tool that cannot ask for a scope (`inputSchema` is empty).
         const which = (args.scope as Scope | "all" | undefined) ?? "all";
         let answer: { code: number; lines: string[]; data: MatrixRow[] };
         try {

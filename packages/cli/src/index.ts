@@ -738,7 +738,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "list": {
-      // A3.1: the rows and the grant come from one use case, so `hub_list` cannot answer differently.
+      // A3.1: the rows come from the use case, so `hub_list` cannot answer differently. The grant is
+      // this verb's own: only `--json` prints it, and reading it earlier cost a person their rows.
       const user = stateAt("user");
       const project = stateAt("project");
       if (user === undefined || project === undefined) return EXIT.needsHuman;
