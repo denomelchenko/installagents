@@ -85,7 +85,9 @@ and writes nothing.
 Two of these are meant to be scripted, and their exit codes are the interface. `verify` exits `0`
 when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
 when one is missing; `doctor` exits `0` when there is nothing to repair and otherwise `3` for drift, `3` for a
-temporary a killed install left in a harness root, or `1` for a missing artifact. Anything else is a CLI error rather than a health verdict.
+temporary a killed install left in a harness root, or `1` for a missing artifact. A pass whose only finding
+is a note — a wider state root, a reusable blob, a row the hub did not install, a held writer lock — exits
+`3` as well: something needs a person, nothing is missing. Anything else is a CLI error rather than a health verdict.
 
 ### Granting the capability
 

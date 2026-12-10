@@ -126,6 +126,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // in the usage line below, has nothing after it, and read as absent until now. Presence is the
   // question for this one, so it is asked directly.
   const bool = (name: string): boolean => rest.includes(name);
+  /**
+   * D-104: a verb's first word, refused when it is a flag. `repair --confirm` read the flag as the
+   * artifact's name and answered `not ours: --confirm`, which names the wrong thing.
+   */
+  const positional = (verb: string, what: string): string | undefined => {
+    const value = rest[0];
+    if (value && !value.startsWith("--")) return value;
+    deps.out(value ? `${verb}: ${what} comes first, before any flag` : `${verb} requires ${what}`);
+    return undefined;
+  };
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
   const asked = bool("--project") ? "project" : flag("--scope");
   // A value this does not know is refused, never read as "all": on a verb that deletes, a typo
@@ -665,8 +675,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "remove": {
-      const name = rest[0];
-      if (!name) { deps.out("remove requires an artifact name"); return EXIT.needsHuman; }
+      const name = positional("remove", "an artifact name");
+      if (!name) return EXIT.needsHuman;
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
       // (D-9, 2026-12-09). The verb answers 0 or 5, and refuses before the first delete.
       const answer = await remove(adapters, deps, scope, { name, confirmed, force: bool("--force") });
@@ -691,8 +701,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
 
     case "repair": {
-      const name = rest[0];
-      if (!name) { deps.out("repair requires an artifact name"); return EXIT.needsHuman; }
+      const name = positional("repair", "an artifact name");
+      if (!name) return EXIT.needsHuman;
       const entry = locks[scope].entries.find((e) => e.name === name);
       if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
       // A config entry is repaired from the store's manifest too, but into the file the lock names.
@@ -944,6 +954,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
  * still exits 1 with its stack instead of being dressed as a refusal (S1.9).
  */
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
+  // D-101: with HOME unset every verb read an empty hub and answered clean — `list` said nothing was
+  // installed, `verify` said nothing was wrong. The state lives under HOME, so a missing one is a
+  // sentence and exit 5, not an empty answer.
+  if (!deps.home) {
+    deps.out("refused: HOME is not set, and the hub keeps its state under it; set HOME and run again");
+    return EXIT.needsHuman;
+  }
   try {
     return await runCli(argv, deps);
   } catch (error) {

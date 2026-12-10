@@ -390,7 +390,7 @@ describe("cli", () => {
     chmodSync(tree, 0o644);
     chmodSync(meta, 0o644);
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     const out = w.lines.join("\n");
     expect(out).toContain("0755");
     expect(out).toContain(`chmod 700 ${dir}`);
@@ -405,12 +405,12 @@ describe("cli", () => {
 
   // S1.13: the matrix marks a row `foreign` when the hub wrote nothing at that destination, and
   // `doctor` listed no such row — so a base full of somebody else's artifacts read as a clean hub.
-  it("names a foreign row as one the hub did not install, and exits 1", async () => {
+  it("names a foreign row as one the hub did not install, and exits 3", async () => {
     const w = world();
     const foreign = join(w.home, ".agents", "skills", w.name);
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(foreign, "SKILL.md"), "# somebody else's\n");
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     const out = w.lines.join("\n");
     expect(out).toContain(`foreign: ${foreign}`);
     expect(out).toContain("the hub did not install this");
@@ -432,7 +432,7 @@ describe("cli", () => {
     const dead = spawnSync(process.execPath, ["-e", ""], { stdio: "ignore" }).pid;
     writeFileSync(writer, String(dead));
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     expect(w.lines.join("\n")).toContain(`writer lock: ${writer} pid ${dead} stale`);
     expect(existsSync(writer)).toBe(true);
     writeFileSync(writer, String(process.pid));
@@ -455,7 +455,7 @@ describe("cli", () => {
     const name = server.split("/").filter(Boolean).pop()!;
     expect(await runCli(["install", server, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     const out = w.lines.join("\n");
     expect(out).toContain(`${name} (user): command /nonexistent/hub-doctor-ghost not found`);
   });
@@ -801,10 +801,32 @@ describe("cli", () => {
     const stale = join(w.home, ".installagents", "lock.json.4242.tmp");
     writeFileSync(stale, "{}");
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);   // a finding is exit 1, as the verb documents
+    // D-103: a finding is `drift`, not `missing` — nothing was missing in this run.
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     expect(w.lines.join("\n")).toContain("temp files: 1");
     // A read verb reports; the sweep belongs to the next transaction, under the lock.
     expect(existsSync(stale)).toBe(true);
+  });
+
+  // D-101: with HOME unset every verb read an empty hub and answered clean — `list` said nothing was
+  // installed, `verify` said nothing was wrong.
+  it("refuses to run with no HOME instead of reading an empty hub", async () => {
+    const w = world();
+    const lines: string[] = [];
+    const exit = await main(["list"], { home: "", projectRoot: w.projectRoot, out: (line) => lines.push(line) });
+    expect(exit).toBe(EXIT.needsHuman);
+    expect(lines.join("\n")).toContain("HOME is not set");
+  });
+
+  // D-104: `repair --confirm` read the flag as the artifact name and answered `not ours: --confirm`,
+  // which names the wrong thing. The same shape was in `remove`.
+  it("refuses a flag where a verb expects an artifact name", async () => {
+    const w = world();
+    for (const verb of ["repair", "remove"]) {
+      w.lines = [];
+      expect(await runCli([verb, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain(`${verb}: an artifact name comes first, before any flag`);
+    }
   });
 
   // C2.6: `commitIntent` answers about the record it finds and says nothing about the disk, and its
@@ -2296,11 +2318,11 @@ describe("the grant", () => {
   // It is not a matrix state, so it leaves the exit code at 0.
   // The row's acceptance wins over the earlier choice: a wider mode is a finding, so `doctor` exits
   // 1 rather than 0, and it still fixes nothing.
-  it("doctor names a wider mode without fixing it, and exits 1", async () => {
+  it("doctor names a wider mode without fixing it, and exits 3", async () => {
     const w = world();
     const path = writeGrantFile(w);
     chmodSync(path, 0o644);
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
     expect(w.lines.join("\n")).toContain("0644");
     expect(w.lines.join("\n")).toContain(`chmod 600 ${path}`);
     expect(statSync(path).mode & 0o777).toBe(0o644);

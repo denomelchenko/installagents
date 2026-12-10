@@ -281,6 +281,20 @@ describe("mcp tools", () => {
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# not the hub's");
   });
 
+  // D-102: the guard compared the ref's basename with the entry's name, so an artifact installed
+  // with `install --name` could never be updated — the one case the flag exists for.
+  it("updates an artifact installed under another name", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const lines: string[] = [];
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (line: string) => lines.push(line) };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--name", "renamed", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_update", { name: "renamed" });
+    expect(answer.ok).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", "renamed", "SKILL.md"))).toBe(true);
+  });
+
   // D-57: the tool reads the entry's ref to answer an update, so that read is the one the ceiling
   // bounds. Before it, the tool walked a whole source tree — up to 64 MiB — to answer a call it could
   // have refused with a sentence.
@@ -555,7 +569,10 @@ describe("mcp tools", () => {
   // wrote a second entry under that basename and left the first one where it was. S1.7's ruling is a
   // refusal, not a rename: a project lock is writable by whoever wrote the clone, and the ref's
   // basename is the only statement the hub can check that the ref is still the artifact it names.
-  it("refuses an update whose ref is not the directory the entry names", async () => {
+  // D-102: the ref is the artifact, the name is what it is called. The entry keeps its name, so an
+  // update reinstalls the ref it names — before, any entry whose ref's basename differed (which is
+  // every `install --name`) was refused, including this hand-edited shape.
+  it("updates from the ref the entry names, under the entry's name", async () => {
     const w = world();
     const box = mkdtempSync(join(tmpdir(), "box-"));
     const secret = join(box, "secret");
@@ -571,16 +588,13 @@ describe("mcp tools", () => {
     lock.entries[0]!.ref = secret;
     writeFileSync(lockFile, JSON.stringify(lock));
     const answer = await hub.call("hub_update", { name: w.name });
-    expect(answer.ok).toBe(false);
-    expect(answer.exit).toBe(EXIT.needsHuman);
-    const error = (answer.data as { error: string }).error;
-    expect(error).toContain(w.name);      // the entry's own name
-    expect(error).toContain("secret");    // the basename the ref actually carries
-    // Refused before a byte moved: one entry, still the entry's own name, still the bytes it pinned.
+    expect(answer.ok).toBe(true);
+    // One entry, still under the entry's own name — the replacement bytes are what `secret` held, and
+    // the directory the ref is called never becomes a name of its own.
     const after = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string }[] };
     expect(after.entries.map((e) => e.name)).toEqual([w.name]);
     expect(existsSync(join(w.home, ".agents", "skills", "secret"))).toBe(false);
-    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# newer");
     expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
   });
 

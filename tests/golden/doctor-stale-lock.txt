@@ -11,4 +11,4 @@ drift 0
 unreadable 0
 --- stderr ---
 
---- exit code: 1
+--- exit code: 3
