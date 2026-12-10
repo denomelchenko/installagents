@@ -1,0 +1,14 @@
+$ installagents doctor
+--- stdout ---
+grant (user): none; every write needs --confirm
+grant (project): none; every write needs --confirm
+writer lock: none
+symlink 0
+copy 0
+missing 0
+drift 0
+unreadable 0
+nothing to repair
+--- stderr ---
+
+--- exit code: 0

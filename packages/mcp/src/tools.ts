@@ -1,18 +1,18 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
+import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
-import { readState } from "../../core/src/state.js";
+import { readScopeGrant } from "../../core/src/state.js";
 import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
-import { readScopeGrant, runCli } from "../../cli/src/index.js";
+import { runCli } from "../../cli/src/index.js";
 import { stateRoot } from "../../core/src/state.js";
-import { readRoots, verify } from "../../core/src/usecases.js";
+import { diagnose, list, readRoots, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -46,13 +46,6 @@ export function createHubTools(deps: HubDeps) {
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
   // matrix built from the home lock alone hid it from every tool (finding 6).
-  const rows = (scope: Scope | "all" = "all"): MatrixRow[] =>
-    buildMatrix(adapters, {
-      home: deps.home,
-      projectRoot: deps.projectRoot,
-      locks: { user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) },
-      states: { user: readState(join(stateDir("user"), "state.json")), project: readState(join(stateDir("project"), "state.json")) },
-    }).filter((r) => scope === "all" || r.scope === scope);
   const entries = (scope: Scope | "all" = "all"): LockEntry[] =>
     mergeEntries({ user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) }, scope);
   /**
@@ -112,7 +105,7 @@ export function createHubTools(deps: HubDeps) {
       case "hub_inspect": {
         const entry = entries().find((e) => e.name === args["name"]);
         return entry
-          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: rows().filter((r) => r.name === entry.name) }, lines }
+          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, deps, readRoots(deps), "all").data.filter((r) => r.name === entry.name) }, lines }
           : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines };
       }
       case "hub_install": {
@@ -267,8 +260,32 @@ export function createHubTools(deps: HubDeps) {
         const out = answer.lines;
         return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: out.join("; ") || `verify exited ${answer.code}` }, lines: out };
       }
-      case "hub_list": { const data = rows(); return { ok: true, exit: EXIT.clean, data, lines }; }
-      case "hub_doctor": { const exit = await cli(["doctor"]); return { ok: exit === EXIT.clean, exit, data: exit === EXIT.clean ? {} : { error: lines.join("; ") || `doctor exited ${exit}` }, lines }; }
+      case "hub_list": {
+        // A3.1: one use case for both surfaces, so the two cannot disagree about what is installed.
+        // `data` is the row array; the `{ grant, rows }` envelope is `list --json`'s own, and the
+        // grant stays out of a tool that cannot ask for a scope (`inputSchema` is empty).
+        const which = (args.scope as Scope | "all" | undefined) ?? "all";
+        let answer: { code: number; lines: string[]; data: MatrixRow[] };
+        try {
+          answer = list(adapters, deps, readRoots(deps), which);
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
+        }
+        return { ok: true, exit: answer.code, data: answer.data, lines: answer.lines };
+      }
+      case "hub_doctor": {
+        // A3.1: the findings come from the same use case `doctor` answers from, so the tool and the
+        // verb cannot disagree — and a damaged record is a sentence here, not a CLI exit code.
+        let answer: { code: number; lines: string[] };
+        try {
+          answer = diagnose(adapters, deps, readRoots(deps), "all");
+        } catch (error) {
+          const why = error instanceof Error ? error.message : String(error);
+          return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
+        }
+        return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
+      }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
   }

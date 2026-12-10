@@ -51,6 +51,14 @@ const worlds: Record<string, Setup> = {
   },
   "verify-clean": installed,
   "remove-preview": installed,
+  // `doctor` prints a finding per thing a person must fix and answers exit 1, so the empty world and
+  // a world with one stale writer lock are the two ends a move of this verb has to keep.
+  "doctor-clean": (fixture) => mkdirSync(join(fixture, "home"), { recursive: true }),
+  "doctor-stale-lock": (fixture) => {
+    mkdirSync(join(fixture, "home", ".installagents"), { recursive: true });
+    // A pid no process holds: the lock is stale, and the next install is what clears it.
+    writeFileSync(join(fixture, "home", ".installagents", "lock.json.writer"), "999999\n");
+  },
 };
 
 interface Snapshot { argv: string[] }
@@ -106,6 +114,9 @@ describe("golden CLI snapshots", () => {
         const got = render(argv, stdout, stderr, exit)
           .split(realpathSync(root)).join("$FIXTURE")
           .split(root).join("$FIXTURE");
+        // `GOLDEN_WRITE=1` rewrites the snapshot instead of comparing it. It exists because a
+        // snapshot nobody can regenerate is one people stop trusting; a review reads the diff.
+        if (process.env.GOLDEN_WRITE === "1") { writeFileSync(join(GOLDEN, file), got); return; }
         expect(got).toBe(expected);
       } finally {
         rmSync(root, { recursive: true, force: true });
