@@ -1,6 +1,7 @@
 import { statSync } from "node:fs";
 import { canonical, type Grant } from "./grant.js";
 import type { McpServer } from "./manifest.js";
+import type { Scope } from "./adapter.js";
 import type { TreeFile } from "./store.js";
 
 /**
@@ -213,4 +214,47 @@ export function askDoor(
     return { allowed: false, reason: "grant-operation", preview: request, detail: `the operation ${request.verb} is not granted` };
   }
   return mint(request, "grant");
+}
+
+/**
+ * How a grant is named in one line: the root it authorises, and — for a project grant — the canonical
+ * project it is bound to, which is the one thing that says which checkout it speaks for (S1.1). Every
+ * line that names a grant reads it from here, so they cannot disagree.
+ */
+export function grantTag(which: Scope, value: Grant | null): string {
+  return value?.projectRoot ? `project ${value.projectRoot}` : which;
+}
+
+/**
+ * What allowed a write that was not confirmed, so the record answers why it happened by itself. Read
+ * from the answer's own preview, which is the request the door was asked about: the branch that acts
+ * and the branch that refuses render the same fields. `null` when the write was confirmed.
+ */
+export function grantedLineFor(answer: Allowed, grant: Grant | null): string | null {
+  if (answer.by !== "grant") return null;
+  const { verb, source, targets } = answer.preview;
+  return `authorised by grant (${grantTag(answer.preview.scope, grant)}): ${verb}${source ? ` from ${source}` : ""}${targets && targets.length ? ` to ${targets.join(",")}` : ""}`;
+}
+
+/**
+ * The tail every refusal shares: the axis a grant refused on — with the root, and for a project grant
+ * the project, it refused for — the promise that nothing moved, and the command that would authorise
+ * this very write (S1.14). Every axis a grant can refuse on is one a grant can carry, so the command
+ * names the values the refusal holds; `null` answers a request no grant could fix (a source that is
+ * not a directory any more), and then the sentence stands alone.
+ */
+export function refusalLinesFor(
+  answer: Refusal,
+  grant: Grant | null,
+  nothing: string,
+  projectRoot: string,
+  fill: { source?: string; targets?: readonly string[] } = {},
+): string[] {
+  // `authorize` files a project grant under the directory it runs in, so the line carries the move.
+  const command = authorizeCommand(answer.preview, { ...fill, projectRoot });
+  return [
+    ...(answer.reason.startsWith("grant-") ? [`grant refused (${grantTag(answer.preview.scope, grant)}): ${answer.detail ?? ""}`] : []),
+    nothing,
+    ...(command ? [`to authorise this write: ${command}`] : []),
+  ];
 }
