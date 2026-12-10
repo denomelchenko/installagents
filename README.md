@@ -59,6 +59,10 @@ The harness roots get the skill itself — `~/.agents/skills/<name>/` for `codex
 holds the content-addressed blobs and trees it was built from. `list`, `verify` and `doctor` read
 that lock.
 
+Those three harnesses are the whole of version one. A cloud or container harness — one whose "home
+directory" is a remote service rather than a directory this process can write — is out of scope until
+an adapter names one; the hub's every guarantee is a statement about files it can read back and hash.
+
 A first install of a skill keeps its bytes on disk about twice over: the store holds its own copy and
 the harness root gets another. The store keeps superseded versions rather than reclaiming them, so
 disk use grows with every reinstall until `prune` runs. An `mcp_server` artifact is stored once and
