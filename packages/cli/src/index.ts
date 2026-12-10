@@ -3,7 +3,6 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { diagnose, interruptedTemps, list, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, readStoredServer, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "../../core/src/config.js";
@@ -264,19 +263,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
   };
   /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
-  const readRows = (): MatrixRow[] | null => {
-    const user = stateAt("user");
-    const project = stateAt("project");
-    if (user === undefined || project === undefined) return null;
-    try {
-      const rows = buildMatrix(adapters, { home: deps.home, projectRoot: deps.projectRoot, locks, states: { user, project } });
-      return readScope === "all" ? rows : rows.filter((r) => r.scope === readScope);
-    } catch (error) {
-      if (!(error instanceof ConfigError) && !(error instanceof StoreError)) throw error;
-      deps.out(error.message);
-      return null;
-    }
-  };
 
   /**
    * An MCP artifact is a registration, not a copy: one entry per harness, in the file the vendor
@@ -753,14 +739,18 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "list": {
       // A3.1: the rows and the grant come from one use case, so `hub_list` cannot answer differently.
-      const grant = grantAt(scope);
-      if (grant === undefined) return EXIT.needsHuman;
       const user = stateAt("user");
       const project = stateAt("project");
       if (user === undefined || project === undefined) return EXIT.needsHuman;
       try {
-        const answer = list(adapters, deps, { locks, states: { user, project } }, readScope, grant);
-        if (rest.includes("--json")) deps.out(JSON.stringify(answer.data, null, 2));
+        const answer = list(adapters, deps, { locks, states: { user, project } }, readScope);
+        // The envelope `list --json` documents, built here: only this branch needs the grant, and a
+        // damaged one must not cost a person the rows they asked for.
+        if (rest.includes("--json")) {
+          const grant = grantAt(scope);
+          if (grant === undefined) return EXIT.needsHuman;
+          deps.out(JSON.stringify({ grant, rows: answer.data }, null, 2));
+        }
         else for (const line of answer.lines) deps.out(line);
         return answer.code;
       } catch (error) {

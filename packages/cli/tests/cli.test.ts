@@ -2313,6 +2313,19 @@ describe("the grant", () => {
     expect(existsSync(grantPath(w))).toBe(false);
   });
 
+  // A read verb that does not write does not read the grant — `list` printed its rows on a damaged
+  // `grant.json` until the rows moved into core, and moving them took the grant read with it, outside
+  // the `--json` branch that needs it.
+  it("prints its rows even when the grant is unreadable", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "grant.json"), "{ not json");
+    w.lines = [];
+    expect(await runCli(["list"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(w.name);
+  });
+
   it("list --json carries the grant beside the rows", async () => {
     const w = world();
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);

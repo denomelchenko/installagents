@@ -48,20 +48,23 @@ export function matrixRows(
 }
 
 /**
- * A3.1: `list` as a use case, with the data both surfaces print. The CLI prints `lines` for a person
- * and `data` for `--json`; the tool returns `data`, so the two cannot disagree about what is
+ * A3.1: `list` as a use case, with the rows both surfaces print. The CLI prints `lines` for a person
+ * and the rows for `--json`; the tool returns them too, so the two cannot disagree about what is
  * installed — which they did while the tool rebuilt the matrix on its own.
+ *
+ * The grant is not here. A read verb that does not write does not read it, and echoing it from the
+ * caller made the two doors disagree about the same request and made a damaged `grant.json` cost a
+ * human their rows.
  */
 export function list(
   adapterList: readonly Adapter[],
   surface: Surface,
   roots: Roots,
   scope: Scope | "all",
-  grant: Grant | null,
-): { code: number; lines: string[]; data: { grant: Grant | null; rows: MatrixRow[] } } {
+): { code: number; lines: string[]; data: MatrixRow[] } {
   const rows = matrixRows(adapterList, surface, roots, scope);
   const lines = rows.map((r) => `${r.origin === "hub" ? "\u2022" : " "} ${r.name}\t${r.harness}\t${r.state}`);
-  return { code: EXIT.clean, lines, data: { grant, rows } };
+  return { code: EXIT.clean, lines, data: rows };
 }
 
 /**

@@ -105,7 +105,7 @@ export function createHubTools(deps: HubDeps) {
       case "hub_inspect": {
         const entry = entries().find((e) => e.name === args["name"]);
         return entry
-          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, deps, readRoots(deps), "all", null).data.rows.filter((r) => r.name === entry.name) }, lines }
+          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, deps, readRoots(deps), "all").data.filter((r) => r.name === entry.name) }, lines }
           : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines };
       }
       case "hub_install": {
@@ -264,9 +264,9 @@ export function createHubTools(deps: HubDeps) {
         // A3.1: one use case for both surfaces, and `data` carries the grant beside the rows — the
         // shape `list --json` prints, so a client reads the same thing from either door.
         const which = (args.scope as Scope | "all" | undefined) ?? "all";
-        let answer: { code: number; lines: string[]; data: { grant: unknown; rows: MatrixRow[] } };
+        let answer: { code: number; lines: string[]; data: MatrixRow[] };
         try {
-          answer = list(adapters, deps, readRoots(deps), which, which === "all" ? null : readScopeGrant(deps, which));
+          answer = list(adapters, deps, readRoots(deps), which);
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };

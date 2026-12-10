@@ -66,8 +66,8 @@ describe("mcp stdio server", () => {
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
     expect(install.isError).toBeFalsy();
     const list = await client.callTool({ name: "hub_list", arguments: {} });
-    const payload = JSON.parse((list.content as { type: string; text: string }[])[0]!.text) as { data: { rows: { name: string; origin: string }[] } };
-    expect(payload.data.rows.some((r) => r.origin === "hub")).toBe(true);
+    const payload = JSON.parse((list.content as { type: string; text: string }[])[0]!.text) as { data: { name: string; origin: string }[] };
+    expect(payload.data.some((r) => r.origin === "hub")).toBe(true);
     const verify = await client.callTool({ name: "hub_verify", arguments: {} });
     expect(verify.isError).toBeFalsy();
     await client.close();
@@ -122,8 +122,8 @@ describe("mcp stdio server", () => {
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", project: true } });
     expect(install.isError).toBeFalsy();
     const listedRows = await client.callTool({ name: "hub_list", arguments: {} });
-    const payload = JSON.parse((listedRows.content as { type: string; text: string }[])[0]!.text) as { data: { rows: { scope: string }[] } };
-    expect(payload.data.rows.some((r) => r.scope === "project")).toBe(true);
+    const payload = JSON.parse((listedRows.content as { type: string; text: string }[])[0]!.text) as { data: { scope: string }[] };
+    expect(payload.data.some((r) => r.scope === "project")).toBe(true);
     await client.close();
   });
 
