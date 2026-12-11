@@ -3,6 +3,7 @@
 // search for a capability, install into the harness's own directories, read the
 // trust axes, verify. Runs against a throwaway HOME so it cannot touch the real
 // ~/.claude or ~/.agents directories. Exits non-zero if an assertion fails.
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -89,6 +90,14 @@ try {
   const remove = await client.callTool({ name: "hub_remove", arguments: { name: "demo-skill" } });
   check("hub_remove succeeds", remove.isError !== true);
   check("hub_remove deleted the installed bytes", !existsSync(join(home, ".claude/skills/demo-skill")));
+
+  // D-101: a process with no HOME must refuse instead of answering every tool from an empty hub.
+  const noHome = spawnSync(process.execPath, [join(root, "dist/mcp/src/bin.js")], {
+    env: Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== "HOME")),
+    encoding: "utf8",
+  });
+  check("the server refuses to start with no HOME", noHome.status === 5, `exit=${noHome.status}`);
+  check("...and says why", (noHome.stderr ?? "").includes("HOME is not set"), (noHome.stderr ?? "").trim());
 } catch (error) {
   problems.push(`threw: ${error.message}`);
 } finally {

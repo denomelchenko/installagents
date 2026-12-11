@@ -204,7 +204,9 @@ export function diagnose(
   const bad = rows.filter((r) => failingState(r.state));
   if (!bad.length && !stale.length && !interrupted.length && !findings) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
   for (const r of bad) lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
-  return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length ? EXIT.drift : EXIT.missing, lines };
+  // D-103: a pass whose only finding is a temp file answered 1 (`missing`), and nothing was missing.
+  // A finding is something to act on, which is the code `drift` already means for temp and stale.
+  return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };
 }
 
 /**

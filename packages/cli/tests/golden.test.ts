@@ -51,8 +51,9 @@ const worlds: Record<string, Setup> = {
   },
   "verify-clean": installed,
   "remove-preview": installed,
-  // `doctor` prints a finding per thing a person must fix and answers exit 1, so the empty world and
-  // a world with one stale writer lock are the two ends a move of this verb has to keep.
+  // `doctor` prints a finding per thing a person must fix and answers exit 3 for any of them — a note
+  // included, since D-103 found it answering 1 while printing `missing 0` — so the empty world and a
+  // world with one stale writer lock are the two ends a move of this verb has to keep.
   "doctor-clean": (fixture) => mkdirSync(join(fixture, "home"), { recursive: true }),
   "doctor-stale-lock": (fixture) => {
     mkdirSync(join(fixture, "home", ".installagents"), { recursive: true });

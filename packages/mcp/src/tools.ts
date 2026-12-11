@@ -205,14 +205,10 @@ export function createHubTools(deps: HubDeps) {
         // never writes a project artifact into the caller's home.
         const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed" }, lines };
-        // S1.7: a project lock is writable by whoever wrote the clone, so the ref's basename is the one
-        // statement left that the ref is still the artifact the entry names. A ref called something
-        // else is refused before it is even read — a rename on the way in is how `notes` became `secret`.
-        const renamed = found.find(({ entry }) => basename(canonical(entry.ref)) !== entry.name);
-        if (renamed) {
-          const actual = basename(canonical(renamed.entry.ref));
-          return { ok: false, exit: EXIT.needsHuman, data: { error: `the entry ${renamed.entry.name} names the ref ${renamed.entry.ref}, whose directory is called ${actual}: an update only reinstalls the artifact the entry names, so this ref is not it` }, lines };
-        }
+        // S1.7's protection is the `--name` handed to the install below, not a comparison here: the
+        // entry's own ref IS the artifact it names, whatever its directory is called. D-102: the
+        // basename guard refused every artifact installed with `install --name`, so it could never be
+        // updated at all.
         // Decision 16: the new digest is read from the source the entry's ref points at, before
         // anything is written, so an unchanged tree is answered rather than reinstalled.
         const plan = found.map(({ scope, entry }) => ({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) }));
@@ -287,7 +283,10 @@ export function createHubTools(deps: HubDeps) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
         }
-        return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
+        // A diagnosis is not a tool failure: `doctor` printing a note is the verb working (D-103 made
+        // note-only runs exit 3). `ok` answers "did the tool do its job", so only a refusal is false,
+        // and the code travels in `data` for a caller that wants to branch on it.
+        return { ok: answer.code !== EXIT.needsHuman, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
       }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
