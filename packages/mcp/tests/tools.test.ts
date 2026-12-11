@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
@@ -227,6 +227,21 @@ describe("mcp tools", () => {
     const doctor = await hub.call("hub_doctor", {});
     expect(doctor.ok).toBe(false);
     expect((doctor.data as { error?: string }).error).toMatch(/lock/);
+  });
+
+  // D-103: a diagnosis is the verb working. A note-only run exits 3 and is still `ok: true`, with the
+  // code in `data` for a caller that branches on it — a damaged lock above stays `ok: false`, because
+  // that one is a refusal to read something, not a finding.
+  it("answers a note-only doctor as ok, with the code in data", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    chmodSync(join(w.home, ".installagents"), 0o755);     // a wider mode is a note, not a gap
+    const doctor = await hub.call("hub_doctor", {});
+    expect(doctor.ok).toBe(true);
+    expect(doctor.exit).toBe(EXIT.drift);
+    expect((doctor.data as { error?: string }).error).toMatch(/mode/);
   });
 
   // `hub_install` hard-coded the user root, so no MCP tool could create the project-scope artifact
@@ -566,12 +581,12 @@ describe("mcp tools", () => {
 
   // S1.7: `hub_update` reinstalled through `install <ref>`, and `install` named the artifact after
   // the directory it was handed — so an update of `notes` from a ref whose basename is not `notes`
-  // wrote a second entry under that basename and left the first one where it was. S1.7's ruling is a
-  // refusal, not a rename: a project lock is writable by whoever wrote the clone, and the ref's
-  // basename is the only statement the hub can check that the ref is still the artifact it names.
-  // D-102: the ref is the artifact, the name is what it is called. The entry keeps its name, so an
-  // update reinstalls the ref it names — before, any entry whose ref's basename differed (which is
-  // every `install --name`) was refused, including this hand-edited shape.
+  // wrote a second entry under that basename and left the first one where it was. S1.7 refused that
+  // shape, and D-102 withdraws the refusal: it refused every artifact installed with `install --name`
+  // too, which is the case `--name` exists for, and a basename was never a statement a hand-edited
+  // lock could not also make. What bounds an update now is the grant's source, `--name` keeping one
+  // entry, and the preview's `from`/`to` digests; the residual — nothing binds the ref to the content
+  // that was installed — is recorded in `docs/agents/defects/D-102.md`.
   it("updates from the ref the entry names, under the entry's name", async () => {
     const w = world();
     const box = mkdtempSync(join(tmpdir(), "box-"));
