@@ -7,7 +7,7 @@ import { diagnose, expectedEntries as coreExpectedEntries, interruptedTemps, lis
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
-import { EXIT, isNamedError } from "../../core/src/exit.js";
+import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -958,7 +958,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   // installed, `verify` said nothing was wrong. The state lives under HOME, so a missing one is a
   // sentence and exit 5, not an empty answer.
   if (!deps.home) {
-    deps.out("refused: HOME is not set, and the hub keeps its state under it; set HOME and run again");
+    deps.out(NO_HOME);
     return EXIT.needsHuman;
   }
   try {

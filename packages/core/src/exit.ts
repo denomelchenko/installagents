@@ -18,6 +18,13 @@ import { StoreError } from "./store.js";
 export const EXIT = { clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 } as const;
 
 /**
+ * D-101: the hub keeps every path under HOME, so a process without one reads an empty hub and
+ * answers clean. The sentence is a promise to a person, so it is written once and both entrypoints
+ * print it — `main` for the CLI, `runStdio`'s bin for the MCP server.
+ */
+export const NO_HOME = "refused: HOME is not set, and the hub keeps its state under it; set HOME and run again";
+
+/**
  * The refusals the hub names. Anything else is a defect, and it belongs to `main`, which rethrows it
  * so the process still exits 1 with its stack instead of dressing a bug as a refusal (S1.9, S1.14).
  *
