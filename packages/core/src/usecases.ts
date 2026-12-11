@@ -2,14 +2,14 @@ import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs
 import { basename, delimiter, join } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { readStoredServer } from "./manifest.js";
 import { readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
 import { askDoor, grantedLineFor, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
+import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
 
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -214,6 +214,97 @@ export function diagnose(
  * that is not a directory, or a path that vanishes between the two reads, is a state the matrix
  * already reports — not this scan's failure to raise.
  */
+/** The previous copy a failed install restores: the store already holds every blob it names. */
+export function replay(store: Store, digest: string): TreeFile[] | null {
+  const record = store.readTreeRecord(digest);
+  if (!record) return null;
+  const files: TreeFile[] = [];
+  for (const f of record) {
+    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
+    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
+    const content = store.get(f.digest!);
+    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+    files.push({ path: f.path, mode: "file", content });
+  }
+  return files;
+}
+
+/** A destination the lock does not vouch for at this digest, and that no record claims: the install refuses. */
+export function findBlockingDest(
+  dests: { dest: string; id: string }[],
+  lock: Lockfile,
+  state: UserState | null,
+  newDigest: string,
+): { dest: string; id: string } | null {
+  for (const { dest, id } of dests) {
+    if (!existsSync(dest)) continue;
+    if (ownership(state, dest) === "hub") continue;
+    const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
+    if (!previous) return { dest, id };
+  }
+  return null;
+}
+
+/**
+ * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
+ * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
+ */
+export function commitApplied(statePath: string, dest: string, digest: string): boolean {
+  let matches = false;
+  try {
+    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
+  } catch {
+    matches = false;
+  }
+  // The bytes answer first: committing a record for bytes that changed under the write would leave a
+  // claim no later verb can prove, which is worse than no claim at all.
+  if (!matches) return false;
+  return commitIntent(statePath, dest, digest);
+}
+
+// C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL
+// between the write and the rename leaves it, and nothing swept them. Called only while the writer
+// lock is held, which is what makes "no live writer owns this" true rather than a guess.
+export function sweepTemps(surface: Surface, scopes: readonly Scope[]): number {
+  let removed = 0;
+  for (const scope of scopes) {
+    const dir = stateRoot(surface, scope);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
+    for (const name of names) {
+      if (!name.endsWith(".tmp")) continue;
+      try { rmSync(join(dir, name), { force: true }); removed++; } catch { /* another writer's file */ }
+    }
+  }
+  return removed;
+}
+
+// C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
+// nothing ever settles. `doctor` counted it; `remove` refused the bytes as "not ours". Every
+// transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
+// a destination that is gone, or that holds something else, has its record dropped rather than left
+// as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
+export function settleIntents(surface: Surface, scope: Scope, store: Store): number {
+  const state = readState(statePath(surface, scope));
+  if (!state) return 0;
+  let settled = 0;
+  for (const record of [...state.records]) {
+    if (record.state !== "intent") continue;
+    let matches = false;
+    try {
+      matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
+    } catch {
+      matches = false;
+    }
+    // A server's intent names a config file, not a tree, so the digest check does not apply to it.
+    const present = existsSync(record.target);
+    if (matches) { if (commitIntent(statePath(surface, scope), record.target, record.digest)) settled++; continue; }
+    if (!present) { forgetTarget(statePath(surface, scope), record.target); settled++; }
+  }
+  return settled;
+}
+
 export function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[]): string[] {
   const found: string[] = [];
   for (const adapter of adapterList) {

@@ -1,13 +1,15 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, assertOwnedTarget as ownedTarget, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { diagnose, expectedEntries as coreExpectedEntries, interruptedTemps, list, remove, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
-import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
+import { RecordError, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
+import { commitApplied, findBlockingDest, replay, settleIntents, sweepTemps } from "../../core/src/usecases.js";
+export { commitApplied };
 import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -60,33 +62,6 @@ function named(error: unknown): error is Error {
  * that is "changed", the same code, because the destination is already the hub's and replacing it
  * takes nothing from anybody.
  */
-function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, state: UserState | null, newDigest: string): { dest: string; id: string } | null {
-  for (const { dest, id } of dests) {
-    if (!existsSync(dest)) continue;
-    if (ownership(state, dest) === "hub") continue;
-    const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
-    if (!previous) return { dest, id };
-  }
-  return null;
-}
-
-/**
- * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
- * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
- */
-export function commitApplied(statePath: string, dest: string, digest: string): boolean {
-  let matches = false;
-  try {
-    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
-  } catch {
-    matches = false;
-  }
-  // The bytes answer first: committing a record for bytes that changed under the write would leave a
-  // claim no later verb can prove, which is worse than no claim at all.
-  if (!matches) return false;
-  return commitIntent(statePath, dest, digest);
-}
-
 /** The CLI's printing form of core's ownership rule (`assertOwnedTarget`), one rule in one place. */
 function assertOwnedTarget(
   dest: string,
@@ -98,22 +73,6 @@ function assertOwnedTarget(
   const verdict = ownedTarget(dest, expected, force, owned);
   for (const line of verdict.lines) out(line);
   return verdict.ok;
-}
-
-/** The previous copy a failed install restores: the store already holds every blob it names. */
-function replay(store: Store, digest: string): TreeFile[] | null {
-  const record = store.readTreeRecord(digest);
-  if (!record) return null;
-  const files: TreeFile[] = [];
-  for (const f of record) {
-    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
-    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
-    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
-    const content = store.get(f.digest!);
-    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-    files.push({ path: f.path, mode: "file", content });
-  }
-  return files;
 }
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
@@ -333,48 +292,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
 
-  // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL
-  // between the write and the rename leaves it, and nothing swept them. Called only while the writer
-  // lock is held, which is what makes "no live writer owns this" true rather than a guess.
-  const sweepTemps = (scopes: readonly Scope[]): number => {
-    let removed = 0;
-    for (const scope of scopes) {
-      const dir = stateRoot(deps, scope);
-      let names: string[];
-      try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
-      for (const name of names) {
-        if (!name.endsWith(".tmp")) continue;
-        try { rmSync(join(dir, name), { force: true }); removed++; } catch { /* another writer's file */ }
-      }
-    }
-    return removed;
-  };
-
-  // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
-  // nothing ever settles. `doctor` counted it; `remove` refused the bytes as "not ours". Every
-  // transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
-  // a destination that is gone, or that holds something else, has its record dropped rather than left
-  // as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
-  const settleIntents = (scope: Scope, store: Store): number => {
-    const state = readState(statePath(deps, scope));
-    if (!state) return 0;
-    let settled = 0;
-    for (const record of [...state.records]) {
-      if (record.state !== "intent") continue;
-      let matches = false;
-      try {
-        matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
-      } catch {
-        matches = false;
-      }
-      // A server's intent names a config file, not a tree, so the digest check does not apply to it.
-      const present = existsSync(record.target);
-      if (matches) { if (commitIntent(statePath(deps, scope), record.target, record.digest)) settled++; continue; }
-      if (!present) { forgetTarget(statePath(deps, scope), record.target); settled++; }
-    }
-    return settled;
-  };
-
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
@@ -558,8 +475,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           // not advance while bytes go into an existing file, so a slow install looks killed — the
           // lock, not the timestamp, is the guarantee.
           for (const path of interruptedTemps(adapters, deps, [scope])) rmSync(path, { recursive: true, force: true });
-          sweepTemps([scope]);
-          settleIntents(scope, new Store(join(stateRoot(deps, scope), "store")));
+          sweepTemps(deps, [scope]);
+          settleIntents(deps, scope, new Store(join(stateRoot(deps, scope), "store")));
           // Bytes are written from here on: the store is built on the first write, not by
           // construction, so a read-only verb — or an install this guard just refused — leaves the
           // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
