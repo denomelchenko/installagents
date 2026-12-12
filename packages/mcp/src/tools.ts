@@ -9,10 +9,9 @@ import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, ty
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT } from "../../core/src/exit.js";
-import { runCli } from "../../cli/src/index.js";
+import { EXIT, exitFor } from "../../core/src/exit.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, installArtifact, list, readRoots, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -119,27 +118,29 @@ export function createHubTools(deps: HubDeps) {
     });
 
   /**
-   * A3.6: the use case's own `Decision`, or — when it throws before its inner `try` — the sentence in
-   * the same shape a refusal takes. The CLI's `main` catch printed that text through `deps.out`, which
-   * the tool collected into `lines`; calling the use case directly has to keep both fields.
+   * A3.6/A3.6a: the use case's own `Decision`, or — when it throws before its inner `try` — the
+   * sentence in the same shape a refusal takes. The CLI's `main` catch printed that text through
+   * `deps.out`, which the tool collected into `lines`; calling the use case directly has to keep both
+   * fields. Both write use cases come through here — the directory copy and the registration — so no
+   * surface builds argv for either.
    */
   async function installInside(
     answer: Allowed,
-    scope: Scope,
-    request: Parameters<typeof installArtifact>[3],
+    decide: () => Promise<{ code: number; lines: string[] }>,
   ): Promise<{ code: number; lines: string[] } | { refusal: number; message: string }> {
     try {
-      return await writeAllowed(answer, () => installArtifact(adapters, deps, scope, request));
+      return await writeAllowed(answer, decide);
     } catch (error) {
-      if (error instanceof Error && error.message) return { refusal: EXIT.needsHuman, message: error.message };
-      throw error;
+      // Only the six the hub phrases become a refusal; anything else is a defect and belongs to the
+      // caller, which is what the CLI's main catch does with it (S1.14).
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { refusal: code, message: (error as Error).message };
     }
   }
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
-    const out = (l: string): void => void lines.push(l);
-    const cli = async (argv: string[]): Promise<number> => runCli(argv, { home: deps.home, projectRoot: deps.projectRoot, out });
     // D-33: refusal is the floor and a grant is the only authority. The caller is the agent, so an
     // argument it sends cannot be the confirmation; a person confirms at the CLI, or grants here.
     switch (name) {
@@ -195,22 +196,18 @@ export function createHubTools(deps: HubDeps) {
           const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
-        // A3.6/D-9: the directory transaction is the core use case `install` runs, so the tool calls
-        // it instead of building argv. The writer lock and the undo of a failed write live inside it,
-        // and its own door re-asks with the same grant this one just answered — `confirmed: false`,
-        // because the agent's call is not the person's confirmation (D-33): the grant is the authority,
-        // and the "authorised by grant" line is only printed when the use case asks, as `hub_remove`
-        // does. A registration is a different transaction: `installServer` is still a CLI-local
-        // closure (`packages/cli/src/index.ts`), so `mcp_server` keeps the argv call until it moves.
-        if (artifact.server) {
-          const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
-          return exit === EXIT.clean
-            ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
-            : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
-        }
+        // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
+        // and the undo of a failed write live inside them, and each one's own door re-asks with the
+        // grant this one just answered — `confirmed: false`, because the agent's call is not the
+        // person's confirmation (D-33): the grant is the authority, and the "authorised by grant" line
+        // is only printed when the use case asks, as `hub_remove` does. A registration is a
+        // transaction of its own (`installServer`) — a config entry, not a copied tree.
         // The agent's boolean is not a person's confirmation (D-33), so `force` is never taken from
         // the call: a wire argument would make an overwrite of the person's files an agent decision.
-        const decision = await installInside(answer, scope, { dir, name, targets: ids, confirmed: false, force: false });
+        const server = artifact.server;
+        const decision = await installInside(answer, () => server
+          ? installServer(adapters, deps, scope, { name, dir, server, targets: ids, confirmed: false })
+          : installArtifact(adapters, deps, scope, { dir, name, targets: ids, confirmed: false, force: false }));
         if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
@@ -288,20 +285,16 @@ export function createHubTools(deps: HubDeps) {
           // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
           // second entry called `secret` and leave `notes` where it was. A name the lock already holds
           // as another kind is `install`'s own conflict answer (exit 2).
-          // A3.6/D-9: a skill is reinstalled by the same use case the CLI's `install` calls, so the
-          // tool builds no argv for it. An `mcp_server` entry is a registration, which `installArtifact`
-          // does not do and the CLI still holds (`installServer`), so that one shape keeps the call.
-          // D-108: the lock field says what the last install was; the ref says what it is now. A ref that
-          // became an `mcp_server` is a registration (the CLI holds it), and one whose manifest no longer
-          // parses is a refusal rather than a silent reinstall as a skill.
+          // A3.6/A3.6a: both write use cases are called here, so the tool builds no argv. D-108: the
+          // lock field says what the last install was; the ref says what it is now. A ref that became
+          // an `mcp_server` is a registration, and one whose manifest no longer parses is a refusal
+          // rather than a silent reinstall as a skill.
           const read = manifestOf(p.entry.ref);
           if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
-          if (read.artifact.server) {
-            const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
-            if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
-            continue;
-          }
-          const decision = await installInside(doors[i]!, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" });
+          const server = read.artifact.server;
+          const decision = await installInside(doors[i]!, () => server
+            ? installServer(adapters, deps, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })
+            : installArtifact(adapters, deps, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
           if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: `update exited ${decision.code}` }, lines };

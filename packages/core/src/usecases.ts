@@ -4,9 +4,9 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
-import { readMetadata, readStoredServer } from "./manifest.js";
-import { readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
-import { askDoor, grantedLineFor, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { readMetadata, readStoredServer, type McpServer } from "./manifest.js";
+import { readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
+import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
@@ -727,6 +727,133 @@ export async function installArtifact(
     const code = exitFor(error);
     if (code === null) throw error;   // a store that is not a directory, a bug: `main` exits 1
     return { code, lines: [...lines, (error as Error).message] };
+  }
+}
+
+export interface InstallServerRequest {
+  name: string;
+  dir: string;
+  server: McpServer;
+  targets: readonly string[];
+  confirmed: boolean;
+  /** The CLI's `--show-env`: an env value reaches the terminal that asked, never a tool surface (S1.5). */
+  showEnv?: boolean;
+  /** See `InstallRequest.verb`: `hub_update` is the caller whose door has to ask `update` (D-109). */
+  verb?: "install" | "update";}
+
+/**
+ * `install` for an `mcp_server`, as a use case: a registration is not a copy, so it keeps its own
+ * transaction — the config entry per harness, the store record the preview reads, and the lock entry
+ * that makes the entries the hub's. `packages/cli/src/index.ts:185-255` moved, not reinterpreted
+ * (`A3.6a`, `D-9`): the same order, the same sentences, the same codes. The caller keeps what is the
+ * verb's own — the `--target` validation's harness list, the name check, the manifest read and the
+ * dispatch — and prints the lines this decides.
+ */
+export async function installServer(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: InstallServerRequest,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const { name, dir, server, targets, confirmed, verb = "install" } = request;
+  // A3.6a: this is the surface a second caller reaches without argv, so the three guards the CLI's
+  // `install` case carries live here too — `installArtifact` takes the same ones for the same reason.
+  // A name the CLI would refuse must not become a config key because a caller skipped `runCli`.
+  try {
+    assertArtifactName(name, "install");
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    return { code: EXIT.needsHuman, lines: ["install requires an existing directory"] };
+  }
+  if (!targets.length) {
+    return { code: EXIT.needsHuman, lines: [`install requires --target: the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  }
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const sites: { id: string; site: ConfigTarget }[] = [];
+  for (const id of targets) {
+    const adapter = adapterList.find((a) => a.id === id);
+    if (!adapter) { lines.push(`unknown harness: ${id}`); return { code: EXIT.needsHuman, lines }; }
+    const site = adapter.config?.(scope, opts);
+    if (!site) { lines.push(`${id} has no MCP config file this hub can write`); return { code: EXIT.needsHuman, lines }; }
+    sites.push({ id, site });
+  }
+  const destinations = sites.map((s) => s.site.file);
+  const source = canonical(resolve(dir));
+  // A grant that will not parse is a sentence, not a stack: the same rule `installArtifact` keeps.
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    lines.push(error.message);
+    return { code: EXIT.needsHuman, lines };
+  }
+  const lockFile = lockPath(surface, scope);
+  const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
+  if (!answer.allowed) {
+    for (const line of [
+      ...previewLines(answer.preview, request.showEnv ? server.env : undefined),
+      ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
+    ]) lines.push(line);
+    return { code: EXIT.needsHuman, lines };
+  }
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  try {
+    return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      const current = readLock(lockFile) ?? { version: 1, entries: [] };
+      const previous = current.entries.find((e) => e.name === name);
+      if (previous && previous.kind !== "mcp_server") {
+        lines.push(`conflict: ${name} is already installed as a ${previous.kind}`);
+        return { code: EXIT.conflict, lines };
+      }
+      const existing = sites.map(({ id, site }) => ({ id, site, entries: readConfigEntries(site) }));
+      for (const { id, site, entries } of existing) {
+        if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
+          lines.push(`conflict: ${site.file} already holds a server named ${name} that the hub did not write`);
+          lines.push(`conflict: refusing to install ${name} over it; move it aside or remove it yourself`);
+          return { code: EXIT.conflict, lines };
+        }
+      }
+      // The door has answered, so the tree is read now and not before: this is the memory the refusal
+      // above no longer spends.
+      const files = readTree(dir, TREE_CEILING);
+      const digest = treeDigest(files);
+      const store = new Store(join(stateRoot(surface, scope), "store"));
+      store.putTree(files);
+      const meta = readMetadata(files);
+      store.putMeta(digest, meta);
+      const applied: Array<() => void> = [];
+      try {
+        const entry: LockEntry = {
+          name, kind: "mcp_server", source: "local", ref: dir, digest,
+          license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
+          targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
+        };
+        // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
+        // try. It sat after it, and a refused lock left the entry in the harness config. D-110 then
+        // puts it *first*: the entry is the file intent this transaction has, so a kill between it and
+        // the config bytes leaves an install `verify` calls missing and `repair` rebuilds, instead of
+        // config bytes nothing names.
+        writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+        applied.push(() => writeLock(lockFile, current));
+        for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
+      } catch (error) {
+        for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+      lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+      return { code: EXIT.clean, lines };
+    }));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;   // the six the hub phrases; a defect belongs to `main` (S1.14)
+    lines.push((error as Error).message);
+    return { code, lines };
   }
 }
 
