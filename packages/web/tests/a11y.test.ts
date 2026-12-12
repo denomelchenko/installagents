@@ -200,7 +200,7 @@ describe("the documents and the page map", () => {
     expect(design).not.toContain("Each item is a task for the implementer");
   });
 
-  // D-11 answered "delete": the five page functions are the whole surface, so the map is checked
+  // D-11 answered "delete": the six page functions are the whole surface, so the map is checked
   // against them instead of through a dispatcher only tests could reach.
   it("every page function renders a document, and the site serves its route", () => {
     const pages = [overviewPage([row], "served"), installedPage([row], { mode: "served" }), catalogPage([entry], { mode: "served" }), artifactPage(entry, trust, { mode: "served" }), doctorPage([row], { mode: "served" }), journalPage([], { mode: "served" })];

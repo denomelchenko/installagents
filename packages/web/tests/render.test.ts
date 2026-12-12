@@ -93,7 +93,7 @@ describe("catalogue, doctor and the page functions", () => {
     expect(doctorPage([{ ...row, name: "clean", state: "copy" }])).toContain("Nothing to repair");
   });
 
-  // D-11, answered "delete": the page functions are the whole surface. The five page cases above are
+  // D-11, answered "delete": the page functions are the whole surface. The six page cases above are
   // what it certifies, so this checks the absence instead of re-testing them through a dispatcher that
   // existed only for tests (Phase B plan, Task 7, Step 2).
   it("exports every page through the page functions, with no test-only dispatcher", () => {
