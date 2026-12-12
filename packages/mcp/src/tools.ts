@@ -3,7 +3,7 @@ import { basename, join } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
-import { axesFor, readArtifact, type Metadata } from "../../core/src/manifest.js";
+import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readScopeGrant } from "../../core/src/state.js";
 import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
@@ -12,7 +12,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
 import { runCli } from "../../cli/src/index.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, list, readRoots, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -53,6 +53,34 @@ export function createHubTools(deps: HubDeps) {
    * lock file, and a second copy of the entry would ask a second door — and drive a second write —
    * for a tree the first one already covered.
    */
+  /**
+   * D-49: only the manifest decides where an entry lands and what shape it is, so it is read alone —
+   * the rest of the tree costs memory and a refused call must not spend it. Both write handlers ask
+   * here, so an `mcp_server` is recognised from the source the ref points at now, not from the lock
+   * field an earlier install wrote (D-108).
+   */
+  function manifestOf(dir: string): { artifact: ReturnType<typeof readArtifact> } | { message: string } {
+    const manifest = join(dir, "manifest.json");
+    let only: TreeFile[] = [];
+    if (existsSync(manifest)) {
+      try {
+        if (lstatSync(manifest).isSymbolicLink()) {
+          return { message: `cannot read manifest.json in the tree at ${dir}: it is a link, and a link is never followed` };
+        }
+        only = [{ path: "manifest.json", mode: "file", content: new Uint8Array(readFileSync(manifest)) }];
+      } catch (error) {
+        const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+        return { message: `cannot read manifest.json in the tree at ${dir}: ${cause}` };
+      }
+    }
+    try {
+      return { artifact: readArtifact(only) };
+    } catch (error) {
+      if (error instanceof ManifestError) return { message: error.message };
+      throw error;
+    }
+  }
+
   const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] => {
     const seen = new Set<string>();
     return scopes("all").flatMap((s) => {
@@ -89,6 +117,24 @@ export function createHubTools(deps: HubDeps) {
       }
       return adapter.targets(scope, { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
     });
+
+  /**
+   * A3.6: the use case's own `Decision`, or — when it throws before its inner `try` — the sentence in
+   * the same shape a refusal takes. The CLI's `main` catch printed that text through `deps.out`, which
+   * the tool collected into `lines`; calling the use case directly has to keep both fields.
+   */
+  async function installInside(
+    answer: Allowed,
+    scope: Scope,
+    request: Parameters<typeof installArtifact>[3],
+  ): Promise<{ code: number; lines: string[] } | { refusal: number; message: string }> {
+    try {
+      return await writeAllowed(answer, () => installArtifact(adapters, deps, scope, request));
+    } catch (error) {
+      if (error instanceof Error && error.message) return { refusal: EXIT.needsHuman, message: error.message };
+      throw error;
+    }
+  }
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
@@ -134,24 +180,9 @@ export function createHubTools(deps: HubDeps) {
             lines,
           };
         }
-        // D-49: only the manifest decides where the entry lands, so only the manifest is read before
-        // the door — the rest of the tree costs memory, and a refused call must not spend it. The CLI
-        // this tool then drives reads the tree itself, with its own ceiling and escape check.
-        const manifest = join(dir, "manifest.json");
-        let only: TreeFile[] = [];
-        if (existsSync(manifest)) {
-          try {
-            if (lstatSync(manifest).isSymbolicLink()) throw new StoreError(`cannot read manifest.json in the tree at ${dir}: it is a link, and a link is never followed`);
-            only = [{ path: "manifest.json", mode: "file", content: new Uint8Array(readFileSync(manifest)) }];
-          } catch (error) {
-            if (!(error instanceof StoreError)) {
-              const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
-              throw new StoreError(`cannot read manifest.json in the tree at ${dir}: ${cause}`);
-            }
-            throw error;
-          }
-        }
-        const artifact = readArtifact(only);
+        const read = manifestOf(dir);
+        if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
+        const artifact = read.artifact;
         // S1.5: the preview says what the call puts down. A skill is its tree, read here with the one
         // ceiling; an mcp_server is its launch, which is the manifest's payload and not the tree's.
         const tree = artifact.server ? [] : readTree(dir, TREE_CEILING);
@@ -164,12 +195,27 @@ export function createHubTools(deps: HubDeps) {
           const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
-        // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
-        // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
-        return exit === EXIT.clean
-          ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
-          : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
+        // A3.6/D-9: the directory transaction is the core use case `install` runs, so the tool calls
+        // it instead of building argv. The writer lock and the undo of a failed write live inside it,
+        // and its own door re-asks with the same grant this one just answered — `confirmed: false`,
+        // because the agent's call is not the person's confirmation (D-33): the grant is the authority,
+        // and the "authorised by grant" line is only printed when the use case asks, as `hub_remove`
+        // does. A registration is a different transaction: `installServer` is still a CLI-local
+        // closure (`packages/cli/src/index.ts`), so `mcp_server` keeps the argv call until it moves.
+        if (artifact.server) {
+          const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
+          return exit === EXIT.clean
+            ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
+            : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
+        }
+        // The agent's boolean is not a person's confirmation (D-33), so `force` is never taken from
+        // the call: a wire argument would make an overwrite of the person's files an agent decision.
+        const decision = await installInside(answer, scope, { dir, name, targets: ids, confirmed: false, force: false });
+        if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
+        lines.push(...decision.lines);
+        return decision.code === EXIT.clean
+          ? { ok: true, exit: decision.code, data: { installed: dir, targets, scope }, lines }
+          : { ok: false, exit: decision.code, data: { error: `install exited ${decision.code}` }, lines };
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
@@ -242,8 +288,23 @@ export function createHubTools(deps: HubDeps) {
           // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
           // second entry called `secret` and leave `notes` where it was. A name the lock already holds
           // as another kind is `install`'s own conflict answer (exit 2).
-          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
-          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+          // A3.6/D-9: a skill is reinstalled by the same use case the CLI's `install` calls, so the
+          // tool builds no argv for it. An `mcp_server` entry is a registration, which `installArtifact`
+          // does not do and the CLI still holds (`installServer`), so that one shape keeps the call.
+          // D-108: the lock field says what the last install was; the ref says what it is now. A ref that
+          // became an `mcp_server` is a registration (the CLI holds it), and one whose manifest no longer
+          // parses is a refusal rather than a silent reinstall as a skill.
+          const read = manifestOf(p.entry.ref);
+          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
+          if (read.artifact.server) {
+            const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
+            if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+            continue;
+          }
+          const decision = await installInside(doors[i]!, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" });
+          if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
+          lines.push(...decision.lines);
+          if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: `update exited ${decision.code}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }
