@@ -12,7 +12,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT } from "../../core/src/exit.js";
 import { runCli } from "../../cli/src/index.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, list, readRoots, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -135,8 +135,8 @@ export function createHubTools(deps: HubDeps) {
           };
         }
         // D-49: only the manifest decides where the entry lands, so only the manifest is read before
-        // the door — the rest of the tree costs memory, and a refused call must not spend it. The CLI
-        // this tool then drives reads the tree itself, with its own ceiling and escape check.
+        // the door — the rest of the tree costs memory, and a refused call must not spend it. The use
+        // case (or the CLI, for a registration) reads the tree itself, with its ceiling and escape check.
         const manifest = join(dir, "manifest.json");
         let only: TreeFile[] = [];
         if (existsSync(manifest)) {
@@ -164,12 +164,24 @@ export function createHubTools(deps: HubDeps) {
           const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
-        // A grant-covered call must not force the CLI's confirmation: the CLI's own door reads the
-        // same grant, and passing --confirm would hide which authority allowed the write.
-        const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
-        return exit === EXIT.clean
-          ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
-          : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
+        // A3.6/D-9: the directory transaction is the core use case `install` runs, so the tool calls
+        // it instead of building argv. The writer lock and the undo of a failed write live inside it,
+        // and its own door re-asks with the same grant this one just answered — `confirmed: false`,
+        // because the agent's call is not the person's confirmation (D-33): the grant is the authority,
+        // and the "authorised by grant" line is only printed when the use case asks, as `hub_remove`
+        // does. A registration is a different transaction: `installServer` is still a CLI-local
+        // closure (`packages/cli/src/index.ts`), so `mcp_server` keeps the argv call until it moves.
+        if (artifact.server) {
+          const exit = await writeAllowed(answer, () => cli(["install", dir, "--target", targets, ...(scope === "project" ? ["--project"] : [])]));
+          return exit === EXIT.clean
+            ? { ok: true, exit, data: { installed: dir, targets, scope }, lines }
+            : { ok: false, exit, data: { error: `install exited ${exit}` }, lines };
+        }
+        const decision = await writeAllowed(answer, () => installArtifact(adapters, deps, scope, { dir, name, targets: ids, confirmed: false, force: args["force"] === true }));
+        lines.push(...decision.lines);
+        return decision.code === EXIT.clean
+          ? { ok: true, exit: decision.code, data: { installed: dir, targets, scope }, lines }
+          : { ok: false, exit: decision.code, data: { error: `install exited ${decision.code}` }, lines };
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
@@ -242,8 +254,17 @@ export function createHubTools(deps: HubDeps) {
           // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
           // second entry called `secret` and leave `notes` where it was. A name the lock already holds
           // as another kind is `install`'s own conflict answer (exit 2).
-          const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
-          if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+          // A3.6/D-9: a skill is reinstalled by the same use case the CLI's `install` calls, so the
+          // tool builds no argv for it. An `mcp_server` entry is a registration, which `installArtifact`
+          // does not do and the CLI still holds (`installServer`), so that one shape keeps the call.
+          if (p.entry.kind === "mcp_server") {
+            const exit = await writeAllowed(doors[i]!, () => cli(["install", p.entry.ref, "--target", p.entry.targets.join(","), "--name", p.entry.name, ...(p.scope === "project" ? ["--project"] : [])]));
+            if (exit !== EXIT.clean) return { ok: false, exit, data: { error: `update exited ${exit}` }, lines };
+            continue;
+          }
+          const decision = await writeAllowed(doors[i]!, () => installArtifact(adapters, deps, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false }));
+          lines.push(...decision.lines);
+          if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: `update exited ${decision.code}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }
