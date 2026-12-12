@@ -4,12 +4,13 @@ import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
-import { readScopeGrant } from "../../core/src/state.js";
+import { readScopeGrant, type Surface } from "../../core/src/state.js";
 import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
+import { appendEvent } from "../../core/src/journal.js";
 import { stateRoot } from "../../core/src/state.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
@@ -41,7 +42,10 @@ export const TOOLS: ToolSpec[] = [
 ];
 
 export function createHubTools(deps: HubDeps) {
-  const stateDir = (scope: Scope): string => stateRoot(deps, scope);
+  // A3.3 §1: the surface every use case below answers from, filled once. A tool call has nothing else
+  // to say who wrote the line, so `by` is set here and the journal records `mcp` for every verb.
+  const surface: Surface = { ...deps, by: "mcp" };
+  const stateDir = (scope: Scope): string => stateRoot(surface, scope);
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
   // matrix built from the home lock alone hid it from every tool (finding 6).
@@ -99,7 +103,7 @@ export function createHubTools(deps: HubDeps) {
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
   /** The grant that authorises a write in the scope the write lands in; a damaged one throws. */
-  const grantAt = (scope: Scope = "user") => readScopeGrant(deps, scope);
+  const grantAt = (scope: Scope = "user") => readScopeGrant(surface, scope);
   /**
    * The destinations a write would touch in one root, which is what the refusal names.
    * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
@@ -152,7 +156,7 @@ export function createHubTools(deps: HubDeps) {
       case "hub_inspect": {
         const entry = entries().find((e) => e.name === args["name"]);
         return entry
-          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, deps, readRoots(deps), "all").data.filter((r) => r.name === entry.name) }, lines }
+          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, surface, readRoots(surface), "all").data.filter((r) => r.name === entry.name) }, lines }
           : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines };
       }
       case "hub_install": {
@@ -194,6 +198,9 @@ export function createHubTools(deps: HubDeps) {
           // every axis a grant can refuse on, not only the missing one (S1.14). The project root
           // travels with the command, because a project grant is filed under the directory it runs in.
           const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
+          // The CLI writes this line inside the use case's own door; a tool that stops at its outer
+          // door writes it here, or the trail would say the hub is never refused over MCP.
+          appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
         // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
@@ -206,8 +213,8 @@ export function createHubTools(deps: HubDeps) {
         // the call: a wire argument would make an overwrite of the person's files an agent decision.
         const server = artifact.server;
         const decision = await installInside(answer, () => server
-          ? installServer(adapters, deps, scope, { name, dir, server, targets: ids, confirmed: false })
-          : installArtifact(adapters, deps, scope, { dir, name, targets: ids, confirmed: false, force: false }));
+          ? installServer(adapters, surface, scope, { name, dir, server, targets: ids, confirmed: false })
+          : installArtifact(adapters, surface, scope, { dir, name, targets: ids, confirmed: false, force: false }));
         if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
@@ -229,6 +236,7 @@ export function createHubTools(deps: HubDeps) {
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
+            appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
           }
           answers.set(scope, door);
@@ -236,7 +244,7 @@ export function createHubTools(deps: HubDeps) {
         for (const { scope } of found) {
           // A3.1/A3.6: the verb is a core use case, so the tool calls it instead of building argv
           // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
-          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, deps, scope, { name, confirmed: false, force: false }));
+          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false }));
           lines.push(...answer.lines);
           if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: `remove exited ${answer.code}`, name, scope }, lines };
         }
@@ -277,6 +285,7 @@ export function createHubTools(deps: HubDeps) {
             // The same refusal `hub_install` gives: the door's own preview, which names the
             // destinations, plus the digests this move takes the entry from and to.
             const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
+            appendEvent(surface, p.scope, { verb: "refusal", name, targets: p.entry.targets });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
           }
           doors.push(door);
@@ -293,8 +302,8 @@ export function createHubTools(deps: HubDeps) {
           if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
           const server = read.artifact.server;
           const decision = await installInside(doors[i]!, () => server
-            ? installServer(adapters, deps, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })
-            : installArtifact(adapters, deps, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
+            ? installServer(adapters, surface, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })
+            : installArtifact(adapters, surface, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
           if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: `update exited ${decision.code}` }, lines };
@@ -305,7 +314,7 @@ export function createHubTools(deps: HubDeps) {
         // A3.1: the same use case the CLI answers from, so the tool and the verb cannot disagree.
         let answer: { code: number; lines: string[] };
         try {
-          answer = verify(adapters, deps, readRoots(deps), "all");
+          answer = verify(adapters, surface, readRoots(surface), "all");
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
@@ -320,7 +329,7 @@ export function createHubTools(deps: HubDeps) {
         const which = (args.scope as Scope | "all" | undefined) ?? "all";
         let answer: { code: number; lines: string[]; data: MatrixRow[] };
         try {
-          answer = list(adapters, deps, readRoots(deps), which);
+          answer = list(adapters, surface, readRoots(surface), which);
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
@@ -332,7 +341,7 @@ export function createHubTools(deps: HubDeps) {
         // verb cannot disagree — and a damaged record is a sentence here, not a CLI exit code.
         let answer: { code: number; lines: string[] };
         try {
-          answer = diagnose(adapters, deps, readRoots(deps), "all");
+          answer = diagnose(adapters, surface, readRoots(surface), "all");
         } catch (error) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };

@@ -127,11 +127,14 @@ export function ownership(state: UserState | null, target: string): Ownership {
   return state?.records.some((r) => r.target === target && r.state === "committed") ? "hub" : "foreign";
 }
 
+/** Who ran a write: the journal records it, and a use case has nothing else to fill it from (§1). */
+export type SurfaceName = "cli" | "mcp";
+
 /**
  * Where one scope's state lives. These three lived in the CLI, so a use case outside it could not
  * name the file it was reading; `A3.1` needs them beside the readers that open them.
  */
-export type Surface = { home: string; projectRoot: string };
+export type Surface = { home: string; projectRoot: string; by?: SurfaceName };
 
 export function stateRoot(surface: Surface, scope: Scope): string {
   return scope === "user" ? join(surface.home, ".installagents") : join(surface.projectRoot, ".installagents");

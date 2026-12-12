@@ -10,6 +10,7 @@ import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath,
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
+import { appendEvent } from "../../core/src/journal.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -184,6 +185,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     if (grant === undefined) return EXIT.needsHuman;
     const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
     if (!answer.allowed) {
+      appendEvent(deps, scope, { verb: "refusal", name, targets: entry.targets });
       for (const line of [
         `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
         ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
@@ -203,6 +205,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
         throw error;
       }
+      // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was
+      // rolled back appends nothing and a journal failure leaves the configs committed.
+      appendEvent(deps, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
     }));
     deps.out(`repaired ${name}`);
     return EXIT.clean;
@@ -223,7 +228,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
-        await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { rmSync(file, { force: true }); });
+        await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
+          rmSync(file, { force: true });
+          // §3: the revoke's last act. Its own verb, because a line that says `grant` for both
+          // directions cannot be read; the targets went with the file, so none are named.
+          appendEvent(deps, scope, { verb: "revoke", name: "", targets: [] });
+        });
         deps.out(`revoked the grant at ${file}`);
         return EXIT.clean;
       }
@@ -278,7 +288,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // C2.2: the grant file is written under the same writer lock as the lock and the state, so a
       // re-issue cannot interleave with a verb reading it, and two grants to one project cannot merge
       // half of each. It is a transaction like any other write.
-      await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => { writeGrant(file, value); });
+      await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
+        writeGrant(file, value);
+        // §3: after the grant write, inside the same lock. The targets are the harness ids it grants;
+        // the source is a path, which the journal drops rather than copies (§1).
+        appendEvent(deps, scope, { verb: "grant", name: "", targets: value.targets });
+      });
       deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
       deps.out("a grant on a directory covers whatever is put in it later");
       return EXIT.clean;
@@ -473,6 +488,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (grant === undefined) return EXIT.needsHuman;
       const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
       if (!answer.allowed) {
+        appendEvent(deps, scope, { verb: "refusal", name, targets: entry.targets });
         for (const line of [
           `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
           ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
@@ -490,6 +506,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             rmSync(dest, { recursive: true, force: true });
             renameSync(tmp, dest);
           }
+          // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
+          appendEvent(deps, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
         }));
       } catch (error) {
         if (!named(error)) throw error;   // a held writer lock is a sentence, not a stack
@@ -561,30 +579,40 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         // bytes every lock still names, and its refusal ended a prune another root's grant allowed.
         // With nothing doomed the named scope keeps the floor.
         const answering = doomed.length ? [...new Set(doomed.map((f) => f.scope))] : [scope];
-        const answers: { answer: Allowed; grant: Grant | null }[] = [];
+        const answers: { answer: Allowed; grant: Grant | null; which: Scope }[] = [];
         for (const which of answering) {
           const files = doomed.filter((f) => f.scope === which).map(({ path, size }) => ({ path, size }));
           const grant = grantAt(which);
           if (grant === undefined) return EXIT.needsHuman;
           const answer = askDoor(
-            { verb: "prune", name: "store", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
+            { verb: "prune", name: "", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
             { confirmed, grant },
           );
           if (!answer.allowed) {
             const owed = answer.preview.deletes ?? [];
             const targets = [...new Set((which === "user" ? user : project).entries.flatMap((e) => e.targets))];
             const total = `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`;
+            // A prune that would delete nothing asked for nothing: appending here would create the very
+            // state root its own sentence promises to leave alone (S1.6's "creates nothing"). The line
+            // lands before the sentence is printed, so a journal failure is what the person reads (§3.2).
+            if (owed.length) appendEvent(deps, which, { verb: "refusal", name: "", targets });
             for (const line of pruneLines(owed, total).slice(0, -1)) deps.out(line);   // every file, then the sentence
             for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
             return EXIT.needsHuman;
           }
-          answers.push({ answer, grant });
+          answers.push({ answer, grant, which });
         }
-        for (const { answer, grant } of answers) {
+        for (const { answer, grant, which } of answers) {
           // A destructive verb that ran by itself answers why it was allowed, as install, remove and
           // repair do.
           grantedLine(answer, grant);
-          writeAllowed(answer, (allowed) => { for (const file of allowed.preview.deletes ?? []) rmSync(file.path, { force: true }); });
+          writeAllowed(answer, (allowed) => {
+            const deleted = allowed.preview.deletes ?? [];
+            for (const file of deleted) rmSync(file.path, { force: true });
+            // §2/§3: one line per root this sweep changed — `prune` is the verb that touches both. A
+            // root whose store held nothing is not a change and appends none.
+            if (deleted.length) appendEvent(deps, which, { verb: "prune", name: "", targets: [] });
+          });
         }
         // The record of what went is the list the doors allowed, not a second count of the same bytes.
         const taken = answers.flatMap(({ answer }) => answer.preview.deletes ?? []);
