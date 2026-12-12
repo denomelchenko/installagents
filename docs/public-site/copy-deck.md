@@ -2,12 +2,12 @@
 
 | | |
 | --- | --- |
-| Status | normative for every user-visible string the four public pages render. A string that is not in this deck is not rendered, and a string in this deck is rendered as written here |
+| Status | normative for every user-visible string the five public pages render. A string that is not in this deck is not rendered, and a string in this deck is rendered as written here |
 | Consumed by | `packages/web/src/render.ts` (the strings) and `packages/cli/src/site.ts` (which pages exist). The renderer cites a row by its ID |
 | Governed by | `docs/DESIGN.md`: section 8 page map, section 8.6 hero budget, section 9 trust component, section 10 state presentations, section 13 copy rules. Also `docs/superpowers/specs/2026-10-14-agents-mcp-site-design.md` section 4 and section 6 criteria 5, 6, 8 and 10 |
 | Vocabulary | `CONTEXT.md`: artifact, harness, install target, materialization, drift, trust axis, provenance. The page word is spelled `catalog` everywhere, matching the route and the page name |
-| Surface | the four exported pages (`index.html`, `installed.html`, `catalog.html`, `a/<name>.html`) plus `llms.txt`, and the same pages served on loopback |
-| Pages in this deck | overview, installed matrix, catalog, artifact card. The doctor page and the failure documents are served only and are listed in section 10 |
+| Surface | the five exported pages (`index.html`, `installed.html`, `catalog.html`, `a/<name>.html`, `journal.html`) plus `llms.txt` and `journal.jsonl`, and the same pages served on loopback |
+| Pages in this deck | overview, installed matrix, catalog, artifact card, journal. The doctor page and the failure documents are served only and are listed in section 10 |
 | Revision measured | HEAD `cebfda9` plus the working tree of 2026-10-16, node `v24.19.0` |
 
 ## How to read a row
@@ -50,13 +50,13 @@ The wording of the two bans above is deliberate: the strings and the tokens a re
 
 ## 1. Shared chrome
 
-The nav, the footer and the skip link are identical on all four pages. The footer carries no version number, no build stamp and no year.
+The nav, the footer and the skip link are identical on all five pages. The footer carries no version number, no build stamp and no year.
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
-| `CHR-01` | Skip link, first focusable element on all four pages | `Skip to content` | 24 | 15 | 3 |
-| `CHR-02` | Primary nav landmark, aria-label, all four pages | `Primary` | 24 | 7 | 1 |
-| `CHR-03` | Wordmark link to / in the nav, all four pages | `installagents` | 24 | 13 | 1 |
+| `CHR-01` | Skip link, first focusable element on all five pages | `Skip to content` | 24 | 15 | 3 |
+| `CHR-02` | Primary nav landmark, aria-label, all five pages | `Primary` | 24 | 7 | 1 |
+| `CHR-03` | Wordmark link to / in the nav, all five pages | `installagents` | 24 | 13 | 1 |
 | `CHR-04` | Nav link, catalog page | `Catalog` | 24 | 7 | 1 |
 | `CHR-05` | Nav link, installed matrix page | `Installed matrix` | 24 | 16 | 2 |
 | `CHR-06` | Nav link, llms.txt | `llms.txt` | 24 | 8 | 1 |
@@ -83,6 +83,8 @@ The document title is read in the browser tab and in a search result. It is the 
 | `TIT-03` | Document title, installed page | `Installed - installagents` | 64 | 25 | 3 |
 | `TIT-04` | Document title, artifact page, name from the manifest | `{artifact name} - installagents` | 64 | 31 | 4 |
 | `TIT-05` | Document title, doctor page, served mode only | `Doctor - installagents` | 64 | 22 | 3 |
+| `TIT-06` | Document title, journal page | `Journal - installagents` | 64 | 23 | 3 |
+| `TIT-07` | Meta description, journal page | `Every write the hub committed, newest first.` | 160 | 44 | 7 |
 
 ## 3. Overview page
 
@@ -312,7 +314,7 @@ command = "node"
 args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 ```
 
-## 9. Empty states on all four pages
+## 9. Empty states on all five pages
 
 | Page | What renders | What does not render |
 | --- | --- | --- |
@@ -320,12 +322,13 @@ args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 | Installed matrix | the sentence `IN-10`; in served mode, the line `IN-11` and the command `IN-12` | the table is not rendered at all. A header-only table reads as a broken page |
 | Catalog | the sentence `CA-27`; in served mode, the line `CA-28` and the command `IN-12`; in exported mode, the line `CA-32` | no zero-row list; in exported mode, no filter form, because a static page cannot process a query string |
 | Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document | a blank card, a card with no name and no axes, and a redirect to the catalog |
+| Journal | the sentence `The journal holds no events.` and no table and no caption | a header-only table, and a caption over zero rows: the window sentence would state a range the trail does not hold |
 
 An empty state never carries the accent colour and never carries the failure colour. Emptiness is not failure, and no page spends its alarm colour on a normal state. An error is never rendered as an empty state in the other direction either: a page that could not read the state renders the failure document of section 10, not a clean machine.
 
 ## 10. Served-only documents
 
-These are not part of the four public pages. They ship in served mode, they are rendered by the same renderer, and their strings belong to the same deck so that nobody invents a second vocabulary for a failure.
+These are not part of the five public pages. They ship in served mode, they are rendered by the same renderer, and their strings belong to the same deck so that nobody invents a second vocabulary for a failure.
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
@@ -366,14 +369,15 @@ The full set. Every row is a control a reader can reach with the Tab key.
 
 | Control | Where | Element | Accessible name | How the name is supplied |
 | --- | --- | --- | --- | --- |
-| Skip link | all four pages | `a` | `Skip to content` | visible text |
-| Wordmark, links to `/` | all four pages | `a` | `installagents` | visible text |
-| Nav link, catalog | all four pages | `a` | `Catalog` | visible text |
-| Nav link, matrix | all four pages | `a` | `Installed matrix` | visible text |
-| Nav link, index file | all four pages | `a` | `llms.txt` | visible text |
+| Skip link | all five pages | `a` | `Skip to content` | visible text |
+| Wordmark, links to `/` | all five pages | `a` | `installagents` | visible text |
+| Nav link, catalog | all five pages | `a` | `Catalog` | visible text |
+| Nav link, matrix | all five pages | `a` | `Installed matrix` | visible text |
+| Nav link, index file | all five pages | `a` | `llms.txt` | visible text |
+| Nav link, journal | all five pages, first after the wordmark | `a` | `Journal` | visible text |
 | Nav link, doctor | served mode only | `a` | `Doctor` | visible text |
-| Footer link, index file | all four pages | `a` | `llms.txt` | visible text |
-| Primary nav landmark | all four pages | `nav` | `Primary` | `aria-label`; no visible text carries this |
+| Footer link, index file | all five pages | `a` | `llms.txt` | visible text |
+| Primary nav landmark | all five pages | `nav` | `Primary` | `aria-label`; no visible text carries this |
 | Hero action | overview | `button` | `Catalog` | visible text |
 | Three destination links | overview, section 3 | `a` | `Catalog`, `Installed matrix`, `llms.txt` | visible text |
 | Matrix scroll region | installed, below 768px | `region` with `tabindex="0"` | `Installed artifacts` | `aria-label`; no visible text carries this |

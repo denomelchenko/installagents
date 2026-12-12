@@ -86,6 +86,16 @@ function rotatedPath(path: string): string {
 }
 
 /**
+ * The generation pair, oldest first: the rotated file, then the one being appended to. Exported
+ * because a surface that copies the trail verbatim must copy the same two files the reader walks,
+ * and the `.1.jsonl` name is a rule this module owns (§5.1).
+ */
+export function journalFiles(surface: Surface, scope: Scope): string[] {
+  const path = journalPath(surface, scope);
+  return [rotatedPath(path), path];
+}
+
+/**
  * §1's field rules, one list: the writer refuses to write an event that fails one and the reader refuses
  * to read a segment that does, so the two cannot drift apart. `undefined` means the fields are one event;
  * otherwise the reason, which names the field and the rule and never the value — §4 promises a reader the
@@ -318,8 +328,7 @@ function readSegments(file: string): string[] {
  * different things, and only one of them means "nothing was ever written".
  */
 export function readJournal(surface: Surface, scope: Scope): JournalRead {
-  const path = journalPath(surface, scope);
-  const files = [rotatedPath(path), path];
+  const files = journalFiles(surface, scope);
   const events: JournalEvent[] = [];
   let truncated = 0;
   files.forEach((file, generation) => {

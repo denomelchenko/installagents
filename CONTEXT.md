@@ -86,6 +86,10 @@ _Avoid_: metadata
 The record of what the hub installed, in the user profile; in a project the same record is called the **lock**.
 _Avoid_: database, config
 
+**Journal**:
+The trail of committed writes, one line per write beside the state in the same root. It is not the state: deleting it loses history, never ownership. The workspace's `docs/agents/AGENT-JOURNAL.md` is a different thing, the measurement ledger.
+_Avoid_: log, history (the state is what the hub believes; the journal is how it got there)
+
 **Drift**:
 A disagreement between the state and what actually sits at the targets.
 _Avoid_: error, desync

@@ -328,12 +328,15 @@ Container 1120px, centred, gutters from section 6. A 12-column grid at 1024px an
 from 768px, one column below. Every page has: one `h1`, one `<main id="content">`, a skip link as the
 first focusable element, and a footer. Every page's DOM order equals its reading order.
 
-Site-wide chrome, identical on all four pages:
+Site-wide chrome, identical on all six pages:
 
-- **Nav** (one line, 64px tall while the five nav anchors fit; below that width it wraps to a second
-  line and the bar grows to 76px, measured on 2026-10-24: 64px at 1440, 76px at 485 and 390): the
-  wordmark `installagents` as a link to `/`, then the links `Catalog`, `Installed matrix`, `llms.txt`,
-  and, in served mode only, `Doctor`. Below 768px the nav keeps the wordmark and the same links in one
+- **Nav** (one line, 64px tall while the six nav anchors fit; below that width it wraps to a second
+  line and the bar grows to 72px, re-measured on 2026-12-12 with the sixth anchor in headless Chrome
+  for Testing at 1440, 768, 485 and 390: 64px at 1440 and 768, 72px at 485 and 390 in served mode,
+  and the exported nav holds 64px down to 485 and is 72px at 390; the 2026-10-24 figure of 76px at
+  485 and 390 was not reproduced): the
+  wordmark `installagents` as a link to `/`, then the links `Journal`, `Catalog`, `Installed matrix`,
+  `llms.txt`, and, in served mode only, `Doctor`. Below 768px the nav keeps the wordmark and the same links in one
   wrapping row rather than collapsing them into a menu; there is no hamburger, because there is no
   script to open one.
 - **Footer**: one line: `Apache-2.0` and the sentence `No analytics, no cookies, no network calls.`
@@ -344,8 +347,8 @@ hero's primary call to action, and in the footer. Two different verbs for one de
 defect.
 
 **Page names are a closed vocabulary.** Each page is one function named for it — `overviewPage`,
-`installedPage`, `catalogPage`, `artifactPage`, `doctorPage` — and the name in the table below is the
-unit a caller and a route share:
+`installedPage`, `catalogPage`, `artifactPage`, `doctorPage`, `journalPage` — and the name in the
+table below is the unit a caller and a route share:
 
 | Name | Page | Written by `hub export` | Served at |
 | --- | --- | --- | --- |
@@ -354,11 +357,12 @@ unit a caller and a route share:
 | `catalog` | 8.3 | yes, as `catalog.html` | `/catalog.html` |
 | `artifact` | 8.4 | yes, one page per entry, as `a/<name>.html`, plus `a/<name>.json` | `/a/<name>.html` |
 | `doctor` | 8.5 | **no** | `/doctor.html` |
+| `journal` | 8.7 | yes, as `journal.html`, plus the raw `journal.jsonl` | `/journal.html` |
 
 The doctor page is served only, and that is a rule with a reason: repair acts on the machine the page
 is read from, and a published doctor page would name the publisher's drift and offer actions a reader
-cannot take. The exported site is the four public pages plus `llms.txt` and the per-artifact JSON
-data. An address no page matches is not a crash and not a redirect: it is answered by the 404
+cannot take. The exported site is the six public pages plus `llms.txt`, the per-artifact JSON data
+and the journal's raw trail. An address no page matches is not a crash and not a redirect: it is answered by the 404
 document of section 10.3.4.
 
 
@@ -605,6 +609,29 @@ Approved example copy, each string counted:
   behind it.`
 - Call to action, 9 characters: `Catalog`
 - State line, 36 characters: `14 artifacts, 7 harnesses, 1 drifted`
+
+### 8.7 Journal (`journal.html`, served and exported)
+
+The page that answers "what has this hub written, and when". It is the trail, not the state: one line
+per committed write, kept beside `state.json` in each root.
+
+1. `h1`: `Journal`.
+2. One table, newest first, with the caption `The last N events, since <first at>.`, where N is what
+   the read returned and the instant is the oldest event it holds. The window is stated and never
+   implied wider: the file plus one rotated generation is all a reader is promised.
+3. Columns: `At`, `Verb`, `Artifact`, `Targets`, `Surface`, `Result`. `At` is the ISO instant as the
+   line carries it, in mono. A verb with no artifact (`grant`, `revoke`) prints `none` in the
+   Artifact cell and an event with no targets prints `none` in Targets, so no cell reads as broken.
+4. **Empty state**: one sentence, `The journal holds no events.` The table is not rendered.
+5. No script, no filter, no pagination.
+6. Exported, the page sits at `journal.html` beside `journal.jsonl`: the merged lines themselves,
+   the rotated generation first and then the current file, the user root then the project root,
+   copied and never re-serialised. Served, the page is a route and the raw file is not: the console
+   answers `/journal.html`, and `/journal.jsonl` is a 404, because the export is where the file is
+   published and a second door to the same bytes was not asked for.
+7. A damaged journal is a `500` at that route, carrying the sentence `the hub could not read its
+   journal`, while every other route keeps rendering: the state itself was readable. An export of a
+   damaged journal exits `5` and writes no file.
 
 ## 9. The trust axis component
 
@@ -856,7 +883,7 @@ Not this document, and not this surface, in this revision:
 5. **JavaScript, in any quantity.** Filters, confirmations and live updates belong to the served
    console only if they can be built as form submits; anything else is out of scope for this
    revision (spec Q11, criterion 6).
-6. **The local console's own pages** that are not part of the five named pages of section 8:
+6. **The local console's own pages** that are not part of the six named pages of section 8:
    `settings` and the confirmation flows (spec section 4). They inherit this document's tokens,
    components and rules, but their page map is not specified here.
 7. **Cloud harnesses** (Q8), **scanning as a gate** (Q5), **ratings, accounts and telemetry** (Q17):

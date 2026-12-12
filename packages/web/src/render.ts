@@ -1,11 +1,12 @@
 /**
- * The five public catalog pages, and the served-only documents, rendered from the lock and the
+ * The six public catalog pages, and the served-only documents, rendered from the lock and the
  * matrix. Normative design: docs/DESIGN.md. Normative copy: docs/public-site/copy-deck.md, cited by
  * row id in the comments below. The components themselves live in ./components.js; this module only
  * composes them.
  */
 import { failingState, type MatrixRow } from "../../core/src/matrix.js";
 import type { LockEntry } from "../../core/src/lock.js";
+import type { JournalEvent } from "../../core/src/journal.js";
 import {
   AXES,
   absoluteLink,
@@ -446,6 +447,47 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
     mode,
     depth: "root",
     body: `${head}\n<div class="wrap">\n${content}\n</div>`,
+  });
+}
+
+/**
+ * The journal: what the hub committed, newest first (contract §5, DESIGN 8.7). It is the one page
+ * whose subject is the trail rather than the state, so it states the window it read and never
+ * implies more than the two generations hold. A verb with no artifact (`grant`, `revoke`) carries
+ * the empty name that `§1` gives it, and the cell says `none` rather than reading as broken.
+ *
+ * One row per event, six fields, and no column for the root the line sits in: the contract fixes
+ * the fields, and a line copied here stays the event the JSONL export carries.
+ */
+export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode } = {}): string {
+  const mode = MODE(opts.mode);
+  // The page sorts rather than trusting the caller: the export merges roots and files, so append order
+  // is not time order, and the caption's "since" has to name the event that actually is oldest.
+  const ordered = [...events].sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+  const oldest = ordered.at(-1)?.at;
+  const caption = ordered.length ? `The last ${counted(ordered.length, "event", "events")}, since ${oldest}.` : "";
+  const rows = ordered
+    .map(
+      (event) => `<tr>
+<td>${dataValue(event.at)}</td>
+<td>${esc(event.verb)}</td>
+<td>${event.name === "" ? `<span>none</span>` : dataValue(event.name)}</td>
+<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(event.targets.join(", "))}</td>
+<td>${esc(event.by)}</td>
+<td>${esc(event.result)}</td>
+</tr>`,
+    )
+    .join("\n");
+  const content = events.length
+    ? table({ caption, regionLabel: "Journal events", head: ["At", "Verb", "Artifact", "Targets", "Surface", "Result"], rows })
+    : emptyState({ sentence: "The journal holds no events." });
+  return layout({
+    title: "Journal - installagents",
+    description: "Every write the hub committed, newest first.",
+    canonical: href("root", "journal.html"),
+    mode,
+    depth: "root",
+    body: `${pageHeader("Journal")}\n<div class="wrap">\n${content}\n</div>`,
   });
 }
 
