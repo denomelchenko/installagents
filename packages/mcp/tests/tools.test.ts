@@ -327,6 +327,44 @@ describe("mcp tools", () => {
     expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // D-108: the lock field says what the last install was; the ref says what the artifact is now. The
+  // split used to read the lock, so a skill whose manifest had become an `mcp_server` was copied as a
+  // skill with exit 0 and one `installed` line — a registration the person never got.
+  it("refuses to update a skill whose source has become an mcp_server", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: w.name, source: { kind: "local", ref: w.skill },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: w.skill },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.conflict);
+    expect(answer.lines.join("\n")).toMatch(/already installed as a skill/);
+    // The refusal leaves the skill copy where it was: no registration, no half-updated tree.
+    expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);
+  });
+
+  // D-109: `update` is a granted operation in its own right (README, `authorise.ts`), but the tool
+  // asked `update` at its door and the use case asked `install` at its own, so an update-only grant
+  // refused itself and told the person to grant the other name — and back again.
+  it("updates under an update-only grant", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
+    grantFor(w.home, [w.skill], ["update"]);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.exit).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toMatch(/^updated /m);
+    expect(readFileSync(join(w.home, ".agents/skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+  });
+
   it("reports a refused update as refused, not as if the newer bytes landed", async () => {
     const w = world();
     grantFor(w.home, [w.skill], ["install", "update"]);

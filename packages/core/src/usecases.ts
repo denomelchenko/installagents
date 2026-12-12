@@ -522,7 +522,12 @@ export interface InstallRequest {
   confirmed: boolean;
   /** `--force` is the way past a destination holding files the hub never wrote. */
   force: boolean;
-}
+  /**
+   * Which granted operation this write is. `hub_update` is the one caller that is not an install, so
+   * the door has to ask the verb the person granted (D-109): asking `install` while the tool asked
+   * `update` sent the person to grant the other name, and back again.
+   */
+  verb?: "install" | "update";}
 
 /**
  * `install` for a directory artifact, as a use case: the same transaction the CLI ran inside its
@@ -537,7 +542,7 @@ export async function installArtifact(
   request: InstallRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { dir, name, targets, confirmed, force } = request;
+  const { dir, name, targets, confirmed, force, verb = "install" } = request;
   // A3.6: this is the surface a second caller reaches without argv, so the guards the CLI case
   // carried live here now — `remove` validates itself for the same reason. A name the CLI would
   // refuse must not become a path outside every harness root because a caller skipped `runCli`.
@@ -600,7 +605,7 @@ export async function installArtifact(
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
   // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-  const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
+  const answer = askDoor({ verb, name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
   if (!answer.allowed) {
     for (const line of [
       ...previewLines(answer.preview),
@@ -693,7 +698,7 @@ export async function installArtifact(
           throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
         }
       }
-      lines.push(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+      lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
       return { code: EXIT.clean, lines };
       } catch (error) {
         // Either the copy is restored or nothing is left: a failed write never costs the working
