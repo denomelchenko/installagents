@@ -101,7 +101,9 @@ function fault(raw: unknown, scope: Scope): string | undefined {
   if (!isInstant(event.at)) return "at must be an ISO 8601 instant";
   if (typeof event.verb !== "string" || !(VERBS as readonly string[]).includes(event.verb)) return "verb must be one of the journal's eight verbs";
   if (typeof event.name !== "string" || (event.name !== "" && !NAME.test(event.name))) return "the name is not an artifact name";
-  if (event.scope !== scope) return `scope must be ${scope}, the root the line sits in`;
+  // Not `=== scope`: one directory can be both roots (`projectRoot` set to `home`), and then one file
+  // legitimately carries both scopes — the path, not the line, decides what a read covers.
+  if (event.scope !== "user" && event.scope !== "project") return "scope must be user or project";
   if (event.by !== "cli" && event.by !== "mcp") return "by must be cli or mcp";
   // §1: `refused` only with a refusal, `ok` with everything else — the pair the writer derives and a
   // segment may not disagree with.
@@ -141,6 +143,8 @@ interface Tail {
   keep?: number;
   /** The file ends in a whole line the crash never closed: the append owes it a newline first. */
   closeWithLf?: boolean;
+  /** The tail is wider than the read window and holds no newline, so no safe cut exists. */
+  oversize?: boolean;
 }
 
 /**
@@ -167,7 +171,7 @@ function tail(path: string, scope: Scope): Tail {
       // The window holds no newline, so either the file is one unclosed line or a line runs past the
       // window. The first is the crash's own case and parses like any other; a line longer than 4 KiB is
       // a defect, and truncating it would destroy history instead of finishing it.
-      if (from > 0) return {};
+      if (from > 0) return { oversize: true };   // a segment wider than the window: cut blind or refuse
       const at = atOf(text);
       return parses(text, scope) ? { closeWithLf: true, lastAt: at } : { keep: 0 };
     }
@@ -228,24 +232,36 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     assertNoLink(path);   // the guard `state.json` gets: a link at this name is a second door
     privateDir(root);
     const end = tail(path, scope);
+    // A refusal appends without the writer lock, so it cannot cut, rotate or repair: it meets a torn
+    // tail, keeps its own line out of the file rather than welding it on, and the next locked verb fixes
+    // the file. Losing one refusal line is the cheapest of the possible outcomes.
+    const locked = event.verb !== "refusal";
+    if (end.oversize) throw new JournalError(`could not write the journal at ${path}: the last segment is longer than the read window and cannot be cut`);
+    if (!locked && end.keep !== undefined) return null;
     // §4's torn tail, cut where it can still be a tail: a fragment left by a crash is dropped instead of
     // being welded to this line, which would move the damage into the middle of the file for good.
     if (end.keep !== undefined) {
       const cut = openSync(path, "r+");
       try { ftruncateSync(cut, end.keep); } finally { closeSync(cut); }
     }
+    // A whole line the crash never closed gets the newline it is owed *in its own file*, before any
+    // rename. Writing it after the rotation put a leading blank line in the fresh file, which the reader
+    // refuses — the writer producing a file it then cannot read, found by all three reviews of PR #17.
+    if (end.closeWithLf) {
+      const older = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_NOFOLLOW);
+      try { writeSync(older, "\n"); fsyncSync(older); } finally { closeSync(older); }
+    }
     // Rotation keys on the file's last line, never on its `mtime`: a refusal moves the clock without
     // entering the lock, so `mtime` would never turn the generation, and a restored hub carries an old
     // `mtime` that would archive today's file over yesterday's. A refusal therefore does not rotate; the
-    // next locked verb sees the same last line and does.
-    if (event.verb !== "refusal" && end.lastAt !== undefined && day(Date.parse(end.lastAt)) !== day(Date.parse(at))) {
+    // next locked verb sees the same last line and does. `recovered` carries the crashed transaction's
+    // own instant, so it re-dates the head of the trail and must not turn the generation either.
+    if (locked && event.verb !== "recovered" && end.lastAt !== undefined && day(Date.parse(end.lastAt)) !== day(Date.parse(at))) {
       renameSync(path, rotatedPath(path));
       fsyncDir(root);
     }
     const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-    // A whole line the crash never closed keeps its bytes and gets the newline it is owed; otherwise the
-    // next line would be read as part of it, which is exactly the welded damage the cut exists to avoid.
-    try { writeSync(fd, end.closeWithLf ? `\n${line}` : line); fsyncSync(fd); } finally { closeSync(fd); }
+    try { writeSync(fd, line); fsyncSync(fd); } finally { closeSync(fd); }
     fsyncDir(path);
     privateFile(path);
   } catch (error) {
@@ -255,6 +271,16 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     throw new JournalError(`could not write the journal at ${path}: ${why}`);
   }
   return event;
+}
+
+/**
+ * §3.3's whole sentence: a writing verb reads the trail before it touches a destination, and closes any
+ * gap a killed transaction left. One call at each lock site, so "the next writing verb" is every verb and
+ * not only `install` — the gap a crash leaves is not remembered until an install happens to come along.
+ */
+export function openJournal(surface: Surface, scope: Scope): void {
+  assertJournalReadable(surface, scope);
+  settleJournal(surface, scope);
 }
 
 /** What a reader gets: §1's events oldest first, and how many segments the current file lost at its end. */
@@ -338,16 +364,24 @@ export function assertJournalReadable(surface: Surface, scope: Scope): void {
  * not consulted, exactly as in `settleIntents`: the record's own claim is the evidence, and a destination
  * that drifted is `verify`'s business, not a reason to hide a write that stayed committed.
  */
-export function settleJournal(surface: Surface, scope: Scope, store: Store): number {
+export function settleJournal(surface: Surface, scope: Scope): number {
   if (!existsSync(journalPath(surface, scope))) return 0;
-  const named = new Set(readJournal(surface, scope).events.flatMap((event) => (event.digest === undefined ? [] : [event.digest])));
+  const events = readJournal(surface, scope).events;
+  const named = new Set(events.flatMap((event) => (event.digest === undefined ? [] : [event.digest])));
   const state = readState(statePath(surface, scope));
   if (!state) return 0;
+  // The trail's own first instant is the floor. A record older than it cannot be a write this trail
+  // failed to record: either it predates the journal (a person deleted it, and §3.3 says history starts
+  // today) or the file has rotated past it. Without the floor every install recovered every aged record
+  // again, and a past `at` on the head of the trail made the day's file rotate out of existence — the
+  // blocker all three reviews of PR #17 found.
+  const floor = events[0]?.at;
   // One line per digest, not per record: two destinations of one install are one transaction, and the
   // first line is the one that justifies both.
   const missing = new Map<string, StateRecord>();
   for (const record of state.records) {
     if (record.state !== "committed" || named.has(record.digest) || missing.has(record.digest)) continue;
+    if (floor !== undefined && Date.parse(record.at) < Date.parse(floor)) continue;
     missing.set(record.digest, record);
   }
   if (!missing.size) return 0;

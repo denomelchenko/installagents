@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
@@ -257,14 +257,14 @@ describe("the journal, read side", () => {
     expect(state.records).toHaveLength(1);
     writeFileSync(file, "");   // the crash: the record committed, its line never landed
     const store = new Store(join(w.home, ".installagents", "store"));
-    expect(settleJournal(w.surface, "user", store)).toBe(1);
+    expect(settleJournal(w.surface, "user")).toBe(1);
     const lines = events(file);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatchObject({
       v: 1, verb: "recovered", name: "demo", scope: "user", by: "cli", result: "ok",
       digest: state.records[0]!.digest, targets: ["codex"], at: state.records[0]!.at,
     });
-    expect(settleJournal(w.surface, "user", store)).toBe(0);
+    expect(settleJournal(w.surface, "user")).toBe(0);
     expect(events(file)).toHaveLength(1);
   });
 
@@ -299,5 +299,37 @@ describe("the journal, read side", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo v2");
     const state = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { records: { state: string }[] };
     expect(state.records.every((r) => r.state === "committed")).toBe(true);
+  });
+
+  // F1 of the PR #17 review: a whole line the crash never closed, appended to on the next UTC day. The
+  // newline it is owed belongs to the old file, so the fresh one starts with its own line — writing it
+  // after the rotation made the next read throw on line 1, permanently.
+  it("closes an unclosed line in its own file before the day turns", () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    appendEvent(w.surface, "user", { verb: "install", name: "demo", at: "2026-12-11T23:00:00.000Z" });
+    writeFileSync(file, readFileSync(file, "utf8").trimEnd());   // the crash: a whole line, no newline
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo", at: "2026-12-12T00:10:00.000Z" });
+    expect(readFileSync(rotated(file), "utf8").trimEnd().split("\n")).toHaveLength(1);
+    expect(readFileSync(file, "utf8").startsWith("{")).toBe(true);
+    expect(readJournal(w.surface, "user").events.map((e) => e.verb)).toEqual(["install", "remove"]);
+  });
+
+  // F2 of the same review: a deleted journal means history starts today, so a record older than the
+  // trail's own first line is not a write the trail lost. Without the floor every install re-append
+  // `recovered` for every aged record, and the past `at` rotated the day's file out of existence.
+  it("leaves an aged record alone when the trail is newer than it", async () => {
+    const w = world();
+    // A committed record and its line, then the record aged: this is what any hub older than a day
+    // looks like to a reader whose window is two files.
+    expect((await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const statePath = join(w.home, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: { at: string }[] };
+    for (const record of state.records) record.at = "2026-12-01T00:00:00.000Z";
+    writeFileSync(statePath, JSON.stringify(state));
+    rmSync(journalPath(w.surface, "user"));
+    appendEvent(w.surface, "user", { verb: "install", name: "demo", at: "2026-12-12T09:00:00.000Z" });
+    expect(settleJournal(w.surface, "user")).toBe(0);
+    expect(readJournal(w.surface, "user").events.map((e) => e.verb)).toEqual(["install"]);
   });
 });
