@@ -10,6 +10,7 @@ import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
+import { appendEvent } from "../../core/src/journal.js";
 import { stateRoot } from "../../core/src/state.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
@@ -197,6 +198,9 @@ export function createHubTools(deps: HubDeps) {
           // every axis a grant can refuse on, not only the missing one (S1.14). The project root
           // travels with the command, because a project grant is filed under the directory it runs in.
           const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
+          // The CLI writes this line inside the use case's own door; a tool that stops at its outer
+          // door writes it here, or the trail would say the hub is never refused over MCP.
+          appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
           return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
         }
         // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
@@ -232,6 +236,7 @@ export function createHubTools(deps: HubDeps) {
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
+            appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
           }
           answers.set(scope, door);
@@ -280,6 +285,7 @@ export function createHubTools(deps: HubDeps) {
             // The same refusal `hub_install` gives: the door's own preview, which names the
             // destinations, plus the digests this move takes the entry from and to.
             const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
+            appendEvent(surface, p.scope, { verb: "refusal", name, targets: p.entry.targets });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
           }
           doors.push(door);

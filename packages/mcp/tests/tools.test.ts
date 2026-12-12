@@ -768,4 +768,19 @@ describe("a tool's words match its payload (C2.8)", () => {
     const description = TOOLS.find((t) => t.name === "hub_inspect")!.description;
     expect(description).not.toContain("manifest");
   });
+
+  // D-111: the trail said the hub is never refused over MCP. The tool stops at its own door, before the
+  // use case that writes the line, so the line is the tool's — with the `by` the schema exists for.
+  it("records a refusal the tool's own door made", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    grantFor(w.home, [w.skill], []);   // a grant that allows nothing
+    const refused = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    const lines = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trimEnd().split("\n");
+    const last = JSON.parse(lines.at(-1)!) as { verb: string; by: string; result: string; name: string };
+    expect(last).toMatchObject({ verb: "refusal", by: "mcp", result: "refused", name: w.name });
+  });
 });

@@ -585,7 +585,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const grant = grantAt(which);
           if (grant === undefined) return EXIT.needsHuman;
           const answer = askDoor(
-            { verb: "prune", name: "store", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
+            { verb: "prune", name: "", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
             { confirmed, grant },
           );
           if (!answer.allowed) {
@@ -595,7 +595,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             // A prune that would delete nothing asked for nothing: appending here would create the very
             // state root its own sentence promises to leave alone (S1.6's "creates nothing"). The line
             // lands before the sentence is printed, so a journal failure is what the person reads (§3.2).
-            if (owed.length) appendEvent(deps, which, { verb: "refusal", name: "store", targets });
+            if (owed.length) appendEvent(deps, which, { verb: "refusal", name: "", targets });
             for (const line of pruneLines(owed, total).slice(0, -1)) deps.out(line);   // every file, then the sentence
             for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
             return EXIT.needsHuman;
@@ -611,7 +611,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             for (const file of deleted) rmSync(file.path, { force: true });
             // §2/§3: one line per root this sweep changed — `prune` is the verb that touches both. A
             // root whose store held nothing is not a change and appends none.
-            if (deleted.length) appendEvent(deps, which, { verb: "prune", name: "store", targets: [] });
+            if (deleted.length) appendEvent(deps, which, { verb: "prune", name: "", targets: [] });
           });
         }
         // The record of what went is the list the doors allowed, not a second count of the same bytes.

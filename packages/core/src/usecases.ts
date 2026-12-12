@@ -307,7 +307,19 @@ export function settleIntents(surface: Surface, scope: Scope, store: Store): num
     }
     // A server's intent names a config file, not a tree, so the digest check does not apply to it.
     const present = existsSync(record.target);
-    if (matches) { if (commitIntent(statePath(surface, scope), record.target, record.digest)) settled++; continue; }
+    if (matches) {
+      if (commitIntent(statePath(surface, scope), record.target, record.digest)) {
+        settled++;
+        // §3.3: a write that committed and never told the journal gets its line here, with the
+        // transaction's own instant — so the trail is whole even though no verb ran to complete it.
+        const entry = readLock(lockPath(surface, scope))?.entries.find((e) => record.target.endsWith(`/${e.name}`));
+        appendEvent(surface, scope, {
+          verb: "recovered", name: entry?.name ?? basename(record.target), digest: record.digest,
+          targets: entry?.targets ?? [], at: record.at, source: entry?.source,
+        });
+      }
+      continue;
+    }
     if (!present) { forgetTarget(statePath(surface, scope), record.target); settled++; }
   }
   return settled;

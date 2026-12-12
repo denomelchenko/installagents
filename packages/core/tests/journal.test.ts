@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { appendEvent, journalPath, type JournalEvent } from "../src/journal.js";
+import { appendEvent, journalPath, JournalError, type JournalEvent } from "../src/journal.js";
 import { installArtifact, installServer, remove } from "../src/usecases.js";
 
 const world = () => {
@@ -106,5 +106,65 @@ describe("the journal, write side", () => {
     expect(JSON.parse(bad!).source).toBeUndefined();
     expect(bad).not.toContain("/Users/someone/skill");
     expect(JSON.parse(good!).source).toBe("local");
+  });
+
+  // §6.3: the one thing `O_APPEND` cannot do by itself. A crash leaves a fragment; the next append must
+  // drop it, not weld a good line onto it — a welded pair is damage in the middle of the file, which §4
+  // refuses forever after.
+  it("cuts a torn tail instead of welding the next line onto it", () => {
+    const w = world();
+    appendEvent(w.surface, "user", { verb: "install", name: "demo", digest: "a".repeat(64) });
+    const file = journalPath(w.surface, "user");
+    appendFileSync(file, '{"v":1,"at":"2026-12-12T1');   // the crash: no newline, no end
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo", digest: "a".repeat(64) });
+    const lines = readFileSync(file, "utf8").trimEnd().split("\n");
+    expect(lines).toHaveLength(2);
+    for (const line of lines) expect(() => JSON.parse(line) as unknown).not.toThrow();
+    expect(lines.map((l) => (JSON.parse(l) as { verb: string }).verb)).toEqual(["install", "remove"]);
+  });
+
+  // §4's rotation input is the file's own last line, not its `mtime`: a refusal moves the clock without
+  // entering the lock, and a restored hub carries the `mtime` of whatever day it was copied from.
+  it("rotates on the last line's day, not on the file's mtime", () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    appendEvent(w.surface, "user", { verb: "install", name: "demo", at: "2026-12-11T23:00:00.000Z" });
+    // Yesterday's bytes, today's clock: no rotation, because the file already says 12-11.
+    utimesSync(file, new Date("2026-12-12T09:00:00.000Z"), new Date("2026-12-12T09:00:00.000Z"));
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo", at: "2026-12-11T23:30:00.000Z" });
+    expect(existsSync(rotated(file))).toBe(false);
+    expect(readFileSync(file, "utf8").trimEnd().split("\n")).toHaveLength(2);
+    // A new day on the file's own clock does rotate, whatever the mtime says.
+    utimesSync(file, new Date("2026-12-11T09:00:00.000Z"), new Date("2026-12-11T09:00:00.000Z"));
+    appendEvent(w.surface, "user", { verb: "install", name: "demo", at: "2026-12-12T00:10:00.000Z" });
+    expect(readFileSync(rotated(file), "utf8").trimEnd().split("\n")).toHaveLength(2);
+    expect(readFileSync(file, "utf8").trimEnd().split("\n")).toHaveLength(1);
+  });
+
+  // §6.6: a field that could carry free text is refused at the door, so no line can become a place a
+  // path or an argv lands.
+  it("refuses a name, a digest or a target that is not what the line may hold", () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    expect(() => appendEvent(w.surface, "user", { verb: "install", name: "a\nb" })).toThrow(JournalError);
+    expect(() => appendEvent(w.surface, "user", { verb: "install", name: "demo", digest: "a".repeat(63) })).toThrow(JournalError);
+    expect(() => appendEvent(w.surface, "user", { verb: "install", name: "demo", targets: ["/etc/passwd"] })).toThrow(JournalError);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  // §3.2 + §3.1 together: the append is the verb's last act and sits *outside* the undo `try`, so a
+  // journal that cannot be written costs the exit code and nothing else. This is the test that fails
+  // if the append is ever moved inside the rollback.
+  it("keeps the committed bytes when the journal cannot be written", async () => {
+    const w = world();
+    mkdirSync(journalPath(w.surface, "user"), { recursive: true });   // a directory where the line goes
+    const answer = await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("could not write the journal");
+    // The verb's own sentence first: the write committed, the exit code is the journal's.
+    expect(answer.lines.join("\n")).toContain("installed demo → codex");
+    expect(existsSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"))).toBe(true);
+    const state = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { records: { state: string }[] };
+    expect(state.records.every((r) => r.state === "committed")).toBe(true);
   });
 });
