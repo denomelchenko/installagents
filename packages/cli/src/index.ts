@@ -10,7 +10,7 @@ import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath,
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
-import { appendEvent } from "../../core/src/journal.js";
+import { appendEvent, openJournal } from "../../core/src/journal.js";
 import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
@@ -199,6 +199,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
     // branch wrote a harness config without it while `remove` and the directory branch above took it.
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
       try {
         for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
       } catch (error) {
@@ -229,6 +230,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (bool("--revoke")) {
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
         await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
+          openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
           rmSync(file, { force: true });
           // §3: the revoke's last act. Its own verb, because a line that says `grant` for both
           // directions cannot be read; the targets went with the file, so none are named.
@@ -289,6 +291,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // re-issue cannot interleave with a verb reading it, and two grants to one project cannot merge
       // half of each. It is a transaction like any other write.
       await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
+        openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
         writeGrant(file, value);
         // §3: after the grant write, inside the same lock. The targets are the harness ids it grants;
         // the source is a path, which the journal drops rather than copies (§1).
@@ -498,6 +501,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       grantedLine(answer, grant);
       try {
         await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+          openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
           for (const { adapter, target, dest } of destinations) {
             // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
             // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
@@ -608,6 +612,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           grantedLine(answer, grant);
           writeAllowed(answer, (allowed) => {
             const deleted = allowed.preview.deletes ?? [];
+            // §4: the root this sweep is about to change is read first, under this root's lock, so damage
+            // refuses the prune instead of deleting past a trail it cannot append to. It sits here and not
+            // at the top of the verb: a preview deletes nothing, and a root with nothing doomed writes
+            // nothing — refusing those on damage would answer a question the run never asked.
+            if (deleted.length) openJournal(deps, which);
             for (const file of deleted) rmSync(file.path, { force: true });
             // §2/§3: one line per root this sweep changed — `prune` is the verb that touches both. A
             // root whose store held nothing is not a change and appends none.
