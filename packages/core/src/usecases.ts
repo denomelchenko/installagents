@@ -210,11 +210,6 @@ export function diagnose(
   return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };
 }
 
-/**
- * A `SIGKILL` between `writeAtomic` and its rename leaves `<base>/.hub-<name>.<pid>` behind. A base
- * that is not a directory, or a path that vanishes between the two reads, is a state the matrix
- * already reports — not this scan's failure to raise.
- */
 /** The previous copy a failed install restores: the store already holds every blob it names. */
 export function replay(store: Store, digest: string): TreeFile[] | null {
   const record = store.readTreeRecord(digest);
@@ -231,7 +226,18 @@ export function replay(store: Store, digest: string): TreeFile[] | null {
   return files;
 }
 
-/** A destination the lock does not vouch for at this digest, and that no record claims: the install refuses. */
+/**
+ * A destination is the hub's only when something says so for that exact path: a committed record in
+ * the dated state. A name is not a claim: `.claude/skills/x` may exist while the lock's `x` only ever
+ * reached `.agents/skills/x`, and overwriting it would take somebody else's directory (finding 7).
+ *
+ * Rule 25, the one exception: a destination the state holds no record of but whose bytes the lock's
+ * matching entry vouches for (same harness, same digest) is a version-1 install, reconciled here so
+ * the operator can still reinstall or repair it. A destination with no record and no such entry is
+ * somebody else's: exit 2 and write nothing. Drifted bytes of an owned destination stay replaceable:
+ * that is "changed", the same code, because the destination is already the hub's and replacing it
+ * takes nothing from anybody.
+ */
 export function findBlockingDest(
   dests: { dest: string; id: string }[],
   lock: Lockfile,
@@ -306,6 +312,11 @@ export function settleIntents(surface: Surface, scope: Scope, store: Store): num
   return settled;
 }
 
+/**
+ * A `SIGKILL` between `writeAtomic` and its rename leaves `<base>/.hub-<name>.<pid>` behind. A base
+ * that is not a directory, or a path that vanishes between the two reads, is a state the matrix
+ * already reports — not this scan's failure to raise.
+ */
 export function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[]): string[] {
   const found: string[] = [];
   for (const adapter of adapterList) {
