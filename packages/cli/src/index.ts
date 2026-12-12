@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, assertOwnedTarget as ownedTarget, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { diagnose, expectedEntries as coreExpectedEntries, interruptedTemps, list, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, expectedEntries as coreExpectedEntries, installArtifact, list, remove, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
-import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type UserState } from "../../core/src/state.js";
+import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
-import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -60,33 +60,6 @@ function named(error: unknown): error is Error {
  * that is "changed", the same code, because the destination is already the hub's and replacing it
  * takes nothing from anybody.
  */
-function findBlockingDest(dests: { dest: string; id: string }[], lock: Lockfile, state: UserState | null, newDigest: string): { dest: string; id: string } | null {
-  for (const { dest, id } of dests) {
-    if (!existsSync(dest)) continue;
-    if (ownership(state, dest) === "hub") continue;
-    const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
-    if (!previous) return { dest, id };
-  }
-  return null;
-}
-
-/**
- * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
- * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
- */
-export function commitApplied(statePath: string, dest: string, digest: string): boolean {
-  let matches = false;
-  try {
-    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
-  } catch {
-    matches = false;
-  }
-  // The bytes answer first: committing a record for bytes that changed under the write would leave a
-  // claim no later verb can prove, which is worse than no claim at all.
-  if (!matches) return false;
-  return commitIntent(statePath, dest, digest);
-}
-
 /** The CLI's printing form of core's ownership rule (`assertOwnedTarget`), one rule in one place. */
 function assertOwnedTarget(
   dest: string,
@@ -98,22 +71,6 @@ function assertOwnedTarget(
   const verdict = ownedTarget(dest, expected, force, owned);
   for (const line of verdict.lines) out(line);
   return verdict.ok;
-}
-
-/** The previous copy a failed install restores: the store already holds every blob it names. */
-function replay(store: Store, digest: string): TreeFile[] | null {
-  const record = store.readTreeRecord(digest);
-  if (!record) return null;
-  const files: TreeFile[] = [];
-  for (const f of record) {
-    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
-    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
-    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
-    const content = store.get(f.digest!);
-    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-    files.push({ path: f.path, mode: "file", content });
-  }
-  return files;
 }
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
@@ -333,48 +290,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // destination, and neither had a catch. One block, because every verb meets the same fact.
   try {
 
-  // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL
-  // between the write and the rename leaves it, and nothing swept them. Called only while the writer
-  // lock is held, which is what makes "no live writer owns this" true rather than a guess.
-  const sweepTemps = (scopes: readonly Scope[]): number => {
-    let removed = 0;
-    for (const scope of scopes) {
-      const dir = stateRoot(deps, scope);
-      let names: string[];
-      try { names = readdirSync(dir); } catch { continue; }   // no root yet: nothing was killed there
-      for (const name of names) {
-        if (!name.endsWith(".tmp")) continue;
-        try { rmSync(join(dir, name), { force: true }); removed++; } catch { /* another writer's file */ }
-      }
-    }
-    return removed;
-  };
-
-  // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
-  // nothing ever settles. `doctor` counted it; `remove` refused the bytes as "not ours". Every
-  // transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
-  // a destination that is gone, or that holds something else, has its record dropped rather than left
-  // as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
-  const settleIntents = (scope: Scope, store: Store): number => {
-    const state = readState(statePath(deps, scope));
-    if (!state) return 0;
-    let settled = 0;
-    for (const record of [...state.records]) {
-      if (record.state !== "intent") continue;
-      let matches = false;
-      try {
-        matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
-      } catch {
-        matches = false;
-      }
-      // A server's intent names a config file, not a tree, so the digest check does not apply to it.
-      const present = existsSync(record.target);
-      if (matches) { if (commitIntent(statePath(deps, scope), record.target, record.digest)) settled++; continue; }
-      if (!present) { forgetTarget(statePath(deps, scope), record.target); settled++; }
-    }
-    return settled;
-  };
-
   // D-37: a `.hub-*` sibling older than the writer window is a killed install. A temp carries no pid,
   // so the timestamp is all this helper can read — and a slow install's temp looks the same. What
   // makes the sweep safe is where it runs, not this window: `install` sweeps only inside the writer
@@ -448,6 +363,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
+      // A3.6: `installArtifact` now validates the same three things for the directory path, because it
+      // is the surface a second caller reaches with no argv. These stay until `installServer` moves —
+      // it is dispatched below and has no guard of its own.
       // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
       // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
       // instead of letting the directory decide. `assertArtifactName` judges the value either way.
@@ -485,154 +403,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, artifact.server, targets);
-      // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
-      // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
-      // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
-      const files = readTree(dir, TREE_CEILING);
-      // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
-      // install leaves the caller's home untouched and the preview names the same bytes the lock will.
-      const digest = treeDigest(files);
-      const root = resolve(dir);
-      for (const f of files) {
-        if (f.mode !== "symlink") continue;
-        const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
-        if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
-          deps.out(`refused: ${f.path} links outside the artifact (${f.target})`);
-          return EXIT.needsHuman;
-        }
-      }
-      const opts = { home: deps.home, projectRoot: deps.projectRoot };
-      const planned: { id: string; adapter: NonNullable<ReturnType<typeof adapterById>>; targets: InstallTarget[] }[] = [];
-      for (const id of targets) {
-        const adapter = adapterById(id);
-        if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
-        planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
-      }
-      const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
-      const source = canonical(resolve(dir));
-      const grant = grantAt(scope);
-      if (grant === undefined) return EXIT.needsHuman;
-      // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-      const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
-      if (!answer.allowed) {
-        for (const line of [
-          ...previewLines(answer.preview),
-          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
-        ]) deps.out(line);
-        return EXIT.needsHuman;
-      }
-      grantedLine(answer, grant);
-      try {
-        return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-          // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
-          // has finished since, and a merge built on it would drop that writer's entry.
-          const current = readLock(lockFile) ?? { version: 1, entries: [] };
-          // One name is one artifact: a name the lock holds as another kind owns the other copy,
-          // and two kinds must never share one lock entry.
-          const previousEntry = current.entries.find((e) => e.name === name);
-          if (previousEntry && previousEntry.kind !== "skill") {
-            deps.out(`conflict: ${name} is already installed as a ${previousEntry.kind}`);
-            return EXIT.conflict;
-          }
-          const state = readState(statePath(deps, scope));
-          // Decide before writing anything: one conflicting destination means none of them move.
-          const blocked = findBlockingDest(
-            planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
-            current,
-            state,
-            digest,
-          );
-          if (blocked) {
-            deps.out(`conflict: ${blocked.dest} is not a destination the hub recorded`);
-            deps.out(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
-            return EXIT.conflict;
-          }
-          // C2.1: a recorded destination is not a permission to overwrite its contents.
-          const installing = new Set(files.map((f) => f.path));
-          for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
-            if (!assertOwnedTarget(dest, digest, bool("--force"), deps.out, installing)) return EXIT.conflict;
-          }
-          // The sweep waits until here on purpose: a refused or previewed install must not delete a
-          // temp that is the only evidence of what a killed install left, and the writer lock is
-          // what makes a temp older than the window nobody's work in progress. A temp's mtime does
-          // not advance while bytes go into an existing file, so a slow install looks killed — the
-          // lock, not the timestamp, is the guarantee.
-          for (const path of interruptedTemps(adapters, deps, [scope])) rmSync(path, { recursive: true, force: true });
-          sweepTemps([scope]);
-          settleIntents(scope, new Store(join(stateRoot(deps, scope), "store")));
-          // Bytes are written from here on: the store is built on the first write, not by
-          // construction, so a read-only verb — or an install this guard just refused — leaves the
-          // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
-          const store = new Store(join(stateRoot(deps, scope), "store"));
-          store.putTree(files);
-          // What the tree declares about itself, read once at install: the axes never re-parse.
-          const meta = readMetadata(files);
-          store.putMeta(digest, meta);
-          // The copy these bytes replace, so a failure can put it back: the store already holds its
-          // blobs, and a lock-only install has none.
-          const previousDigest = current.entries.find((e) => e.name === name)?.digest;
-          const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
-          const applied: { adapter: NonNullable<ReturnType<typeof adapterById>>; target: InstallTarget; dest: string; tmp: string }[] = [];
-          try {
-            for (const { adapter, targets: plannedTargets } of planned) {
-              for (const target of plannedTargets) {
-                const dest = join(target.base, name);
-                const tmp = join(target.base, `.hub-${randomUUID()}`);
-                recordIntent(statePath(deps, scope), dest, digest);
-                applied.push({ adapter, target, dest, tmp });
-                await adapter.materialize({ name: basename(tmp), files, digest }, target);
-                // The adapter filled the temporary sibling; rename is what makes it visible.
-                // rename() cannot replace a non-empty directory, so a reinstall clears the old
-                // copy here — after the new one is complete.
-                rmSync(dest, { recursive: true, force: true });
-                renameSync(tmp, dest);
-              }
-            }
-          // Merged, never replaced: an install for one harness keeps the destinations an earlier
-          // one recorded, so `remove` still reaches every copy the hub put down.
-          const previous = current.entries.find((e) => e.name === name);
-          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
-          // The lock is the claim, and the state commits only after it: a claim whose lock failed
-          // would name bytes nothing can remove.
-          writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-          // C2.6: the intent commits only when the destination still hashes to what was written. The
-          // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
-          // changed under it printed `installed` with no ownership ever recorded.
-          for (const { dest } of applied) {
-            if (!commitApplied(statePath(deps, scope), dest, digest)) {
-              throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
-            }
-          }
-          deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-          return EXIT.clean;
-          } catch (error) {
-            // Either the copy is restored or nothing is left: a failed write never costs the working
-            // install, and its own temporary sibling and intent records go with it. Recovery is best
-            // effort per destination, because the one that failed may be the one that cannot be written.
-            for (const { adapter, target, dest, tmp } of applied) {
-              try {
-                rmSync(tmp, { recursive: true, force: true });
-                rmSync(dest, { recursive: true, force: true });
-                if (previousFiles) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
-              } catch {
-                // this destination cannot be recovered; the others still are
-              }
-            }
-            if (state) writeState(statePath(deps, scope), state);
-            else rmSync(statePath(deps, scope), { force: true });
-            // The verb met this one at its own copy — a directory that refuses the write, a rename it
-            // cannot do — so it phrases it here: a named error goes up to the catch that answers the
-            // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
-            if (named(error)) throw error;
-            deps.out(error instanceof Error ? error.message : String(error));
-            return EXIT.needsHuman;
-          }
-        }));
-      } catch (error) {
-        if (!named(error)) throw error;   // a store that is not a directory, a bug: `main` exits 1
-        deps.out(error.message);
-        return EXIT.needsHuman;
-      }
+      // A3.1: the directory transaction is a core use case, so a second surface installs without
+      // building argv. The `mcp_server` shape kept its branch above: a registration is not a copy.
+      const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, confirmed, force: bool("--force") });
+      for (const line of answer.lines) deps.out(line);
+      return answer.code;
     }
     case "list": {
       // A3.1: the rows come from the use case, so `hub_list` cannot answer differently. The grant is
