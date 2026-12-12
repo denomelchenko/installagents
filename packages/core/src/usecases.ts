@@ -9,6 +9,7 @@ import { readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
+import { appendEvent } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
 
@@ -484,6 +485,7 @@ export async function remove(
   // Same floor as install: the destinations are named, nothing is deleted until the call says so.
   const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: entry.targets }, { confirmed, grant });
   if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
     return {
       code: EXIT.needsHuman,
       lines: [...lines,
@@ -506,6 +508,9 @@ export async function remove(
       // C2.2: the entries are read again under the lock.
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
       writeLock(lockFile, { version: 1, entries: current.entries.filter((e) => e.name !== name) });
+      // A3.3 §3: the append is the verb's last durable act, at the end of this body and after the last
+      // commit — nothing below it can undo the removal, and a journal failure leaves state committed.
+      appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: entry.targets });
     }));
   } catch (error) {
     const code = exitFor(error);
@@ -607,6 +612,7 @@ export async function installArtifact(
   // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
   const answer = askDoor({ verb, name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
   if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets });
     for (const line of [
       ...previewLines(answer.preview),
       ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
@@ -699,7 +705,6 @@ export async function installArtifact(
         }
       }
       lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-      return { code: EXIT.clean, lines };
       } catch (error) {
         // Either the copy is restored or nothing is left: a failed write never costs the working
         // install, and its own temporary sibling and intent records go with it. Recovery is best
@@ -722,6 +727,12 @@ export async function installArtifact(
         lines.push(error instanceof Error ? error.message : String(error));
         return { code: EXIT.needsHuman, lines };
       }
+      // A3.3 §3: a write that fails or conflicts appends nothing (§3.1) because the append is below
+      // that catch, and it is outside the undo `try` above: a journal failure must never un-write bytes
+      // that are already committed (§3.2). It is the verb's last durable act inside this lock. A door
+      // refusal is the other case and it appended above, by design (§6.12).
+      appendEvent(surface, scope, { verb: "install", name, digest, source: "local", targets });
+      return { code: EXIT.clean, lines };
     }));
   } catch (error) {
     const code = exitFor(error);
@@ -795,6 +806,7 @@ export async function installServer(
   const lockFile = lockPath(surface, scope);
   const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
   if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets });
     for (const line of [
       ...previewLines(answer.preview, request.showEnv ? server.env : undefined),
       ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
@@ -847,6 +859,9 @@ export async function installServer(
         throw error;
       }
       lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+      // §3.5: a registration's line is the same `install`, with no digest — the config entry, not a
+      // tree, is what this commit wrote. §3: it sits after the config loop and outside its undo `try`.
+      appendEvent(surface, scope, { verb: "install", name, source: "local", targets });
       return { code: EXIT.clean, lines };
     }));
   } catch (error) {
@@ -912,6 +927,7 @@ async function removeServer(
   const lockFile = lockPath(surface, scope);
   const answer = askDoor({ verb: "remove", name, scope, destinations, targets: entry.targets }, { confirmed, grant });
   if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
     return {
       code: EXIT.needsHuman,
       lines: [
@@ -932,6 +948,7 @@ async function removeServer(
       for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
       throw error;
     }
+    appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: entry.targets });
   }));
   const granted = grantedLineFor(answer, grant);
   if (granted) lines.push(granted);

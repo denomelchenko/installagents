@@ -1,5 +1,6 @@
 import { ConfigError } from "./config.js";
 import { GrantError } from "./grant.js";
+import { JournalError } from "./journal.js";
 import { LockError } from "./lock.js";
 import { ManifestError } from "./manifest.js";
 import { RecordError } from "./state.js";
@@ -31,7 +32,7 @@ export const NO_HOME = "refused: HOME is not set, and the hub keeps its state un
  * One list, read by `exitFor` and by the CLI's `named` — a seventh refusal is typed here once
  * (`D-32`, 2026-12-10; `A3.3` adds the journal's write error, which is exactly this list).
  */
-const NAMED_ERRORS = [StoreError, RecordError, LockError, GrantError, ManifestError, ConfigError] as const;
+const NAMED_ERRORS = [StoreError, RecordError, LockError, GrantError, ManifestError, ConfigError, JournalError] as const;
 
 /** Whether the hub named this error, so a verb may phrase it and a person can act on the sentence. */
 export function isNamedError(error: unknown): error is Error & { message: string } {
