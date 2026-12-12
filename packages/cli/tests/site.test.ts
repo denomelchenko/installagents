@@ -378,8 +378,10 @@ describe("site", () => {
   // (contract §5.1, §6.13).
   it("exports the journal as raw lines and as a page over the same read", async () => {
     const deps = await seeded();
-    // `seeded` already installed once, so the trail holds that line; the refusal is the newest one.
-    appendEvent(deps, "user", { verb: "refusal", name: "demo", targets: [] });
+    // `seeded` already installed once, so the trail holds that line. The refusal gets an explicit
+    // instant: with the real clock the two can land in the same millisecond, and then "newest" has no
+    // answer — the assertion below would pass or fail on how fast the machine is.
+    appendEvent(deps, "user", { verb: "refusal", name: "demo", targets: [], at: "2099-01-01T00:00:00.000Z" });
     const out = mkdtempSync(join(tmpdir(), "dist-"));
     const { files } = exportSite(deps, out);
 
