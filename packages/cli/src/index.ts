@@ -3,14 +3,14 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { basename, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, assertOwnedTarget as ownedTarget, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { diagnose, expectedEntries as coreExpectedEntries, installArtifact, list, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, expectedEntries as coreExpectedEntries, installArtifact, installServer, list, remove, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
-import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
+import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
-import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
+import type { InstallTarget, Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 
 export interface CliDeps {
@@ -177,83 +177,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
 
-  /**
-   * An MCP artifact is a registration, not a copy: one entry per harness, in the file the vendor
-   * documents. Everything is read and validated before the first write, and a failure restores the
-   * files already written from the undo each write returns.
-   */
-  const installServer = async (name: string, dir: string, server: McpServer, targets: string[]): Promise<number> => {
-    const opts = { home: deps.home, projectRoot: deps.projectRoot };
-    const sites: { id: string; site: ConfigTarget }[] = [];
-    for (const id of targets) {
-      const adapter = adapterById(id);
-      if (!adapter) { deps.out(`unknown harness: ${id}`); return EXIT.needsHuman; }
-      const site = adapter.config?.(scope, opts);
-      if (!site) { deps.out(`${id} has no MCP config file this hub can write`); return EXIT.needsHuman; }
-      sites.push({ id, site });
-    }
-    const destinations = sites.map((s) => s.site.file);
-    const source = canonical(resolve(dir));
-    const grant = grantAt(scope);
-    if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
-    if (!answer.allowed) {
-      for (const line of [
-        ...previewLines(answer.preview, bool("--show-env") ? server.env : undefined),
-        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
-      ]) deps.out(line);
-      return EXIT.needsHuman;
-    }
-    grantedLine(answer, grant);
-    try {
-      return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-        const current = readLock(lockFile) ?? { version: 1, entries: [] };
-        const previous = current.entries.find((e) => e.name === name);
-        if (previous && previous.kind !== "mcp_server") {
-          deps.out(`conflict: ${name} is already installed as a ${previous.kind}`);
-          return EXIT.conflict;
-        }
-        const existing = sites.map(({ id, site }) => ({ id, site, entries: readConfigEntries(site) }));
-        for (const { id, site, entries } of existing) {
-          if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
-            deps.out(`conflict: ${site.file} already holds a server named ${name} that the hub did not write`);
-            deps.out(`conflict: refusing to install ${name} over it; move it aside or remove it yourself`);
-            return EXIT.conflict;
-          }
-        }
-        // The door has answered, so the tree is read now and not before: this is the memory the refusal
-        // above no longer spends.
-        const files = readTree(dir, TREE_CEILING);
-        const digest = treeDigest(files);
-        const store = new Store(join(stateRoot(deps, scope), "store"));
-        store.putTree(files);
-        const meta = readMetadata(files);
-        store.putMeta(digest, meta);
-        const applied: Array<() => void> = [];
-        try {
-          for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
-          const entry: LockEntry = {
-            name, kind: "mcp_server", source: "local", ref: dir, digest,
-            license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
-            targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
-          };
-          // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
-          // try. It sat after it, and a refused lock left the entry in the harness config.
-          writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-        } catch (error) {
-          for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-          throw error;
-        }
-        deps.out(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-        return EXIT.clean;
-      }));
-    } catch (error) {
-      if (!named(error)) throw error;   // the six the hub phrases; a defect belongs to `main` (S1.14)
-      deps.out(error.message);
-      return EXIT.needsHuman;
-    }
-  };
-
   const repairServer = async (name: string, entry: LockEntry): Promise<number> => {
     const expected = coreExpectedEntries(adapters, entry, scope, deps);
     if (!expected) { deps.out(`the store cannot replay ${name}; reinstall from a source`); return EXIT.needsHuman; }
@@ -363,9 +286,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
-      // A3.6: `installArtifact` now validates the same three things for the directory path, because it
-      // is the surface a second caller reaches with no argv. These stay until `installServer` moves —
-      // it is dispatched below and has no guard of its own.
+      // A3.6/A3.6a: both use cases validate the same three things for a caller that reaches them with
+      // no argv. These stay because this case is the surface a person types into, and it reads the
+      // manifest before either use case is called.
       // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
       // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
       // instead of letting the directory decide. `assertArtifactName` judges the value either way.
@@ -402,9 +325,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(error.message);
         return EXIT.needsHuman;
       }
-      if (artifact.kind === "mcp_server" && artifact.server) return await installServer(name, dir, artifact.server, targets);
-      // A3.1: the directory transaction is a core use case, so a second surface installs without
-      // building argv. The `mcp_server` shape kept its branch above: a registration is not a copy.
+      // A3.6a: a registration is a transaction of its own (`installServer`), so it is a core use case
+      // too and no surface builds argv for it. A3.1: the directory copy is `installArtifact`.
+      if (artifact.kind === "mcp_server" && artifact.server) {
+        const answer = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, confirmed, showEnv: bool("--show-env") });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      }
       const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, confirmed, force: bool("--force") });
       for (const line of answer.lines) deps.out(line);
       return answer.code;
