@@ -1,12 +1,13 @@
-import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readSync, renameSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, openSync, readFileSync, readSync, renameSync, writeSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Scope } from "./adapter.js";
-import { isInstant } from "./lock.js";
-import { assertNoLink, privateDir, privateFile } from "./store.js";
-import { stateRoot, type Surface, type SurfaceName } from "./state.js";
+import { isInstant, readLock } from "./lock.js";
+import { assertNoLink, privateDir, privateFile, type Store } from "./store.js";
+import { lockPath, readState, statePath, stateRoot, type StateRecord, type Surface, type SurfaceName } from "./state.js";
 
 /**
- * The journal, write side (A3.3): one line per committed write, beside `state.json` and `lock.json`.
+ * The journal (A3.3): one line per committed write, beside `state.json` and `lock.json`, and the reader
+ * that hands the trail back, refuses a damaged one, and closes the one gap a kill can leave.
  *
  * The file is not state. `state.json` is what the hub believes; the journal is the trail of how it got
  * there, so deleting it loses history and never ownership. One object per line, oldest first, so file
@@ -25,6 +26,9 @@ export class JournalError extends Error {}
  * closes (§3.3).
  */
 export type JournalVerb = "grant" | "install" | "recovered" | "refusal" | "remove" | "repair" | "prune" | "revoke";
+
+/** §1's eight, as the reader checks them: a segment naming anything else is not an event. */
+const VERBS: readonly JournalVerb[] = ["grant", "install", "recovered", "refusal", "remove", "repair", "prune", "revoke"];
 
 export interface JournalEvent {
   v: 1;
@@ -56,10 +60,74 @@ export function journalPath(surface: Surface, scope: Scope): string {
 
 /** §1's declared-source vocabulary: `local`, `npm`, `git` or a registry token. */
 const SOURCE = /^[a-z][a-z0-9-]{0,15}$/;
+/** The `at` a segment names, when it names a usable one. */
+function atOf(raw: string): string | undefined {
+  try {
+    const at = (JSON.parse(raw) as { at?: unknown }).at;
+    return typeof at === "string" && isInstant(at) ? at : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a segment is one `readJournal` would accept — the only definition, used by both sides. */
+function parses(raw: string, scope: Scope): boolean {
+  try { return fault(JSON.parse(raw) as unknown, scope) === undefined; } catch { return false; }
+}
+
 /** `assertArtifactName`'s rule, restated here so writing a line does not import the lock's error type. */
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const TARGET = /^[a-z][a-z0-9-]{0,31}$/;
+
+/** §4's one rotated generation, beside the current file. */
+function rotatedPath(path: string): string {
+  return `${path.slice(0, -".jsonl".length)}.1.jsonl`;
+}
+
+/**
+ * §1's field rules, one list: the writer refuses to write an event that fails one and the reader refuses
+ * to read a segment that does, so the two cannot drift apart. `undefined` means the fields are one event;
+ * otherwise the reason, which names the field and the rule and never the value — §4 promises a reader the
+ * path and the reason, never the line's content, and a line is the one place a path or an argv could have
+ * come from.
+ *
+ * `scope` is the root the line sits in, so a line copied from the other root is not an event here.
+ */
+function fault(raw: unknown, scope: Scope): string | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "a segment must be a JSON object";
+  const event = raw as Record<string, unknown>;
+  if (event.v !== 1) return "v must be 1";
+  if (!isInstant(event.at)) return "at must be an ISO 8601 instant";
+  if (typeof event.verb !== "string" || !(VERBS as readonly string[]).includes(event.verb)) return "verb must be one of the journal's eight verbs";
+  if (typeof event.name !== "string" || (event.name !== "" && !NAME.test(event.name))) return "the name is not an artifact name";
+  if (event.scope !== scope) return `scope must be ${scope}, the root the line sits in`;
+  if (event.by !== "cli" && event.by !== "mcp") return "by must be cli or mcp";
+  // §1: `refused` only with a refusal, `ok` with everything else — the pair the writer derives and a
+  // segment may not disagree with.
+  if (event.result !== (event.verb === "refusal" ? "refused" : "ok")) return "result must be ok, and refused only with a refusal";
+  if (event.digest !== undefined && (typeof event.digest !== "string" || !DIGEST.test(event.digest))) return "the digest is not 64 lowercase hex characters";
+  if (event.source !== undefined && (typeof event.source !== "string" || !SOURCE.test(event.source))) return "source must be a lowercase token";
+  const targets = event.targets;
+  if (!Array.isArray(targets) || targets.some((id) => typeof id !== "string" || !TARGET.test(id))) return "targets must be an array of harness ids";
+  return undefined;
+}
+
+/** The event a permitted segment is: §1's fields only, so nothing else a line held travels with it. */
+function eventOf(raw: Record<string, unknown>): JournalEvent {
+  return {
+    v: 1,
+    at: raw.at as string,
+    verb: raw.verb as JournalVerb,
+    name: raw.name as string,
+    scope: raw.scope as Scope,
+    by: raw.by as SurfaceName,
+    result: raw.result as "ok" | "refused",
+    ...(raw.digest === undefined ? {} : { digest: raw.digest as string }),
+    ...(raw.source === undefined ? {} : { source: raw.source as string }),
+    targets: [...(raw.targets as string[])],
+  };
+}
 
 const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 
@@ -67,10 +135,12 @@ const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const TAIL = 4096;
 
 interface Tail {
-  /** `at` of the last complete line, when the tail holds one. */
+  /** `at` of the newest line, when the tail holds one — a torn fragment counts when it parses. */
   lastAt?: string;
   /** Byte length to keep: set when the file ends in a fragment a crash left. */
   keep?: number;
+  /** The file ends in a whole line the crash never closed: the append owes it a newline first. */
+  closeWithLf?: boolean;
 }
 
 /**
@@ -82,7 +152,7 @@ interface Tail {
  * back to the last newline here, and the same read answers rotation: the file's own last line, not its
  * `mtime`, which a restored or copied hub carries from the day it was made.
  */
-function tail(path: string): Tail {
+function tail(path: string, scope: Scope): Tail {
   let fd: number;
   try { fd = openSync(path, "r"); } catch { return {}; }   // absent: nothing to keep and nothing to rotate
   try {
@@ -93,14 +163,27 @@ function tail(path: string): Tail {
     readSync(fd, buffer, 0, buffer.length, from);
     const text = buffer.toString("utf8");
     const cut = text.lastIndexOf("\n");
-    // No newline in the window means no complete line in hand: keep the bytes, rotate nothing. A line
-    // longer than the window would be a defect, and truncating it would destroy the history instead.
-    if (cut < 0) return {};
+    if (cut < 0) {
+      // The window holds no newline, so either the file is one unclosed line or a line runs past the
+      // window. The first is the crash's own case and parses like any other; a line longer than 4 KiB is
+      // a defect, and truncating it would destroy history instead of finishing it.
+      if (from > 0) return {};
+      const at = atOf(text);
+      return parses(text, scope) ? { closeWithLf: true, lastAt: at } : { keep: 0 };
+    }
     const keep = from + Buffer.byteLength(text.slice(0, cut + 1), "utf8");
-    const lastLine = text.slice(text.lastIndexOf("\n", cut - 1) + 1, cut);
-    let lastAt: string | undefined;
-    try { lastAt = (JSON.parse(lastLine) as { at?: string }).at; } catch { lastAt = undefined; }
-    return { lastAt: lastAt !== undefined && isInstant(lastAt) ? lastAt : undefined, keep: keep === size ? undefined : keep };
+    const closed = text.slice(text.lastIndexOf("\n", cut - 1) + 1, cut);
+    // What follows the last newline is a line the crash did not close. If it parses it is a line the
+    // reader keeps, and cutting it would lose an event the trail already shows; the append only owes it
+    // the newline. If it does not parse it is the crash's fragment, and it is cut.
+    const fragment = text.slice(cut + 1);
+    const whole = fragment !== "" && parses(fragment, scope);
+    const lastAt = atOf(whole ? fragment : closed);
+    return {
+      lastAt,
+      keep: keep === size || whole ? undefined : keep,
+      closeWithLf: whole,
+    };
   } finally {
     closeSync(fd);
   }
@@ -120,12 +203,6 @@ function fsyncDir(root: string): void {
 export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite): JournalEvent | null {
   const path = journalPath(surface, scope);
   const at = write.at ?? new Date().toISOString();
-  if (!isInstant(at)) throw new JournalError(`could not write the journal at ${path}: ${JSON.stringify(at)} is not an ISO 8601 instant`);
-  // §1 says these fields hold a bare name, a hub-side digest and known ids. The check is here, once, at
-  // the only door a line comes through: a caller that drifts cannot put a path or an argv on a line.
-  if (write.name !== "" && !NAME.test(write.name)) throw new JournalError(`could not write the journal at ${path}: ${JSON.stringify(write.name)} is not an artifact name`);
-  if (write.digest !== undefined && !DIGEST.test(write.digest)) throw new JournalError(`could not write the journal at ${path}: the digest is not 64 lowercase hex characters`);
-  if ((write.targets ?? []).some((id) => !TARGET.test(id))) throw new JournalError(`could not write the journal at ${path}: ${JSON.stringify(write.targets)} holds something that is not a harness id`);
   const event: JournalEvent = {
     v: 1, at, verb: write.verb, name: write.name, scope,
     by: surface.by ?? "cli",
@@ -136,6 +213,11 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     ...(write.source !== undefined && SOURCE.test(write.source) ? { source: write.source } : {}),
     targets: [...(write.targets ?? [])],
   };
+  // §1 says these fields hold a bare name, a hub-side digest and known ids. The check is here, once, at
+  // the only door a line comes through, and it is the reader's own: a caller that drifts cannot put a
+  // path or an argv on a line, and a line the writer accepts is one the reader will read back.
+  const why = fault(event, scope);
+  if (why !== undefined) throw new JournalError(`could not write the journal at ${path}: ${why}`);
   const line = `${JSON.stringify(event)}\n`;
   const root = stateRoot(surface, scope);
   // A refusal never *creates* the state root. On a machine with no hub, a preview must leave the home
@@ -145,7 +227,7 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
   try {
     assertNoLink(path);   // the guard `state.json` gets: a link at this name is a second door
     privateDir(root);
-    const end = tail(path);
+    const end = tail(path, scope);
     // §4's torn tail, cut where it can still be a tail: a fragment left by a crash is dropped instead of
     // being welded to this line, which would move the damage into the middle of the file for good.
     if (end.keep !== undefined) {
@@ -157,11 +239,13 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     // `mtime` that would archive today's file over yesterday's. A refusal therefore does not rotate; the
     // next locked verb sees the same last line and does.
     if (event.verb !== "refusal" && end.lastAt !== undefined && day(Date.parse(end.lastAt)) !== day(Date.parse(at))) {
-      renameSync(path, `${path.slice(0, -".jsonl".length)}.1.jsonl`);
+      renameSync(path, rotatedPath(path));
       fsyncDir(root);
     }
     const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
-    try { writeSync(fd, line); fsyncSync(fd); } finally { closeSync(fd); }
+    // A whole line the crash never closed keeps its bytes and gets the newline it is owed; otherwise the
+    // next line would be read as part of it, which is exactly the welded damage the cut exists to avoid.
+    try { writeSync(fd, end.closeWithLf ? `\n${line}` : line); fsyncSync(fd); } finally { closeSync(fd); }
     fsyncDir(path);
     privateFile(path);
   } catch (error) {
@@ -171,4 +255,111 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     throw new JournalError(`could not write the journal at ${path}: ${why}`);
   }
   return event;
+}
+
+/** What a reader gets: §1's events oldest first, and how many segments the current file lost at its end. */
+export interface JournalRead { events: JournalEvent[]; truncated: number }
+
+/**
+ * One generation's segments, in file order. An absent or empty file has none: §4's fresh hub.
+ *
+ * A journal that cannot be opened at all — a directory at its name, a mode the process cannot read — is
+ * not an empty trail either, and there is no line to name, so the reason is the errno alone.
+ */
+function readSegments(file: string): string[] {
+  assertNoLink(file);   // §2: the guard `state.json` gets, on every read as on every append
+  if (!existsSync(file)) return [];
+  let text: string;
+  try {
+    text = readFileSync(file, "utf8");
+  } catch (error) {
+    throw new JournalError(`cannot read the journal at ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
+  }
+  if (text === "") return [];
+  const segments = text.split("\n");
+  if (text.endsWith("\n")) segments.pop();   // the terminator, not a segment
+  return segments;
+}
+
+/**
+ * §4's read: `journal.1.jsonl` then `journal.jsonl`, oldest first, decoding nothing that a line does not
+ * say. An absent file is no events and no error.
+ *
+ * The last segment of the *current* file that does not parse or fails §1 is the crash the writer had no
+ * later append to cut, so it is dropped and counted. Any other one — a middle segment, or the last
+ * segment of the rotated file, which no crash can leave — is a `JournalError` naming the file, the line
+ * and the reason. A damaged journal is never reported as empty: an empty trail and an unreadable one say
+ * different things, and only one of them means "nothing was ever written".
+ */
+export function readJournal(surface: Surface, scope: Scope): JournalRead {
+  const path = journalPath(surface, scope);
+  const files = [rotatedPath(path), path];
+  const events: JournalEvent[] = [];
+  let truncated = 0;
+  files.forEach((file, generation) => {
+    const segments = readSegments(file);
+    segments.forEach((segment, index) => {
+      let why: string | undefined;
+      let event: JournalEvent | undefined;
+      try {
+        const raw: unknown = JSON.parse(segment);
+        why = fault(raw, scope);
+        if (why === undefined) event = eventOf(raw as Record<string, unknown>);
+      } catch {
+        why = "it is not valid JSON";
+      }
+      if (event) { events.push(event); return; }
+      if (generation === files.length - 1 && index === segments.length - 1) { truncated++; return; }   // §4's torn tail
+      throw new JournalError(`cannot read the journal at ${file}:${index + 1}: ${why}`);
+    });
+  });
+  return { events, truncated };
+}
+
+/**
+ * §4: a damaged journal blocks writes too. Every writing verb calls this inside its writer lock and
+ * before the first destination, so a verb whose own line could not be counted is refused rather than
+ * appended past damage it cannot show is intact. Recovery is a person moving the file aside: the state
+ * is unaffected and the next write starts a fresh trail.
+ *
+ * Only the refusal matters here, so the read's answer is dropped. A refusal needs no guard: it writes no
+ * destination, and a damaged trail must not take a person's own sentence away from them.
+ */
+export function assertJournalReadable(surface: Surface, scope: Scope): void {
+  readJournal(surface, scope);
+}
+
+/**
+ * §3.3's other half: a `committed` record whose line never landed — a kill between the last commit and
+ * the append — gets its one `recovered` line here, carrying the transaction's own `at` so it sorts where
+ * the write happened, and the digest that makes the next run append nothing.
+ *
+ * A deleted journal means "history starts today", so nothing is resurrected from the state. The store is
+ * not consulted, exactly as in `settleIntents`: the record's own claim is the evidence, and a destination
+ * that drifted is `verify`'s business, not a reason to hide a write that stayed committed.
+ */
+export function settleJournal(surface: Surface, scope: Scope, store: Store): number {
+  if (!existsSync(journalPath(surface, scope))) return 0;
+  const named = new Set(readJournal(surface, scope).events.flatMap((event) => (event.digest === undefined ? [] : [event.digest])));
+  const state = readState(statePath(surface, scope));
+  if (!state) return 0;
+  // One line per digest, not per record: two destinations of one install are one transaction, and the
+  // first line is the one that justifies both.
+  const missing = new Map<string, StateRecord>();
+  for (const record of state.records) {
+    if (record.state !== "committed" || named.has(record.digest) || missing.has(record.digest)) continue;
+    missing.set(record.digest, record);
+  }
+  if (!missing.size) return 0;
+  const lock = readLock(lockPath(surface, scope));
+  for (const [digest, record] of missing) {
+    const entry = lock?.entries.find((e) => e.digest === digest);
+    appendEvent(surface, scope, {
+      verb: "recovered", name: entry?.name ?? basename(record.target), digest,
+      // The lock's targets are the harnesses the write named; a record outlives its entry, so a gap
+      // older than the lock names none rather than inventing one.
+      targets: entry?.targets ?? [], source: entry?.source, at: record.at,
+    });
+  }
+  return missing.size;
 }

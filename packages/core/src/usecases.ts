@@ -9,7 +9,7 @@ import { readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
-import { appendEvent } from "./journal.js";
+import { appendEvent, assertJournalReadable, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
 import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
 
@@ -322,6 +322,9 @@ export function settleIntents(surface: Surface, scope: Scope, store: Store): num
     }
     if (!present) { forgetTarget(statePath(surface, scope), record.target); settled++; }
   }
+  // §3.3's other half, after the intents above have their lines: a committed write whose append never
+  // landed gets one `recovered` line, and the digest it names is what makes the next pass append none.
+  settleJournal(surface, scope, store);
   return settled;
 }
 
@@ -509,6 +512,7 @@ export async function remove(
   if (granted) lines.push(granted);
   try {
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      assertJournalReadable(surface, scope);   // §4: a damaged trail refuses the verb before it writes
       for (const { adapter, target, dest } of destinations) {
         if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
         forgetTarget(statePath(surface, scope), dest);
@@ -635,6 +639,9 @@ export async function installArtifact(
   if (granted) lines.push(granted);
   try {
     return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      // §4: a damaged journal refuses this verb before it touches a destination, because a line appended
+      // past damage could not show that its own is intact. First thing under the lock, as in every writer.
+      assertJournalReadable(surface, scope);
       // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
       // has finished since, and a merge built on it would drop that writer's entry.
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
@@ -829,6 +836,7 @@ export async function installServer(
   if (granted) lines.push(granted);
   try {
     return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      assertJournalReadable(surface, scope);   // §4: a damaged trail refuses the verb before it writes
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
       const previous = current.entries.find((e) => e.name === name);
       if (previous && previous.kind !== "mcp_server") {
@@ -952,6 +960,7 @@ async function removeServer(
   // is a state that disagrees with itself. Each removal hands back its undo.
   const undone: Array<() => void> = [];
   await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+    assertJournalReadable(surface, scope);   // §4: a damaged trail refuses the verb before it writes
     try {
       for (const { site } of present) undone.push(removeConfigEntry(site, name).undo);
       const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock

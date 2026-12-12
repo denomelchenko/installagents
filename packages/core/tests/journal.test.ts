@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { appendEvent, journalPath, JournalError, type JournalEvent } from "../src/journal.js";
+import { appendEvent, journalPath, JournalError, readJournal, settleJournal, type JournalEvent } from "../src/journal.js";
+import { Store } from "../src/store.js";
 import { installArtifact, installServer, remove } from "../src/usecases.js";
 
 const world = () => {
@@ -153,17 +154,149 @@ describe("the journal, write side", () => {
   });
 
   // §3.2 + §3.1 together: the append is the verb's last act and sits *outside* the undo `try`, so a
-  // journal that cannot be written costs the exit code and nothing else. This is the test that fails
-  // if the append is ever moved inside the rollback.
-  it("keeps the committed bytes when the journal cannot be written", async () => {
+  // journal that cannot be written costs the exit code and nothing else. Since §4's guard, a journal
+  // that cannot even be *read* answers before the first destination is named, so this fixture measures
+  // the guard's I/O arm; the committed-bytes half of §3.2 has no seam-free fixture left (the guard
+  // reads both generations first, and every way to make the append fail without one touches the read).
+  it("refuses a journal it cannot read, before it writes anything", async () => {
     const w = world();
     mkdirSync(journalPath(w.surface, "user"), { recursive: true });   // a directory where the line goes
     const answer = await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
     expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`cannot read the journal at ${journalPath(w.surface, "user")}: EISDIR`);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);
+  });
+});
+
+/**
+ * §4's "what a reader sees", answered by the reader: the trail read back, the one segment a crash may
+ * leave, the damage that refuses a verb, and the single gap a kill between commit and append leaves.
+ */
+describe("the journal, read side", () => {
+  // The writer cuts a torn tail before it appends (§3.4), so a reader meets one only when the crash hit
+  // and no later write happened. The licence is the *file's own end*: a fragment, or a complete segment
+  // that fails §1's rules, is dropped and counted — the trail is short, not damaged.
+  it("drops and counts a torn tail", () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    appendEvent(w.surface, "user", { verb: "install", name: "demo" });
+    appendFileSync(file, '{"v":1,"at":"2026-12-12T1');   // the crash: no newline, no end
+    const read = readJournal(w.surface, "user");
+    expect(read.events.map((e) => e.name)).toEqual(["demo"]);
+    expect(read.truncated).toBe(1);
+    // A complete last segment that parses but is not an event is the same end, so the same licence.
+    const [line] = readFileSync(file, "utf8").trimEnd().split("\n");
+    writeFileSync(file, `${line}\n{"v":2,"verb":"install"}\n`);
+    expect(readJournal(w.surface, "user")).toMatchObject({ truncated: 1 });
+    expect(readJournal(w.surface, "user").events).toHaveLength(1);
+    // An absent file is a fresh hub: no events and no error, never a damaged trail.
+    expect(readJournal(w.surface, "project")).toEqual({ events: [], truncated: 0 });
+  });
+
+  // §4: the path and the reason, never the line's content. A segment is the one place a path or an argv
+  // could have come from, so echoing it would print it straight back.
+  it("names the line a damaged segment sits on, and never its content", () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    appendEvent(w.surface, "user", { verb: "install", name: "demo" });
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo" });
+    const [first, second] = readFileSync(file, "utf8").trimEnd().split("\n");
+    // The middle segment: not the file's end, so the torn-tail licence does not reach it.
+    writeFileSync(file, `${first}\n{"v":1,"name":"/etc/SECRET-mark\n${second}\n`);
+    let message = "";
+    try { readJournal(w.surface, "user"); } catch (error) {
+      expect(error).toBeInstanceOf(JournalError);
+      message = (error as Error).message;
+    }
+    expect(message).toBe(`cannot read the journal at ${file}:2: it is not valid JSON`);
+    expect(message).not.toContain("SECRET");
+    // §1's rules are the reader's too: a segment that parses can still not be an event.
+    writeFileSync(file, `${first}\n{"v":1,"at":"2026-12-12T00:00:00.000Z","verb":"explode","name":"","scope":"user","by":"cli","result":"ok","targets":[]}\n${second}\n`);
+    expect(() => readJournal(w.surface, "user")).toThrow(/^cannot read the journal at .*journal\.jsonl:2: /);
+    // The rotated generation gets no torn-tail licence: the writer renames a whole file, so no crash can
+    // leave a fragment there — a segment that does not parse there is damage, not a tail.
+    writeFileSync(rotated(file), `${first}\n{"v":1,"verb":\n`);
+    expect(() => readJournal(w.surface, "user")).toThrow(/^cannot read the journal at .*journal\.1\.jsonl:2: /);
+  });
+
+  // §4: oldest first, and the generations say which is older. A reader that read the current file first
+  // would hand the feed yesterday's events at the top of today.
+  it("reads the rotated generation first", () => {
+    const w = world();
+    appendEvent(w.surface, "user", { verb: "install", name: "yesterday", at: "2026-12-11T10:00:00.000Z" });
+    appendEvent(w.surface, "user", { verb: "install", name: "today", at: "2026-12-12T10:00:00.000Z" });   // turns the generation
+    expect(readJournal(w.surface, "user").events.map((e) => e.name)).toEqual(["yesterday", "today"]);
+  });
+
+  // §4: "a damaged journal blocks writes too". The guard is the first thing inside the writer lock, so
+  // the refusal costs the exit code and nothing else on disk.
+  it("refuses a write whose journal is damaged, before any destination exists", async () => {
+    const w = world();
+    const file = journalPath(w.surface, "user");
+    appendEvent(w.surface, "user", { verb: "install", name: "demo" });
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo" });
+    const [first, second] = readFileSync(file, "utf8").trimEnd().split("\n");
+    writeFileSync(file, `${first}\n{"v":1,"verb":\n${second}\n`);
+    const answer = await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "fresh", targets: ["codex"], confirmed: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`cannot read the journal at ${file}:2: it is not valid JSON`);
+    expect(existsSync(join(w.home, ".agents", "skills", "fresh"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);
+  });
+
+  // §3.3: a kill between the last commit and the append leaves a committed record with no line. The
+  // recovered line carries the transaction's own instant, so it sorts where the write happened, and the
+  // digest it names is what makes the next run append nothing.
+  it("fills exactly one gap, once", async () => {
+    const w = world();
+    const answer = await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(answer.code).toBe(EXIT.clean);
+    const file = journalPath(w.surface, "user");
+    const state = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { records: { digest: string; at: string; state: string }[] };
+    expect(state.records).toHaveLength(1);
+    writeFileSync(file, "");   // the crash: the record committed, its line never landed
+    const store = new Store(join(w.home, ".installagents", "store"));
+    expect(settleJournal(w.surface, "user", store)).toBe(1);
+    const lines = events(file);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({
+      v: 1, verb: "recovered", name: "demo", scope: "user", by: "cli", result: "ok",
+      digest: state.records[0]!.digest, targets: ["codex"], at: state.records[0]!.at,
+    });
+    expect(settleJournal(w.surface, "user", store)).toBe(0);
+    expect(events(file)).toHaveLength(1);
+  });
+
+  // The writer and the reader disagreed here: `O_APPEND` would glue the next line onto a *whole* line the
+  // crash left unclosed, while `readJournal` keeps it. A line the reader shows is not the crash's, so it
+  // stays and the append supplies the newline instead.
+  it("keeps a whole line the crash never closed, and separates it", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const whole = JSON.stringify({ v: 1, at: "2026-12-12T10:00:00.000Z", verb: "install", name: "demo", scope: "user", by: "cli", result: "ok", targets: ["codex"] });
+    writeFileSync(join(dir, "journal.jsonl"), whole);   // no trailing newline: the crash's last act
+    appendEvent(w.surface, "user", { verb: "remove", name: "demo" });
+    const read = readJournal(w.surface, "user");
+    expect(read.truncated).toBe(0);
+    expect(read.events.map((e) => e.verb)).toEqual(["install", "remove"]);
+    expect(read.events[0]!.at).toBe("2026-12-12T10:00:00.000Z");
+  });
+
+  // §3.2: the append is the verb's last act and sits outside the undo try. The guard reads first, so the
+  // only way to fail here is a journal that reads and will not take a line — a read-only file, with its
+  // directory still writable. The installed bytes and the `committed` record must survive the exit 5.
+  it("keeps the committed bytes when the journal will not take a line", async () => {
+    const w = world();
+    expect((await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const file = journalPath(w.surface, "user");
+    chmodSync(file, 0o444);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const answer = await installArtifact(adapters, w.surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain("could not write the journal");
-    // The verb's own sentence first: the write committed, the exit code is the journal's.
-    expect(answer.lines.join("\n")).toContain("installed demo → codex");
-    expect(existsSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"))).toBe(true);
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo v2");
     const state = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { records: { state: string }[] };
     expect(state.records.every((r) => r.state === "committed")).toBe(true);
   });
