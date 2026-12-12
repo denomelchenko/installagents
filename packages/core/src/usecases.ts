@@ -1,15 +1,16 @@
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { basename, delimiter, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
-import { readStoredServer } from "./manifest.js";
+import { readMetadata, readStoredServer } from "./manifest.js";
 import { readConfigEntries, removeConfigEntry, sameJson } from "./config.js";
-import { askDoor, grantedLineFor, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { askDoor, grantedLineFor, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type Surface, type UserState } from "./state.js";
+import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
 
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -501,6 +502,189 @@ export async function remove(
     return { code, lines: [...lines, (error as Error).message] };
   }
   return { code: EXIT.clean, lines: [...lines, `removed ${name}`] };
+}
+
+export interface InstallRequest {
+  dir: string;
+  name: string;
+  targets: readonly string[];
+  confirmed: boolean;
+  /** `--force` is the way past a destination holding files the hub never wrote. */
+  force: boolean;
+}
+
+/**
+ * `install` for a directory artifact, as a use case: the same transaction the CLI ran inside its
+ * `install` case, so a second surface installs without building argv (`A3.1`, `D-9`). The caller
+ * keeps what is the verb's own — the `--target` validation, the name check, the manifest read and
+ * the `mcp_server` dispatch — and prints the lines this decides.
+ */
+export async function installArtifact(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: InstallRequest,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const { dir, name, targets, confirmed, force } = request;
+  const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
+  const lockFile = lockPath(surface, scope);
+  // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
+  // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
+  // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
+  const files = readTree(dir, TREE_CEILING);
+  // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
+  // install leaves the caller's home untouched and the preview names the same bytes the lock will.
+  const digest = treeDigest(files);
+  const root = resolve(dir);
+  for (const f of files) {
+    if (f.mode !== "symlink") continue;
+    const linkTarget = resolve(dirname(join(root, f.path)), f.target ?? "");
+    if (linkTarget !== root && !linkTarget.startsWith(`${root}/`)) {
+      lines.push(`refused: ${f.path} links outside the artifact (${f.target})`);
+      return { code: EXIT.needsHuman, lines };
+    }
+  }
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const planned: { id: string; adapter: Adapter; targets: InstallTarget[] }[] = [];
+  for (const id of targets) {
+    const adapter = byId(id);
+    if (!adapter) { lines.push(`unknown harness: ${id}`); return { code: EXIT.needsHuman, lines }; }
+    planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
+  }
+  const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
+  const source = canonical(resolve(dir));
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
+  const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
+  if (!answer.allowed) {
+    for (const line of [
+      ...previewLines(answer.preview),
+      ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
+    ]) lines.push(line);
+    return { code: EXIT.needsHuman, lines };
+  }
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  try {
+    return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
+      // has finished since, and a merge built on it would drop that writer's entry.
+      const current = readLock(lockFile) ?? { version: 1, entries: [] };
+      // One name is one artifact: a name the lock holds as another kind owns the other copy,
+      // and two kinds must never share one lock entry.
+      const previousEntry = current.entries.find((e) => e.name === name);
+      if (previousEntry && previousEntry.kind !== "skill") {
+        lines.push(`conflict: ${name} is already installed as a ${previousEntry.kind}`);
+        return { code: EXIT.conflict, lines };
+      }
+      const state = readState(statePath(surface, scope));
+      // Decide before writing anything: one conflicting destination means none of them move.
+      const blocked = findBlockingDest(
+        planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
+        current,
+        state,
+        digest,
+      );
+      if (blocked) {
+        lines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
+        lines.push(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
+        return { code: EXIT.conflict, lines };
+      }
+      // C2.1: a recorded destination is not a permission to overwrite its contents.
+      const installing = new Set(files.map((f) => f.path));
+      for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
+        const verdict = assertOwnedTarget(dest, digest, force, installing);
+        lines.push(...verdict.lines);
+        if (!verdict.ok) return { code: EXIT.conflict, lines };
+      }
+      // The sweep waits until here on purpose: a refused or previewed install must not delete a
+      // temp that is the only evidence of what a killed install left, and the writer lock is
+      // what makes a temp older than the window nobody's work in progress. A temp's mtime does
+      // not advance while bytes go into an existing file, so a slow install looks killed — the
+      // lock, not the timestamp, is the guarantee.
+      for (const path of interruptedTemps(adapterList, surface, [scope])) rmSync(path, { recursive: true, force: true });
+      sweepTemps(surface, [scope]);
+      settleIntents(surface, scope, new Store(join(stateRoot(surface, scope), "store")));
+      // Bytes are written from here on: the store is built on the first write, not by
+      // construction, so a read-only verb — or an install this guard just refused — leaves the
+      // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
+      const store = new Store(join(stateRoot(surface, scope), "store"));
+      store.putTree(files);
+      // What the tree declares about itself, read once at install: the axes never re-parse.
+      const meta = readMetadata(files);
+      store.putMeta(digest, meta);
+      // The copy these bytes replace, so a failure can put it back: the store already holds its
+      // blobs, and a lock-only install has none.
+      const previousDigest = current.entries.find((e) => e.name === name)?.digest;
+      const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
+      const applied: { adapter: Adapter; target: InstallTarget; dest: string; tmp: string }[] = [];
+      try {
+        for (const { adapter, targets: plannedTargets } of planned) {
+          for (const target of plannedTargets) {
+            const dest = join(target.base, name);
+            const tmp = join(target.base, `.hub-${randomUUID()}`);
+            recordIntent(statePath(surface, scope), dest, digest);
+            applied.push({ adapter, target, dest, tmp });
+            await adapter.materialize({ name: basename(tmp), files, digest }, target);
+            // The adapter filled the temporary sibling; rename is what makes it visible.
+            // rename() cannot replace a non-empty directory, so a reinstall clears the old
+            // copy here — after the new one is complete.
+            rmSync(dest, { recursive: true, force: true });
+            renameSync(tmp, dest);
+          }
+        }
+      // Merged, never replaced: an install for one harness keeps the destinations an earlier
+      // one recorded, so `remove` still reaches every copy the hub put down.
+      const previous = current.entries.find((e) => e.name === name);
+      const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
+      // The lock is the claim, and the state commits only after it: a claim whose lock failed
+      // would name bytes nothing can remove.
+      writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+      // C2.6: the intent commits only when the destination still hashes to what was written. The
+      // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
+      // changed under it printed `installed` with no ownership ever recorded.
+      for (const { dest } of applied) {
+        if (!commitApplied(statePath(surface, scope), dest, digest)) {
+          throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
+        }
+      }
+      lines.push(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+      return { code: EXIT.clean, lines };
+      } catch (error) {
+        // Either the copy is restored or nothing is left: a failed write never costs the working
+        // install, and its own temporary sibling and intent records go with it. Recovery is best
+        // effort per destination, because the one that failed may be the one that cannot be written.
+        for (const { adapter, target, dest, tmp } of applied) {
+          try {
+            rmSync(tmp, { recursive: true, force: true });
+            rmSync(dest, { recursive: true, force: true });
+            if (previousFiles) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
+          } catch {
+            // this destination cannot be recovered; the others still are
+          }
+        }
+        if (state) writeState(statePath(surface, scope), state);
+        else rmSync(statePath(surface, scope), { force: true });
+        // The verb met this one at its own copy — a directory that refuses the write, a rename it
+        // cannot do — so it phrases it here: a named error goes up to the catch that answers the
+        // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
+        if (exitFor(error) !== null) throw error;
+        lines.push(error instanceof Error ? error.message : String(error));
+        return { code: EXIT.needsHuman, lines };
+      }
+    }));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;   // a store that is not a directory, a bug: `main` exits 1
+    return { code, lines: [...lines, (error as Error).message] };
+  }
 }
 
 /** The config files the lock entry's harnesses declare in this scope. Never `adapter.targets()`. */
