@@ -3,6 +3,7 @@ import { createServer, request as httpRequest } from "node:http";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { appendEvent } from "../../core/src/journal.js";
 import { runCli, EXIT } from "../src/index.js";
 import { exportSite, serveSite } from "../src/site.js";
 
@@ -372,4 +373,85 @@ describe("site", () => {
     expect(await index.text()).toBe(readFileSync(join(out, "catalog.json"), "utf8"));
     await close();
   });
+  // The journal joins the export as the trail's own lines and as a page over the same read: the
+  // lines are copied, never re-serialised, so a published line is the state root's byte for byte
+  // (contract §5.1, §6.13).
+  it("exports the journal as raw lines and as a page over the same read", async () => {
+    const deps = await seeded();
+    // `seeded` already installed once, so the trail holds that line; the refusal is the newest one.
+    appendEvent(deps, "user", { verb: "refusal", name: "demo", targets: [] });
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    const { files } = exportSite(deps, out);
+
+    expect(files).toContain("journal.jsonl");
+    expect(files).toContain("journal.html");
+    // The raw file is the state root's own bytes, oldest first, and nothing else.
+    const root = join(deps.home, ".installagents", "journal.jsonl");
+    expect(readFileSync(join(out, "journal.jsonl"), "utf8")).toBe(readFileSync(root, "utf8"));
+    expect(readFileSync(join(out, "journal.jsonl"), "utf8").trimEnd().split("\n")).toHaveLength(2);
+
+    const html = readFileSync(join(out, "journal.html"), "utf8");
+    const rows = [...(/<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "").matchAll(/<tr>/g)].length;
+    expect(rows).toBe(2);
+    expect(html).toContain("The last 2 events, since ");
+    // Newest first: the refusal is the newest line and the first row.
+    const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
+    expect(body.indexOf("refusal")).toBeLessThan(body.indexOf("install"));
+
+    const manifest = JSON.parse(readFileSync(join(out, ".export-manifest.json"), "utf8")) as { files: string[] };
+    expect(manifest.files).toEqual(expect.arrayContaining(["journal.jsonl", "journal.html"]));
+  });
+
+  // §5.1: the pages are built before anything is written, so a damaged journal aborts the export
+  // with the sentence the reader gave it and no half-written site behind it.
+  it("refuses to export a damaged journal, and writes no file at all", async () => {
+    const deps = await seeded();
+    writeFileSync(join(deps.home, ".installagents", "journal.jsonl"), "{ not json\n{ not json\n");
+    const parent = mkdtempSync(join(tmpdir(), "dist-parent-"));
+    const out = join(parent, "out");
+    const lines: string[] = [];
+    const code = await runCli(["export", "--out", out], { ...deps, out: (l) => lines.push(l) });
+    expect(code).toBe(EXIT.needsHuman);
+    expect(lines.join("")).toContain("cannot read the journal at");
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it("serves the journal page, and no raw copy of the file", async () => {
+    const deps = await seeded();
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const page = await fetch(new URL("/journal.html", url));
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain("The last 1 event, since ");
+      expect(html).toContain("demo");
+      // A second door to the same bytes was not asked for (§5.2): the raw file has no route.
+      expect((await fetch(new URL("/journal.jsonl", url))).status).toBe(404);
+      // The nav names the feed first, after the wordmark, on the page a reader lands on.
+      const home = /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(await (await fetch(url)).text())?.[1] ?? "";
+      expect(home.indexOf(">Journal<")).toBeGreaterThan(home.indexOf(">installagents<"));
+      expect(home.indexOf(">Journal<")).toBeLessThan(home.indexOf(">Catalog<"));
+    } finally {
+      await close();
+    }
+  });
+
+  // §5.2: damage is that route's own failure document, with its own sentence, and every other
+  // route keeps rendering: the state was readable all along.
+  it("answers a damaged journal with its own 500, and keeps the other routes", async () => {
+    const deps = await seeded();
+    writeFileSync(join(deps.home, ".installagents", "journal.jsonl"), "{ not json\n{ not json\n");
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const res = await fetch(new URL("/journal.html", url));
+      expect(res.status).toBe(500);
+      const html = await res.text();
+      expect(html).toContain("the hub could not read its journal");
+      expect(html.trimEnd().endsWith("</html>")).toBe(true);
+      expect((await fetch(new URL("/catalog.html", url))).status).toBe(200);
+    } finally {
+      await close();
+    }
+  });
 });
+

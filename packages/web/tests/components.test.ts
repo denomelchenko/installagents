@@ -128,16 +128,16 @@ describe("components", () => {
     const absolute = shell({ absoluteLinks: true });
 
     expect(linksOf(root, "https://h/index.html").map((l) => l.resolved)).toEqual([
-      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+      "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
     ]);
     expect(linksOf(child, "https://h/a/card.html").map((l) => l.resolved)).toEqual([
-      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+      "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
     ]);
     // The two error documents are served at addresses with no fixed depth, so their shell is
     // absolute; it must resolve the same from a root address and from one level down.
     for (const address of ["https://h/x.html", "https://h/a/x.html", "https://h/a/b/x.html"]) {
       expect(linksOf(absolute, address).map((l) => l.resolved)).toEqual([
-        "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+        "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
       ]);
     }
     // And the relative forms are exactly what would break one of those: this is the F-1 defect.

@@ -7,6 +7,7 @@ import {
   catalogPage,
   doctorPage,
   installedPage,
+  journalPage,
   notFoundPage,
   overviewPage,
   stateErrorPage,
@@ -61,6 +62,9 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   ["artifact/served", artifactPage(entry, trust, { mode: "served", rows: [row] })],
   ["doctor/served, rows to repair", doctorPage([row], { mode: "served" })],
   ["doctor/served, nothing to repair", doctorPage([{ ...row, state: "copy" as const }], { mode: "served" })],
+  ["journal/exported", journalPage([{ v: 1, at: "2026-12-12T10:00:00.000Z", verb: "install", name: "demo", scope: "user", by: "cli", result: "ok", targets: ["codex"] }], { mode: "exported" })],
+  ["journal/served", journalPage([{ v: 1, at: "2026-12-12T10:00:00.000Z", verb: "refusal", name: "demo", scope: "user", by: "mcp", result: "refused", targets: [] }], { mode: "served" })],
+  ["journal/served, empty", journalPage([], { mode: "served" })],
   ["404", notFoundPage("served")],
   ["state error", stateErrorPage("state.json is not readable", "served")],
 ];
@@ -199,11 +203,24 @@ describe("the documents and the page map", () => {
   // D-11 answered "delete": the five page functions are the whole surface, so the map is checked
   // against them instead of through a dispatcher only tests could reach.
   it("every page function renders a document, and the site serves its route", () => {
-    const pages = [overviewPage([row], "served"), installedPage([row], { mode: "served" }), catalogPage([entry], { mode: "served" }), artifactPage(entry, trust, { mode: "served" }), doctorPage([row], { mode: "served" })];
+    const pages = [overviewPage([row], "served"), installedPage([row], { mode: "served" }), catalogPage([entry], { mode: "served" }), artifactPage(entry, trust, { mode: "served" }), doctorPage([row], { mode: "served" }), journalPage([], { mode: "served" })];
     for (const html of pages) expect(html).toContain("<html");
     const site = readFileSync(join(root, "packages/cli/src/site.ts"), "utf8");
     expect(site).toContain('"/catalog.html"');
     expect(site).toContain('"/doctor.html"');
+    expect(site).toContain('"/journal.html"');
+  });
+
+  // The feed is the first anchor after the wordmark in both modes, and every page carries it: a page
+  // that renders its own shell without the nav would be a page a reader cannot leave (contract §5.2).
+  it("puts the journal in every document's nav, first after the wordmark", () => {
+    for (const [name, html] of documents) {
+      const nav = /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
+      expect(nav, name).toContain('journal.html">Journal<');
+    }
+    const nav = /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(overviewPage([row], "served"))?.[1] ?? "";
+    expect(nav.indexOf(">Journal<")).toBeGreaterThan(nav.indexOf(">installagents<"));
+    expect(nav.indexOf(">Journal<")).toBeLessThan(nav.indexOf(">Catalog<"));
   });
 });
 

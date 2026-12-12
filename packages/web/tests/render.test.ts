@@ -8,6 +8,7 @@ import {
   catalogPage,
   doctorPage,
   installedPage,
+  journalPage,
   jsonLd,
   llmsTxt,
   notFoundPage,
@@ -101,6 +102,45 @@ describe("catalogue, doctor and the page functions", () => {
   });
 });
 
+// The journal is a page of data the hub wrote, so a line is only as safe as the renderer: the
+// writer's own name rule forbids `<`, and the page still escapes what it is handed, because a
+// renderer that trusts its input is one refactor away from printing a line as markup (contract §6.17).
+describe("the journal page", () => {
+  const event = {
+    v: 1 as const,
+    at: "2026-12-12T10:00:00.000Z",
+    verb: "install" as const,
+    name: "<img src=x onerror=alert(1)>",
+    scope: "user" as const,
+    by: "cli" as const,
+    result: "ok" as const,
+    targets: ["<b>"],
+  };
+
+  it("escapes a name and a target instead of printing markup", () => {
+    const html = journalPage([event]);
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("<b>");
+    expect(html).toContain("&lt;img");
+    expect(html).toContain("&lt;b&gt;");
+  });
+
+  it("states the empty trail rather than an empty table", () => {
+    const html = journalPage([]);
+    expect(html).toContain("The journal holds no events.");
+    expect(html).not.toContain("<table>");
+    expect(html).not.toContain("<script");
+  });
+
+  it("says the window and the count it read", () => {
+    const html = journalPage([{ ...event, name: "demo" }, { ...event, at: "2026-12-12T11:00:00.000Z", name: "demo", verb: "remove" as const }]);
+    expect(html).toContain("The last 2 events, since 2026-12-12T10:00:00.000Z.");
+    // Newest first: the remove line above the install line.
+    const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
+    expect(body.indexOf("remove")).toBeLessThan(body.indexOf("install"));
+  });
+});
+
 // Finding 17: the export said nothing about itself to a crawler or a link preview, and llms.txt was
 // a list of bare names. Every document now states one sentence and its own address, and the index
 // links each artifact to its card (found by the full audit).
@@ -157,6 +197,8 @@ describe("discovery: a description, a canonical, an index with links", () => {
       artifactPage(entry, {}, { mode: "served" }),
       artifactPage(entry, {}, { mode: "exported" }),
       doctorPage([row], { mode: "served" }),
+      journalPage([], { mode: "served" }),
+      journalPage([], { mode: "exported" }),
       notFoundPage("served"),
       notFoundPage("exported"),
       stateErrorPage("boom", "served"),
@@ -199,9 +241,9 @@ describe("every document's links resolve from its own address", () => {
   // is mounted under a project path here, which is the case a root-absolute link cannot survive.
   const MOUNT = "/repo";
   const EXPORTED = new Set(
-    ["/", "/index.html", "/catalog.html", "/installed.html", "/llms.txt", "/a/demo.html", "/a/demo.json", "/404.html"].map((p) => `${MOUNT}${p === "/" ? "/" : p}`),
+    ["/", "/index.html", "/catalog.html", "/installed.html", "/llms.txt", "/journal.html", "/a/demo.html", "/a/demo.json", "/404.html"].map((p) => `${MOUNT}${p === "/" ? "/" : p}`),
   );
-  const SERVED = new Set(["/", "/404.html", "/catalog.html", "/installed.html", "/llms.txt", "/doctor.html", "/a/demo.html", "/a/demo.json"]);
+  const SERVED = new Set(["/", "/404.html", "/catalog.html", "/installed.html", "/llms.txt", "/journal.html", "/doctor.html", "/a/demo.html", "/a/demo.json"]);
 
   const linksOf = (html: string, from: string): { raw: string; resolved: string }[] => {
     const refs = [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].map((m) => m[1] ?? "");
@@ -216,6 +258,7 @@ describe("every document's links resolve from its own address", () => {
     ["installed.html", `https://host${MOUNT}/installed.html`, installedPage([row], { mode: "exported" })],
     ["catalog.html", `https://host${MOUNT}/catalog.html`, catalogPage([entry], { mode: "exported" })],
     ["a/demo.html", `https://host${MOUNT}/a/demo.html`, artifactPage(entry, { format: { ok: true, evidence: "e" } }, { mode: "exported" })],
+    ["journal.html", `https://host${MOUNT}/journal.html`, journalPage([], { mode: "exported" })],
     // The 404 is a file in the export from now on (finding 17), so it obeys the same rule as a page.
     ["404.html", `https://host${MOUNT}/404.html`, notFoundPage("exported")],
   ];
@@ -239,6 +282,7 @@ describe("every document's links resolve from its own address", () => {
     ["catalog", "https://host/catalog.html", catalogPage([entry], { mode: "served" })],
     ["doctor", "https://host/doctor.html", doctorPage([row], { mode: "served" })],
     ["artifact", "https://host/a/demo.html", artifactPage(entry, {}, { mode: "served", rows: [row] })],
+    ["journal", "https://host/journal.html", journalPage([], { mode: "served" })],
   ];
 
   for (const [name, address, html] of served) {

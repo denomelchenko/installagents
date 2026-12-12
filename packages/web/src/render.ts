@@ -6,6 +6,7 @@
  */
 import { failingState, type MatrixRow } from "../../core/src/matrix.js";
 import type { LockEntry } from "../../core/src/lock.js";
+import type { JournalEvent } from "../../core/src/journal.js";
 import {
   AXES,
   absoluteLink,
@@ -446,6 +447,45 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
     mode,
     depth: "root",
     body: `${head}\n<div class="wrap">\n${content}\n</div>`,
+  });
+}
+
+/**
+ * The journal: what the hub committed, newest first (contract §5, DESIGN 8.7). It is the one page
+ * whose subject is the trail rather than the state, so it states the window it read and never
+ * implies more than the two generations hold. A verb with no artifact (`grant`, `revoke`) carries
+ * the empty name that `§1` gives it, and the cell says `none` rather than reading as broken.
+ *
+ * One row per event, six fields, and no column for the root the line sits in: the contract fixes
+ * the fields, and a line copied here stays the event the JSONL export carries.
+ */
+export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode } = {}): string {
+  const mode = MODE(opts.mode);
+  const oldest = events[0]?.at;
+  const caption = events.length ? `The last ${counted(events.length, "event", "events")}, since ${oldest}.` : "";
+  const rows = [...events]
+    .reverse()
+    .map(
+      (event) => `<tr>
+<td>${dataValue(event.at)}</td>
+<td>${esc(event.verb)}</td>
+<td>${event.name === "" ? `<span>none</span>` : dataValue(event.name)}</td>
+<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(event.targets.join(", "))}</td>
+<td>${esc(event.by)}</td>
+<td>${esc(event.result)}</td>
+</tr>`,
+    )
+    .join("\n");
+  const content = events.length
+    ? table({ caption, regionLabel: "Journal events", head: ["At", "Verb", "Artifact", "Targets", "Surface", "Result"], rows })
+    : emptyState({ sentence: "The journal holds no events." });
+  return layout({
+    title: "Journal - installagents",
+    description: "Every write the hub committed, newest first.",
+    canonical: href("root", "journal.html"),
+    mode,
+    depth: "root",
+    body: `${pageHeader("Journal")}\n<div class="wrap">\n${content}\n</div>`,
   });
 }
 

@@ -1,10 +1,11 @@
 import { createServer } from "node:http";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readJsonFile, readState } from "../../core/src/state.js";
 import { readMeta } from "../../core/src/store.js";
+import { journalFiles, readJournal, type JournalEvent } from "../../core/src/journal.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
@@ -14,6 +15,7 @@ import {
   catalogPage,
   doctorPage,
   installedPage,
+  journalPage,
   jsonLd,
   llmsTxt,
   notFoundPage,
@@ -51,6 +53,37 @@ function data(deps: SiteDeps, scope: Scope | "all" = "all"): { rows: MatrixRow[]
 }
 
 /**
+ * The trail both surfaces show: the roots' lines copied as they are, and the events `readJournal`
+ * validated. The read is the guard and it runs first, so a damaged journal throws here — before the
+ * export writes a file and before a route answers — and neither surface turns damage into an empty
+ * trail (contract §4, §5.1).
+ *
+ * The lines are concatenated, never re-serialised, so an exported line is the state root's own
+ * bytes; a file a crash left unterminated gets the newline the next line needs to stay a line. Both
+ * roots are read in the contract's order, user then project.
+ */
+function journalOf(deps: SiteDeps, scope: Scope | "all"): { body: string; events: JournalEvent[] } {
+  const events: JournalEvent[] = [];
+  let body = "";
+  const seen = new Set<string>();
+  for (const which of scope === "all" ? (["user", "project"] as const) : ([scope] as const)) {
+    const files = journalFiles(deps, which);
+    // One directory can be both roots (`projectRoot` set to `home`), and its trail must not be
+    // exported twice: the file is the unit, not the scope argument.
+    if (seen.has(files[1]!)) continue;
+    seen.add(files[1]!);
+    events.push(...readJournal(deps, which).events);
+    for (const file of files) {
+      if (!existsSync(file)) continue;
+      const text = readFileSync(file, "utf8");
+      if (text === "") continue;
+      body += text.endsWith("\n") ? text : `${text}\n`;
+    }
+  }
+  return { body, events };
+}
+
+/**
  * The four axes of one artifact, as the local console can measure them. The axes themselves are
  * built once, in `axesFor`, from the record the install stored. The evidence is data, not copy: it
  * is printed verbatim on the artifact card and shortened into a state word on a catalog row
@@ -66,11 +99,12 @@ function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; 
 const served = { mode: "served" } as const;
 
 /**
- * Export the static public site: the four public pages, one card and one JSON-LD document per
- * artifact, and the documents a crawler or an agent reads: llms.txt, sitemap.xml, robots.txt,
- * catalog.json and 404.html. The doctor page is not exported and that is a rule with a reason: repair
- * acts on the machine the page is read from, and a published doctor page would name the publisher's
- * drift and offer actions a reader cannot take (docs/DESIGN.md section 8.5).
+ * Export the static public site: the five public pages, one card and one JSON-LD document per
+ * artifact, the journal's raw trail and its page, and the documents a crawler or an agent reads:
+ * llms.txt, sitemap.xml, robots.txt, catalog.json and 404.html. The doctor page is not exported and
+ * that is a rule with a reason: repair acts on the machine the page is read from, and a published
+ * doctor page would name the publisher's drift and offer actions a reader cannot take (docs/DESIGN.md
+ * section 8.5).
  *
  * Every page is built before anything is written, so a render that fails aborts the export and
  * leaves no half-written site behind (docs/DESIGN.md section 10.3.5).
@@ -82,11 +116,18 @@ const served = { mode: "served" } as const;
  */
 export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" = "all"): { files: string[] } {
   const { rows, entries, metaFor } = data(deps, scope);
+  // The trail joins the pages before anything is written: a damaged journal throws here, so the
+  // export exits 5 with no file on disk rather than publishing an empty page (contract §5.1).
+  const journal = journalOf(deps, scope);
   const files: Record<string, string> = {
     "index.html": overviewPage(rows, "exported"),
     "installed.html": installedPage(rows, { mode: "exported", home: deps.home }),
     "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }) }),
     "llms.txt": llmsTxt(entries),
+    // The lines as the state root holds them, and the same trail as a page: the export is the one
+    // surface where the raw file is reachable, so the console serves no `/journal.jsonl` route.
+    "journal.jsonl": journal.body,
+    "journal.html": journalPage(journal.events, { mode: "exported" }),
   };
   for (const entry of entries) {
     files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }), {
@@ -197,6 +238,17 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
 
   if (path === "/llms.txt") return { status: 200, type: TEXT, body: llmsTxt(entries) };
   if (path === "/catalog.json") return { status: 200, type: DATA, body: catalogJson(entries) };
+
+  // The feed, and only as a page: a `/journal.jsonl` route would be a second door to the same bytes,
+  // and the export is where the raw file is published (contract §5.2). Damage is this route's own
+  // 500 with its own sentence, so the other routes keep rendering a readable state.
+  if (path === "/journal.html") {
+    try {
+      return { status: 200, type: HTML, body: journalPage(journalOf(deps, scope).events, { mode: "served" }) };
+    } catch {
+      return { status: 500, type: HTML, body: stateErrorPage("the hub could not read its journal", "served") };
+    }
+  }
 
   const jsonRoute = /^\/a\/(.+)\.json$/.exec(path);
   if (jsonRoute) {

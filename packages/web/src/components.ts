@@ -346,6 +346,9 @@ export function layout(o: LayoutOptions): string {
   const link = (path: string): string => (o.absoluteLinks ? absoluteLink(path) : href(o.depth, path));
   const nav = [
     `<a class="wordmark" href="${esc(link(""))}">installagents</a>`,
+    // The feed is the first destination after the wordmark in both modes (contract §5.2): the trail
+    // is a page the export writes and the console serves, so neither mode may hide it.
+    `<a href="${esc(link("journal.html"))}">Journal</a>`,
     `<a href="${esc(link("catalog.html"))}">Catalog</a>`,
     `<a href="${esc(link("installed.html"))}">Installed matrix</a>`,
     `<a href="${esc(link("llms.txt"))}">llms.txt</a>`,
