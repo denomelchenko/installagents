@@ -328,7 +328,7 @@ Container 1120px, centred, gutters from section 6. A 12-column grid at 1024px an
 from 768px, one column below. Every page has: one `h1`, one `<main id="content">`, a skip link as the
 first focusable element, and a footer. Every page's DOM order equals its reading order.
 
-Site-wide chrome, identical on all five pages:
+Site-wide chrome, identical on all six pages:
 
 - **Nav** (one line, 64px tall while the six nav anchors fit; below that width it wraps to a second
   line and the bar grows to 72px, re-measured on 2026-12-12 with the sixth anchor in headless Chrome
@@ -361,7 +361,7 @@ table below is the unit a caller and a route share:
 
 The doctor page is served only, and that is a rule with a reason: repair acts on the machine the page
 is read from, and a published doctor page would name the publisher's drift and offer actions a reader
-cannot take. The exported site is the five public pages plus `llms.txt`, the per-artifact JSON data
+cannot take. The exported site is the six public pages plus `llms.txt`, the per-artifact JSON data
 and the journal's raw trail. An address no page matches is not a crash and not a redirect: it is answered by the 404
 document of section 10.3.4.
 
@@ -883,7 +883,7 @@ Not this document, and not this surface, in this revision:
 5. **JavaScript, in any quantity.** Filters, confirmations and live updates belong to the served
    console only if they can be built as form submits; anything else is out of scope for this
    revision (spec Q11, criterion 6).
-6. **The local console's own pages** that are not part of the five named pages of section 8:
+6. **The local console's own pages** that are not part of the six named pages of section 8:
    `settings` and the confirmation flows (spec section 4). They inherit this document's tokens,
    components and rules, but their page map is not specified here.
 7. **Cloud harnesses** (Q8), **scanning as a gate** (Q5), **ratings, accounts and telemetry** (Q17):

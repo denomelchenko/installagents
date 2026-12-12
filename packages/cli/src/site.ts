@@ -1,11 +1,11 @@
 import { createServer } from "node:http";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readJsonFile, readState } from "../../core/src/state.js";
 import { readMeta } from "../../core/src/store.js";
-import { journalFiles, readJournal, type JournalEvent } from "../../core/src/journal.js";
+import { journalFiles, JournalError, readJournal, type JournalEvent } from "../../core/src/journal.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, type Mode, type Trust } from "../../web/src/components.js";
@@ -69,18 +69,40 @@ function journalOf(deps: SiteDeps, scope: Scope | "all"): { body: string; events
   for (const which of scope === "all" ? (["user", "project"] as const) : ([scope] as const)) {
     const files = journalFiles(deps, which);
     // One directory can be both roots (`projectRoot` set to `home`), and its trail must not be
-    // exported twice: the file is the unit, not the scope argument.
-    if (seen.has(files[1]!)) continue;
-    seen.add(files[1]!);
-    events.push(...readJournal(deps, which).events);
+    // exported twice: the directory is the unit, not the scope argument. `realpath` because the same
+    // directory reached by a link is the same trail, and comparing the strings would publish it twice.
+    const dir = realOf(files[1]!);
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    const read = readJournal(deps, which);
+    events.push(...read.events);
     for (const file of files) {
       if (!existsSync(file)) continue;
       const text = readFileSync(file, "utf8");
       if (text === "") continue;
-      body += text.endsWith("\n") ? text : `${text}\n`;
+      // A fragment the reader dropped must not be published: copying it whole would put damage in the
+      // middle of the exported file, which is the one shape its own reader refuses, and would make the
+      // page count disagree with the file. The current file's copy ends at its last whole line.
+      const whole = file === files[1] && read.truncated > 0 ? cutAtLastLine(text) : text;
+      if (whole === "") continue;
+      body += whole.endsWith("\n") ? whole : `${whole}\n`;
     }
   }
+  // Newest first across both roots, not per root: the file keeps the contract's per-root order, the
+  // page answers "what happened last". Instant strings are ISO 8601 `Z`, so they sort as text.
+  events.sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
   return { body, events };
+}
+
+/** The same directory however it is spelled; `realpath` is the only comparison that holds through a link. */
+function realOf(dir: string): string {
+  try { return realpathSync(dir); } catch { return dir; }
+}
+
+/** What is left of a file once the fragment a crash left is dropped. */
+function cutAtLastLine(text: string): string {
+  const cut = text.lastIndexOf("\n");
+  return cut < 0 ? "" : text.slice(0, cut + 1);
 }
 
 /**
@@ -99,7 +121,7 @@ function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; 
 const served = { mode: "served" } as const;
 
 /**
- * Export the static public site: the five public pages, one card and one JSON-LD document per
+ * Export the static public site: the six public pages, one card and one JSON-LD document per
  * artifact, the journal's raw trail and its page, and the documents a crawler or an agent reads:
  * llms.txt, sitemap.xml, robots.txt, catalog.json and 404.html. The doctor page is not exported and
  * that is a rule with a reason: repair acts on the machine the page is read from, and a published
@@ -243,11 +265,16 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
   // and the export is where the raw file is published (contract §5.2). Damage is this route's own
   // 500 with its own sentence, so the other routes keep rendering a readable state.
   if (path === "/journal.html") {
+    // Only the read is caught: a renderer that throws is a defect, and reporting it as journal damage
+    // would name the wrong cause in the one sentence this route exists to get right.
+    let events: JournalEvent[];
     try {
-      return { status: 200, type: HTML, body: journalPage(journalOf(deps, scope).events, { mode: "served" }) };
-    } catch {
+      events = journalOf(deps, scope).events;
+    } catch (error) {
+      if (!(error instanceof JournalError)) throw error;
       return { status: 500, type: HTML, body: stateErrorPage("the hub could not read its journal", "served") };
     }
+    return { status: 200, type: HTML, body: journalPage(events, { mode: "served" }) };
   }
 
   const jsonRoute = /^\/a\/(.+)\.json$/.exec(path);

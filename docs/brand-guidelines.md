@@ -7,7 +7,7 @@ words.
 
 | | |
 | --- | --- |
-| Status | normative for every visible string on the five pages of `docs/DESIGN.md` section 8, for `llms.txt`, and for page titles |
+| Status | normative for every visible string on the six pages of `docs/DESIGN.md` section 8, for `llms.txt`, and for page titles |
 | Governed by | `docs/DESIGN.md` section 13 (copy rules), section 9 (the trust axis) and section 10 (state presentations); `CONTEXT.md` (the vocabulary); `AGENTS.md` (English everywhere) |
 | Audience | the implementing agent, the reviewing evaluator, and the person who owns the name |
 | Written against | HEAD `daacae7` plus the working tree of 2026-10-16 |
@@ -74,7 +74,7 @@ explained by the reader of section 1, who is a developer comparing artifacts mid
 
 ### 2.3 Tone per page
 
-The five pages share one voice and shift tone only in the ways below. A shift not in this table is a
+The six pages share one voice and shift tone only in the ways below. A shift not in this table is a
 defect.
 
 | Page | Tone | What shifts | What does not |

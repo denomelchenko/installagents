@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createServer, request as httpRequest } from "node:http";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendEvent } from "../../core/src/journal.js";
@@ -400,6 +400,49 @@ describe("site", () => {
 
     const manifest = JSON.parse(readFileSync(join(out, ".export-manifest.json"), "utf8")) as { files: string[] };
     expect(manifest.files).toEqual(expect.arrayContaining(["journal.jsonl", "journal.html"]));
+  });
+
+  // Both roots hold lines and the export merges them, so append order stops being time order. The
+  // page answers "what happened last" over the merged read, and the caption names the event that is
+  // actually the oldest — not the first one the loop happened to push.
+  it("orders the page by time across both roots, and captions the real oldest event", async () => {
+    const deps = await seeded();
+    appendEvent(deps, "user", { verb: "install", name: "older", at: "2026-12-01T09:00:00.000Z" });
+    appendEvent(deps, "project", { verb: "install", name: "newer", at: "2026-12-03T09:00:00.000Z" });
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(readFileSync(join(out, "journal.html"), "utf8"))?.[1] ?? "";
+    const order = [...body.matchAll(/class="mono value">(newer|older)</g)].map((m) => m[1]);
+    expect(order).toEqual(["newer", "older"]);
+    expect(readFileSync(join(out, "journal.html"), "utf8")).toContain("since 2026-12-01T09:00:00.000Z.");
+  });
+
+  // A crash leaves a fragment. The reader drops it; copying the file whole would publish it — and
+  // with a second root's lines after it, the damage would sit in the middle of the exported file,
+  // which is the one shape its own reader refuses (§4, §5.1).
+  it("publishes only whole lines, never the fragment a crash left", async () => {
+    const deps = await seeded();
+    const root = join(deps.home, ".installagents", "journal.jsonl");
+    writeFileSync(root, `${readFileSync(root, "utf8")}{"v":1,"at":"2026-12-1`);
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const exported = readFileSync(join(out, "journal.jsonl"), "utf8");
+    expect(exported.endsWith("\n")).toBe(true);
+    for (const line of exported.trimEnd().split("\n")) expect(() => JSON.parse(line) as unknown).not.toThrow();
+    const rows = [...(/<tbody>([\s\S]*?)<\/tbody>/.exec(readFileSync(join(out, "journal.html"), "utf8"))?.[1] ?? "").matchAll(/<tr>/g)].length;
+    expect(rows).toBe(exported.trimEnd().split("\n").length);
+  });
+
+  // The same directory reached by a link is the same trail: keying the dedupe on the path string
+  // would publish every line twice on a hub whose project root is a symlinked home.
+  it("exports one trail when the project root is a link to the home", async () => {
+    const deps = await seeded();
+    const link = join(mkdtempSync(join(tmpdir(), "link-")), "home-link");
+    symlinkSync(deps.home, link);
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite({ ...deps, projectRoot: link }, out);
+    const lines = readFileSync(join(out, "journal.jsonl"), "utf8").trimEnd().split("\n");
+    expect(lines).toHaveLength(1);
   });
 
   // §5.1: the pages are built before anything is written, so a damaged journal aborts the export

@@ -1,5 +1,5 @@
 /**
- * The five public catalog pages, and the served-only documents, rendered from the lock and the
+ * The six public catalog pages, and the served-only documents, rendered from the lock and the
  * matrix. Normative design: docs/DESIGN.md. Normative copy: docs/public-site/copy-deck.md, cited by
  * row id in the comments below. The components themselves live in ./components.js; this module only
  * composes them.
@@ -461,10 +461,12 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
  */
 export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode } = {}): string {
   const mode = MODE(opts.mode);
-  const oldest = events[0]?.at;
-  const caption = events.length ? `The last ${counted(events.length, "event", "events")}, since ${oldest}.` : "";
-  const rows = [...events]
-    .reverse()
+  // The page sorts rather than trusting the caller: the export merges roots and files, so append order
+  // is not time order, and the caption's "since" has to name the event that actually is oldest.
+  const ordered = [...events].sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+  const oldest = ordered.at(-1)?.at;
+  const caption = ordered.length ? `The last ${counted(ordered.length, "event", "events")}, since ${oldest}.` : "";
+  const rows = ordered
     .map(
       (event) => `<tr>
 <td>${dataValue(event.at)}</td>

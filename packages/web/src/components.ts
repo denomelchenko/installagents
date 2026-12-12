@@ -26,7 +26,7 @@ export function esc(value: string): string {
   return value.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
 }
 
-/** Where a page sits relative to the site root: the five pages, or one directory down under a/. */
+/** Where a page sits relative to the site root: the six pages, or one directory down under a/. */
 export type Depth = "root" | "child";
 
 /**
