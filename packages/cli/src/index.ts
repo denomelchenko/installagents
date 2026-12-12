@@ -6,10 +6,8 @@ import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, 
 import { diagnose, expectedEntries as coreExpectedEntries, installArtifact, list, remove, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
-import { RecordError, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
+import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
-import { commitApplied } from "../../core/src/usecases.js";
-export { commitApplied };
 import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLaunch, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
 import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
 import type { ConfigTarget, InstallTarget, Scope } from "../../core/src/adapter.js";
@@ -365,6 +363,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
+      // A3.6: `installArtifact` now validates the same three things for the directory path, because it
+      // is the surface a second caller reaches with no argv. These stay until `installServer` moves —
+      // it is dispatched below and has no guard of its own.
       // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
       // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
       // instead of letting the directory decide. `assertArtifactName` judges the value either way.

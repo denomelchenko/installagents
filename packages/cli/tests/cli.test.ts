@@ -9,7 +9,8 @@ import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import { recordIntent } from "../../core/src/state.js";
-import { EXIT, commitApplied, main, runCli } from "../src/index.js";
+import { EXIT, main, runCli } from "../src/index.js";
+import { commitApplied } from "../../core/src/usecases.js";
 import { readTree as readTreeOf, treeDigest as treeDigestOf } from "../../core/src/store.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }

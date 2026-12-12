@@ -527,6 +527,21 @@ export async function installArtifact(
 ): Promise<Decision> {
   const lines: string[] = [];
   const { dir, name, targets, confirmed, force } = request;
+  // A3.6: this is the surface a second caller reaches without argv, so the guards the CLI case
+  // carried live here now — `remove` validates itself for the same reason. A name the CLI would
+  // refuse must not become a path outside every harness root because a caller skipped `runCli`.
+  try {
+    assertArtifactName(name, "install");
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    return { code: EXIT.needsHuman, lines: ["install requires an existing directory"] };
+  }
+  if (!targets.length) {
+    return { code: EXIT.needsHuman, lines: [`install requires --target: the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  }
   const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
   const lockFile = lockPath(surface, scope);
   // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
@@ -553,6 +568,18 @@ export async function installArtifact(
     planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
   }
   const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
+  // Every destination is a direct child of its harness root, checked before the door and the write,
+  // so a refusal costs nothing on disk — the same floor `remove` holds.
+  for (const p of planned) {
+    for (const t of p.targets) {
+      try {
+        assertDirectChild(t.base, join(t.base, name));
+      } catch (error) {
+        if (!(error instanceof LockError)) throw error;
+        return { code: EXIT.needsHuman, lines: [error.message] };
+      }
+    }
+  }
   const source = canonical(resolve(dir));
   let grant: Grant | null | undefined;
   try {
