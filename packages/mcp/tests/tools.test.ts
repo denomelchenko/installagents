@@ -711,6 +711,26 @@ describe("mcp tools", () => {
   // A3.6a: `hub_update` reinstalls a registration from the entry's own ref and name. A server whose
   // source digest moved takes the same door the skill branch does, so the config entry is replaced and
   // the lock follows the new tree — the branch this change rewires.
+  // D-109 for the registration shape: the outer door asked `update` while the use case asked `install`,
+  // so an update-only grant refused itself and named the other operation. Same defect as the skill
+  // path, and only reachable once the tool stopped building argv.
+  it("updates an mcp_server under an update-only grant", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "b".repeat(64),
+      targets: ["cursor"], provenance: { source: artifact }, server: { command: "node", args: ["server.js"] },
+    }));
+    grantFor(home, [artifact], ["update"]);
+    const answer = await hub.call("hub_update", { name });
+    expect(answer.exit).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain(`updated ${name} → cursor`);
+    const config = JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")) as { mcpServers: Record<string, { args?: string[] }> };
+    expect(config.mcpServers[name]!.args).toEqual(["server.js"]);
+  });
+
   it("updates an mcp_server whose source changed, through the same door as a skill", async () => {
     const { home, artifact, name } = mcpFixture();
     grantFor(home, [artifact], ["install", "update"]);

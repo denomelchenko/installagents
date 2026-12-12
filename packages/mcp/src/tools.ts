@@ -9,7 +9,7 @@ import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, ty
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
-import { EXIT } from "../../core/src/exit.js";
+import { EXIT, exitFor } from "../../core/src/exit.js";
 import { stateRoot } from "../../core/src/state.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../../core/src/usecases.js";
 
@@ -118,11 +118,6 @@ export function createHubTools(deps: HubDeps) {
     });
 
   /**
-   * A3.6: the use case's own `Decision`, or — when it throws before its inner `try` — the sentence in
-   * the same shape a refusal takes. The CLI's `main` catch printed that text through `deps.out`, which
-   * the tool collected into `lines`; calling the use case directly has to keep both fields.
-   */
-  /**
    * A3.6/A3.6a: the use case's own `Decision`, or — when it throws before its inner `try` — the
    * sentence in the same shape a refusal takes. The CLI's `main` catch printed that text through
    * `deps.out`, which the tool collected into `lines`; calling the use case directly has to keep both
@@ -136,8 +131,11 @@ export function createHubTools(deps: HubDeps) {
     try {
       return await writeAllowed(answer, decide);
     } catch (error) {
-      if (error instanceof Error && error.message) return { refusal: EXIT.needsHuman, message: error.message };
-      throw error;
+      // Only the six the hub phrases become a refusal; anything else is a defect and belongs to the
+      // caller, which is what the CLI's main catch does with it (S1.14).
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { refusal: code, message: (error as Error).message };
     }
   }
 
@@ -295,7 +293,7 @@ export function createHubTools(deps: HubDeps) {
           if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
           const server = read.artifact.server;
           const decision = await installInside(doors[i]!, () => server
-            ? installServer(adapters, deps, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false })
+            ? installServer(adapters, deps, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })
             : installArtifact(adapters, deps, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
           if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
           lines.push(...decision.lines);

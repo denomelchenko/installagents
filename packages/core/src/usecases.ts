@@ -738,7 +738,8 @@ export interface InstallServerRequest {
   confirmed: boolean;
   /** The CLI's `--show-env`: an env value reaches the terminal that asked, never a tool surface (S1.5). */
   showEnv?: boolean;
-}
+  /** See `InstallRequest.verb`: `hub_update` is the caller whose door has to ask `update` (D-109). */
+  verb?: "install" | "update";}
 
 /**
  * `install` for an `mcp_server`, as a use case: a registration is not a copy, so it keeps its own
@@ -755,7 +756,7 @@ export async function installServer(
   request: InstallServerRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { name, dir, server, targets, confirmed } = request;
+  const { name, dir, server, targets, confirmed, verb = "install" } = request;
   // A3.6a: this is the surface a second caller reaches without argv, so the three guards the CLI's
   // `install` case carries live here too — `installArtifact` takes the same ones for the same reason.
   // A name the CLI would refuse must not become a config key because a caller skipped `runCli`.
@@ -792,7 +793,7 @@ export async function installServer(
     return { code: EXIT.needsHuman, lines };
   }
   const lockFile = lockPath(surface, scope);
-  const answer = askDoor({ verb: "install", name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
+  const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
   if (!answer.allowed) {
     for (const line of [
       ...previewLines(answer.preview, request.showEnv ? server.env : undefined),
@@ -828,20 +829,24 @@ export async function installServer(
       store.putMeta(digest, meta);
       const applied: Array<() => void> = [];
       try {
-        for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
         const entry: LockEntry = {
           name, kind: "mcp_server", source: "local", ref: dir, digest,
           license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
           targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
         };
         // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
-        // try. It sat after it, and a refused lock left the entry in the harness config.
+        // try. It sat after it, and a refused lock left the entry in the harness config. D-110 then
+        // puts it *first*: the entry is the file intent this transaction has, so a kill between it and
+        // the config bytes leaves an install `verify` calls missing and `repair` rebuilds, instead of
+        // config bytes nothing names.
         writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+        applied.push(() => writeLock(lockFile, current));
+        for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
       } catch (error) {
         for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
         throw error;
       }
-      lines.push(`installed ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
+      lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
       return { code: EXIT.clean, lines };
     }));
   } catch (error) {
