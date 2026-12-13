@@ -136,7 +136,6 @@ export function assertOwnedTarget(
   };
 }
 
-
 /**
  * The owner fingerprint (D-79): whether the destination may be replaced without --force when the
  * record is the only proof of ownership, a committed record whose digest still matches the bytes
@@ -181,7 +180,8 @@ export function canReplaceWithoutForce(
       : `replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`],
   };
 }
-undefined
+
+/** One digest for a tree, used by install and by every reader of the installed copy. */
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
