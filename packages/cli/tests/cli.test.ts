@@ -44,6 +44,51 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
 
   // `--scope` is the flag every read verb accepts, so a person carries it to a write verb. A write
   // verb that accepts it and then writes the user root deletes the wrong copy and says it succeeded.
+  // D-100 (D-35, option B): --target on remove names the one harness the copy comes back from;
+  // without it every harness the lock names loses its copy, and the line says which.
+  it("removes only the named harness with --target on remove (D-100)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);   // codex shares the .agents root
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(false);   // the named harness lost its copy
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);    // the other harness kept its copy
+    expect(w.lines.join("\n")).toContain("removed " + w.name + " from: " + codexDest);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    const entry = lock.entries.find((e) => e.name === w.name);
+    expect(entry?.targets).toEqual(["claude-code"]);   // the entry survives, narrowed to what remains
+  });
+
+  it("names every destination a remove takes back (D-100)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    const out = w.lines.join("\n");
+    expect(out).toMatch(/removed .* from: /);
+    expect(out).toContain(claudeDest);
+    expect(out).toContain(codexDest);
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(false);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.some((e) => e.name === w.name)).toBe(false);   // a full removal drops the entry
+  });
+
+  it("remove --target refuses a harness the lock does not name (D-100)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--target", "cursor", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);   // nothing was deleted
+  });
+
   it("remove --scope project removes the project copy, not the user one", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

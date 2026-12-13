@@ -399,7 +399,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!name) return EXIT.needsHuman;
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
       // (D-9, 2026-12-09). The verb answers 0 or 5, and refuses before the first delete.
-      const answer = await remove(adapters, deps, scope, { name, confirmed, force: bool("--force") });
+      const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const answer = await remove(adapters, deps, scope, { name, confirmed, force: bool("--force"), ...(targets.length ? { targets } : {}) });
       for (const line of answer.lines) deps.out(line);
       return answer.code;
     }
@@ -677,7 +678,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — install, remove, repair and authorize take one root, so --scope all is refused there");
+      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--target <ids>] [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — install, remove, repair and authorize take one root, so --scope all is refused there");
       return EXIT.needsHuman;
   }
   } catch (error) {

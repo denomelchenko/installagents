@@ -46,7 +46,8 @@ node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once,
 write lands in; without it the command refuses and lists the ids it knows. The artifact is named
 after the directory you point it at, which is the name `list`, `remove` and `verify` then use, and
 `--name <name>` says that name outright — which is how an update reinstalls from a source directory
-that is called something else.
+that is called something else. `remove --target <harness>` takes the artifact back from that
+harness only; without `--target` it takes back every harness the lock names.
 
 `--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
 the preview names the key and the length of its value in bytes, never the value itself, and a tool

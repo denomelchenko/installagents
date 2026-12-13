@@ -34,7 +34,7 @@ export const TOOLS: ToolSpec[] = [
   { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask." },
   { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use." },
   { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root." },
-  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record." },
+  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record. `targets` names the harnesses to take the artifact back from; without it, every harness the lock names loses its copy." },
   { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes." },
   { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files." },
   { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted." },
@@ -244,7 +244,7 @@ export function createHubTools(deps: HubDeps) {
         for (const { scope } of found) {
           // A3.1/A3.6: the verb is a core use case, so the tool calls it instead of building argv
           // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
-          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false }));
+          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false, ...((args["targets"] as string[] | undefined) ? { targets: args["targets"] as string[] } : {}) }));
           lines.push(...answer.lines);
           if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: `remove exited ${answer.code}`, name, scope }, lines };
         }
