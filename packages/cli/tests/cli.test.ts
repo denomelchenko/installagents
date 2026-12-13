@@ -105,6 +105,38 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(await runCli(["verify", w.name], deps(w))).toBe(EXIT.clean);   // ownership record intact: verify calls it ours
   });
 
+  // D-99: the server branch's undo, reached from inside the body. The second config directory is
+  // made read-only, so the backup copy for the second file throws after the first entry is out; the
+  // first entry must come back from the undo, and the lock must still name the server.
+  it("restores the first config entry when the second server removal throws (D-99)", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "ia-d99-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex", "cursor"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex,cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const first = join(w.home, ".codex", "config.toml");
+    const before = readFileSync(first, "utf8");
+    expect(before).toContain(name);
+    // The second config directory is made read-only, so the backup copy (config.ts backup()) throws
+    // inside the body after the first entry is out. The real file stays in place for the reads above
+    // the lock, which is what makes this a mid-body throw rather than a lock refusal.
+    const secondDir = join(w.home, ".cursor");
+    chmodSync(secondDir, 0o500);
+    try {
+      w.lines = [];
+      expect(await runCli(["remove", name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    } finally {
+      chmodSync(secondDir, 0o700);
+    }
+    expect(readFileSync(first, "utf8")).toBe(before);   // the undo put the first entry back, byte for byte
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.some((e) => e.name === name)).toBe(true);   // the entry was never dropped
+  });
+
   it("remove --target refuses a harness the lock does not name (D-100)", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

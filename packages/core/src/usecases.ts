@@ -5,7 +5,7 @@ import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { readMetadata, readStoredServer, type McpServer } from "./manifest.js";
-import { readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
+import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { GrantError, canonical, type Grant } from "./grant.js";
@@ -1035,6 +1035,9 @@ async function removeServer(
       writeLock(lockFile, { version: 1, entries: partial ? current.entries.map((e) => e.name === name ? { ...e, targets: narrowed } : e) : current.entries.filter((e) => e.name !== name) });
     } catch (error) {
       for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+      // A raw fs failure (EACCES on a read-only config directory) is not a named refusal, so it would
+      // climb as a stack; the undo has run, so the sentence is one a person can act on (D-99).
+      if (error instanceof Error && exitFor(error) === null) throw new ConfigError(`cannot write the config for ${name}: ${error.message}`);
       throw error;
     }
     appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: narrowed });
