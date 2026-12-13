@@ -754,6 +754,46 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // D-79: a copy of ours that gains a file the record never named is no longer proved ours by
+  // the record alone: the bytes on disk no longer hash to the committed digest, and `repair`
+  // must refuse to take the added file with it. `--force` is the way through, and it says so.
+  it("refuses repair when the installed copy gained a file the record never named (disk drifted)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("refused: " + dest + " holds files the hub never wrote");
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("replacing " + dest + ":");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(dest, "OWNER.md"))).toBe(false);
+  });
+
+  // The record branch: an update landed on one harness only, so the other copy is stale -
+  // its path set is no longer the current tree's - yet the committed record still hashes
+  // to the bytes on disk. That proof, not the path subset, lets repair replace it.
+  it("repairs a stale copy the committed record still matches, though its path set shrank (disk drifted)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const v2parent = mkdtempSync(join(tmpdir(), "demo2-"));
+    const v2 = join(v2parent, w.name);
+    mkdirSync(v2, { recursive: true });
+    writeFileSync(join(v2, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", v2, "--target", "claude-code", "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    expect(readFileSync(join(codexDest, "SKILL.md"), "utf8")).toBe("# demo");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("repaired " + w.name);
+    expect(readFileSync(join(codexDest, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(existsSync(join(codexDest, "scripts", "run.sh"))).toBe(false);
+  });
+
   // D-93: the three cases above plant a file the artifact does not ship, so the ownership guess never
   // fires. It was `some` — one path name in common made the whole directory ours — so a person's
   // directory holding one familiar file was replaced with no `--force` and no line saying so.

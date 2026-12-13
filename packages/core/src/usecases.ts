@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } f
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertOwnedTarget, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertOwnedTarget, canReplaceWithoutForce, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { readMetadata, readStoredServer, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -1199,11 +1199,22 @@ export async function repair(
       destinations.push({ adapter, target, dest });
     }
   }
-  // C2.1: `repair` puts back a damaged copy of this artifact, so a mismatched digest is expected.
-  // A destination holding only files the artifact never named is not that copy.
+  // C2.1, D-79 (ticket 02): `repair` puts back a damaged copy of this artifact, so a mismatched
+  // digest is expected. A destination holding only files the artifact never named is not that
+  // copy, and a committed record whose digest no longer matches the bytes on disk proves nothing
+  // either - so the fingerprint (canReplaceWithoutForce) reads the disk itself. The repairing
+  // set stays: it is the D-31 edited-copy path, our copy edited in place.
   const repairing = new Set(record.map((f) => f.path));
+  let state: UserState | null;
+  try {
+    state = readState(statePath(surface, scope));
+  } catch (error) {
+    if (!(error instanceof RecordError)) throw error;   // a record the store cannot read is a sentence, not a defect
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
   for (const { dest } of destinations) {
-    const verdict = assertOwnedTarget(dest, entry.digest, force, repairing);
+    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+    const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, entry.digest, force, repairing);
     lines.push(...verdict.lines);
     if (!verdict.ok) return { code: EXIT.needsHuman, lines };
   }
