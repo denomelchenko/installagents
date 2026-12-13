@@ -1046,3 +1046,206 @@ async function removeServer(
   if (granted) lines.push(granted);
   return { code: EXIT.clean, lines: [...lines, `removed ${name} from: ${scoped.map(({ site }) => site.file).join(", ")}`] };
 }
+
+/** `repair` for an `mcp_server`: put the recorded entry back into every config file the lock names. */
+async function repairServer(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  name: string,
+  entry: LockEntry,
+  confirmed: boolean,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const expected = expectedEntries(adapterList, entry, scope, surface);
+  if (!expected) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}; reinstall from a source`] };
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  const lockFile = lockPath(surface, scope);
+  const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
+  if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
+    return {
+      code: EXIT.needsHuman,
+      lines: [
+        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+        ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) }),
+      ],
+    };
+  }
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  // A repair touches one site per harness, and each write hands back its undo. Without this, a
+  // failure on the second site left the first written - a config that half agrees with the lock,
+  // which is the same disagreement `removeServer` guards against from the other direction.
+  const undone: Array<() => void> = [];
+  // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
+  // branch wrote a harness config without it while `remove` and the directory branch took it.
+  try {
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
+      try {
+        for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
+        throw error;
+      }
+      // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was
+      // rolled back appends nothing and a journal failure leaves the configs committed.
+      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
+    }));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;   // a held writer lock is a sentence, not a stack
+    return { code, lines: [...lines, (error as Error).message] };
+  }
+  return { code: EXIT.clean, lines: [...lines, `repaired ${name}`] };
+}
+
+export interface RepairRequest {
+  name: string;
+  confirmed: boolean;
+  /** `--force` is the way past a destination holding files the hub never wrote. */
+  force: boolean;
+}
+
+/**
+ * `repair`, as a use case: put back the bytes the lock pinned, in both shapes - a skills copy
+ * rebuilt from the store record, and an `mcp_server` entry rewritten into the file the lock names.
+ *
+ * A3.6b (`D-9`): behaviour is the old CLI branch moved, not reinterpreted - the store is opened only
+ * once the entry is known, every destination is validated before the first write, and `openJournal`
+ * runs inside the writer lock before the first write in both shapes, as in every other writer.
+ */
+export async function repair(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: RepairRequest,
+): Promise<Decision> {
+  const lines: string[] = [];
+  const { name, confirmed, force } = request;
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
+
+  let lock: Lockfile | null;
+  try {
+    lock = readLock(lockPath(surface, scope));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [(error as Error).message] };
+  }
+  const entry = (lock ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
+  if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
+
+  if (entry.kind === "mcp_server") {
+    try { return await repairServer(adapterList, surface, scope, name, entry, confirmed); }
+    catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { code, lines: [(error as Error).message] };
+    }
+  }
+  // The store is opened only once the name and the entry are known: a refused verb still leaves
+  // no directory behind (D-10).
+  const store = new Store(join(stateRoot(surface, scope), "store"));
+  let record: ReturnType<Store["readTreeRecord"]>;
+  try {
+    record = store.readTreeRecord(entry.digest);
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  if (!record) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}'s tree; reinstall from a source`] };
+  // A blob that exists and cannot be read is not a missing blob: `store.get` names the cause now,
+  // so it is answered here with the same sentence a damaged record gets.
+  let files: TreeFile[];
+  try {
+    files = [];
+    for (const f of record) {
+      if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
+      const content = store.get(f.digest!);
+      if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
+      files.push({ path: f.path, mode: "file", content });
+    }
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    // The store's own sentence names the file and the digest that is missing; the generic line
+    // follows it so the person has both the cause and the way out (C2.3).
+    return { code: EXIT.needsHuman, lines: [error.message, `the store cannot replay ${name}'s tree; reinstall from a source`] };
+  }
+  // The record has to reproduce the tree the lock pinned; one that does not is not a repair.
+  if (treeDigest(files) !== entry.digest) return { code: EXIT.needsHuman, lines: [`the stored tree no longer matches ${name}'s digest` ] };
+  // Every destination is validated before the first write, so a refused one cannot leave a
+  // half-repair behind.
+  const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];
+  for (const id of entry.targets) {
+    const adapter = byId(id);
+    if (!adapter) continue;
+    for (const target of adapter.targets(scope, opts)) {
+      const dest = join(target.base, name);
+      try {
+        assertDirectChild(target.base, dest);
+      } catch (error) {
+        if (!(error instanceof LockError)) throw error;
+        return { code: EXIT.needsHuman, lines: [error.message] };
+      }
+      destinations.push({ adapter, target, dest });
+    }
+  }
+  // C2.1: `repair` puts back a damaged copy of this artifact, so a mismatched digest is expected.
+  // A destination holding only files the artifact never named is not that copy.
+  const repairing = new Set(record.map((f) => f.path));
+  for (const { dest } of destinations) {
+    const verdict = assertOwnedTarget(dest, entry.digest, force, repairing);
+    lines.push(...verdict.lines);
+    if (!verdict.ok) return { code: EXIT.needsHuman, lines };
+  }
+  let grant: Grant | null | undefined;
+  try {
+    grant = readScopeGrant(surface, scope);
+  } catch (error) {
+    if (!(error instanceof GrantError)) throw error;
+    return { code: EXIT.needsHuman, lines: [...lines, error.message] };
+  }
+  const lockFile = lockPath(surface, scope);
+  // Same floor as install: the destinations are named, nothing is replaced until the call says so.
+  const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
+  if (!answer.allowed) {
+    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
+    return {
+      code: EXIT.needsHuman,
+      lines: [...lines,
+        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+        ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) })],
+    };
+  }
+  const granted = grantedLineFor(answer, grant);
+  if (granted) lines.push(granted);
+  try {
+    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
+      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
+      for (const { adapter, target, dest } of destinations) {
+        // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+        // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
+        const tmp = join(target.base, `.hub-${randomUUID()}`);
+        await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
+        rmSync(dest, { recursive: true, force: true });
+        renameSync(tmp, dest);
+      }
+      // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
+      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
+    }));
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;   // a held writer lock is a sentence, not a stack
+    return { code, lines: [...lines, (error as Error).message] };
+  }
+  return { code: EXIT.clean, lines: [...lines, `repaired ${name}`] };
+}

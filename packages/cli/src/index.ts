@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, sta
 import { basename, join, resolve } from "node:path";
 import { Store, StoreError, TREE_CEILING, assertNoLink, assertOwnedTarget as ownedTarget, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { diagnose, expectedEntries as coreExpectedEntries, installArtifact, installServer, list, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, remove, repair, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
 import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
@@ -178,41 +178,6 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   /** The matrix as the requested scope sees it: both roots by default, one when `--scope` names it. */
 
-  const repairServer = async (name: string, entry: LockEntry): Promise<number> => {
-    const expected = coreExpectedEntries(adapters, entry, scope, deps);
-    if (!expected) { deps.out(`the store cannot replay ${name}; reinstall from a source`); return EXIT.needsHuman; }
-    const grant = grantAt(scope);
-    if (grant === undefined) return EXIT.needsHuman;
-    const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
-    if (!answer.allowed) {
-      appendEvent(deps, scope, { verb: "refusal", name, targets: entry.targets });
-      for (const line of [
-        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
-        ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
-      ]) deps.out(line);
-      return EXIT.needsHuman;
-    }
-    // A repair touches one site per harness, and each write hands back its undo. Without this, a
-    // failure on the second site left the first written — a config that half agrees with the lock,
-    // which is the same disagreement `removeServer` guards against from the other direction.
-    const undone: Array<() => void> = [];
-    // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
-    // branch wrote a harness config without it while `remove` and the directory branch above took it.
-    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      try {
-        for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
-      } catch (error) {
-        for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
-        throw error;
-      }
-      // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was
-      // rolled back appends nothing and a journal failure leaves the configs committed.
-      appendEvent(deps, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
-    }));
-    deps.out(`repaired ${name}`);
-    return EXIT.clean;
-  };
 
   // D-34: the tree reader answers with its own named error, and the verbs that meet it must not turn
   // it back into a stack trace — `install` reads the artifact before any write, `remove` reads each
@@ -424,103 +389,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "repair": {
       const name = positional("repair", "an artifact name");
       if (!name) return EXIT.needsHuman;
-      const entry = locks[scope].entries.find((e) => e.name === name);
-      if (!entry) { deps.out(`not ours: ${name}`); return EXIT.needsHuman; }
-      // A config entry is repaired from the store's manifest too, but into the file the lock names.
-      if (entry.kind === "mcp_server") {
-        try { return await repairServer(name, entry); }
-        catch (error) {
-          if (!named(error)) throw error;   // D-90: the lock refusal this branch now can meet
-          deps.out(error.message);
-          return EXIT.needsHuman;
-        }
-      }
-      // The store is opened only once the name and the entry are known: a refused verb still leaves
-      // no directory behind (D-10).
-      const store = new Store(join(stateRoot(deps, scope), "store"));
-      let record: ReturnType<Store["readTreeRecord"]>;
-      try {
-        record = store.readTreeRecord(entry.digest);
-      } catch (error) {
-        if (!(error instanceof StoreError)) throw error;
-        deps.out(error.message);   // the rule the record broke, which the read already named
-        return EXIT.needsHuman;
-      }
-      if (!record) { deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`); return EXIT.needsHuman; }
-      // A blob that exists and cannot be read is not a missing blob: `store.get` names the cause now,
-      // so it is answered here with the same sentence a damaged record gets.
-      let files: TreeFile[];
-      try {
-        files = [];
-        for (const f of record) {
-          if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
-          const content = store.get(f.digest!);
-          if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-          files.push({ path: f.path, mode: "file", content });
-        }
-      } catch (error) {
-        if (!(error instanceof StoreError)) throw error;
-        // The store's own sentence names the file and the digest that is missing; the generic line
-        // follows it so the person has both the cause and the way out (C2.3).
-        deps.out(error.message);
-        deps.out(`the store cannot replay ${name}'s tree; reinstall from a source`);
-        return EXIT.needsHuman;
-      }
-      // The record has to reproduce the tree the lock pinned; one that does not is not a repair.
-      if (treeDigest(files) !== entry.digest) { deps.out(`the stored tree no longer matches ${name}'s digest`); return EXIT.needsHuman; }
-      const opts = { home: deps.home, projectRoot: deps.projectRoot };
-      // Every destination is validated before the first write, so a refused one cannot leave a
-      // half-repair behind.
-      const destinations: { adapter: NonNullable<ReturnType<typeof adapterById>>; target: InstallTarget; dest: string }[] = [];
-      for (const id of entry.targets) {
-        const adapter = adapterById(id);
-        if (!adapter) continue;
-        for (const target of adapter.targets(scope, opts)) {
-          const dest = join(target.base, name);
-          if (refused(() => assertDirectChild(target.base, dest))) return EXIT.needsHuman;
-          destinations.push({ adapter, target, dest });
-        }
-      }
-      // C2.1: `repair` puts back a damaged copy of this artifact, so a mismatched digest is expected.
-      // A destination holding only files the artifact never named is not that copy.
-      const repairing = new Set(record.map((f) => f.path));
-      for (const { dest } of destinations) {
-        if (!assertOwnedTarget(dest, entry.digest, bool("--force"), deps.out, repairing)) return EXIT.needsHuman;
-      }
-      // Same floor as install: the destinations are named, nothing is replaced until the call says so.
-      const grant = grantAt(scope);
-      if (grant === undefined) return EXIT.needsHuman;
-      const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
-      if (!answer.allowed) {
-        appendEvent(deps, scope, { verb: "refusal", name, targets: entry.targets });
-        for (const line of [
-          `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
-          ...refusalLines(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, { source: canonical(entry.ref) }),
-        ]) deps.out(line);
-        return EXIT.needsHuman;
-      }
-      grantedLine(answer, grant);
-      try {
-        await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-          openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-          for (const { adapter, target, dest } of destinations) {
-            // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-            // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
-            const tmp = join(target.base, `.hub-${randomUUID()}`);
-            await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
-            rmSync(dest, { recursive: true, force: true });
-            renameSync(tmp, dest);
-          }
-          // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
-          appendEvent(deps, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
-        }));
-      } catch (error) {
-        if (!named(error)) throw error;   // a held writer lock is a sentence, not a stack
-        deps.out(error.message);
-        return EXIT.needsHuman;
-      }
-      deps.out(`repaired ${name}`);
-      return EXIT.clean;
+      // A3.6b: the repair is a core use case, as install and remove already are (D-9); both shapes
+      // live in usecases.ts, and this case parses, calls, and prints the Decision.
+      const answer = await repair(adapters, deps, scope, { name, confirmed, force: bool("--force") });
+      for (const line of answer.lines) deps.out(line);
+      return answer.code;
     }
     case "prune": {
       // The store keeps a version nothing names any more, and no read path will ever ask for it:
