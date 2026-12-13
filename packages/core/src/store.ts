@@ -102,8 +102,23 @@ export function assertOwnedTarget(
   let present: TreeFile[];
   try {
     present = readTree(dest, TREE_CEILING);
-  } catch {
-    present = [];   // unreadable: the caller's own read names the cause
+  } catch (error) {
+    // D-97: an unreadable destination is not an absent one. Mapping every failure to "empty" made the
+    // catch below answer "nothing there to take" for a FIFO, a mode-000 subdirectory or a tree over the
+    // ceiling — and the caller then deleted a directory nobody could read. The ceiling keeps its own
+    // answer (D-57 pinned it): a recorded destination that grew too large is still replaced, because the
+    // record already proves it is the hub's and refusing would strand it. Every other read failure is a
+    // refusal that names the cause, with `--force` the way through.
+    if (!(error instanceof StoreError)) throw error;
+    const cause = error.message;
+    if (/it is larger than/.test(cause)) {
+      return { ok: true, lines: [`replacing ${dest}: it could not be read whole (${cause})`] };
+    }
+    if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
+    return {
+      ok: false,
+      lines: [`refused: ${dest} cannot be read, so the hub cannot prove it is ours: ${cause}; pass --force to replace it anyway`],
+    };
   }
   if (present.length === 0) return { ok: true, lines: [] };
   if (treeDigest(present) === expected) return { ok: true, lines: [] };

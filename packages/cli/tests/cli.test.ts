@@ -149,6 +149,28 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(existsSync(dest)).toBe(true);
   });
 
+  // D-97: an unreadable destination used to read as an absent one, so `remove` deleted a whole
+  // directory whose files the hub never wrote. A FIFO inside a recorded destination is the cheapest
+  // proof: `readTree` refuses it, and the refusal must reach the caller instead of being swallowed.
+  it("refuses to remove a destination it cannot read, and says which read failed", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const fifo = join(dest, "pipe");
+    const made = spawnSync("mkfifo", [fifo]);
+    if (made.status !== 0) return; // no mkfifo on this machine: the case cannot be built
+    writeFileSync(join(dest, "notes.txt"), "a person's own file");
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/cannot be read, so the hub cannot prove it is ours/);
+    expect(existsSync(join(dest, "notes.txt"))).toBe(true);
+    // `--force` is the way through, and it still says what dies.
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/could not be read/);
+    expect(existsSync(dest)).toBe(false);
+  });
+
   // D-57's counterpart, and the case the first fix got wrong: a destination the record already
   // proves is the hub's must be removable however large it grew, because the digest was never the
   // evidence that mattered there.
