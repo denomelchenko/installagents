@@ -183,6 +183,10 @@ export async function withWriterLock<T>(lockFile: string, body: () => Promise<T>
   try {
     return await body();
   } finally {
-    rmSync(path, { force: true });
+    // Remove only our own file: stale eviction may have replaced it with a successor's (D-105).
+    // ponytail: read-then-rm window remains, shrunk from the whole body to microseconds; switch to an fd lock if real races appear.
+    let mine = false;
+    try { mine = readFileSync(path, "utf8").trim() === String(process.pid); } catch { mine = false; }
+    if (mine) rmSync(path, { force: true });
   }
 }

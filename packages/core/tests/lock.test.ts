@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LockError, assertArtifactName, assertNoDates, readLock, writeLock, type LockEntry, type Lockfile } from "../src/lock.js";
+import { LockError, WRITER, assertArtifactName, assertNoDates, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../src/lock.js";
 
 /**
  * A clean entry: the eleven fields `LockEntry` declares, none of them a time. The lock records intent;
@@ -111,6 +111,26 @@ describe("writeLock and readLock", () => {
     chmodSync(path, 0o700);
     writeLock(path, clean());
     expect(statSync(path).mode & 0o777).toBe(0o700);
+  });
+});
+
+describe("withWriterLock release (D-105)", () => {
+  it("does not delete a successor's writer file", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lock-"));
+    const lockFile = join(dir, "lock.json");
+    await withWriterLock(lockFile, async () => {
+      // A successor took the file while we held it (stale eviction): our finally must not rm theirs.
+      rmSync(WRITER(lockFile), { force: true });
+      writeFileSync(WRITER(lockFile), "999999");
+    });
+    expect(readFileSync(WRITER(lockFile), "utf8").trim()).toBe("999999");
+  });
+
+  it("removes its own writer file on release", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lock-"));
+    const lockFile = join(dir, "lock.json");
+    await withWriterLock(lockFile, async () => {});
+    expect(existsSync(WRITER(lockFile))).toBe(false);
   });
 });
 
