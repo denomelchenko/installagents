@@ -302,19 +302,20 @@ export interface JournalRead { events: JournalEvent[]; truncated: number }
  * A journal that cannot be opened at all — a directory at its name, a mode the process cannot read — is
  * not an empty trail either, and there is no line to name, so the reason is the errno alone.
  */
-function readSegments(file: string): string[] {
+function readSegments(file: string): { segments: string[]; terminated: boolean } {
   assertNoLink(file);   // §2: the guard `state.json` gets, on every read as on every append
-  if (!existsSync(file)) return [];
+  if (!existsSync(file)) return { segments: [], terminated: true };
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (error) {
     throw new JournalError(`cannot read the journal at ${file}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}`);
   }
-  if (text === "") return [];
+  if (text === "") return { segments: [], terminated: true };
   const segments = text.split("\n");
-  if (text.endsWith("\n")) segments.pop();   // the terminator, not a segment
-  return segments;
+  const terminated = text.endsWith("\n");
+  if (terminated) segments.pop();   // the terminator, not a segment
+  return { segments, terminated };
 }
 
 /**
@@ -332,7 +333,7 @@ export function readJournal(surface: Surface, scope: Scope): JournalRead {
   const events: JournalEvent[] = [];
   let truncated = 0;
   files.forEach((file, generation) => {
-    const segments = readSegments(file);
+    const { segments, terminated } = readSegments(file);
     segments.forEach((segment, index) => {
       let why: string | undefined;
       let event: JournalEvent | undefined;
@@ -344,7 +345,9 @@ export function readJournal(surface: Surface, scope: Scope): JournalRead {
         why = "it is not valid JSON";
       }
       if (event) { events.push(event); return; }
-      if (generation === files.length - 1 && index === segments.length - 1) { truncated++; return; }   // §4's torn tail
+      // D-113: the licence is keyed on shape, not position — a segment with no terminating newline is
+      // torn; a terminated invalid line is damage like any other, wherever it sits.
+      if (generation === files.length - 1 && index === segments.length - 1 && !terminated) { truncated++; return; }   // §4's torn tail
       throw new JournalError(`cannot read the journal at ${file}:${index + 1}: ${why}`);
     });
   });

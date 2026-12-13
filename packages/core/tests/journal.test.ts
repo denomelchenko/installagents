@@ -185,9 +185,13 @@ describe("the journal, read side", () => {
     const read = readJournal(w.surface, "user");
     expect(read.events.map((e) => e.name)).toEqual(["demo"]);
     expect(read.truncated).toBe(1);
-    // A complete last segment that parses but is not an event is the same end, so the same licence.
+    // D-113: the licence is keyed on shape, not position. A terminated line that parses but is not
+    // an event is damage like any other — only a segment with no terminating newline is torn.
     const [line] = readFileSync(file, "utf8").trimEnd().split("\n");
     writeFileSync(file, `${line}\n{"v":2,"verb":"install"}\n`);
+    expect(() => readJournal(w.surface, "user")).toThrow(`cannot read the journal at ${file}:2: `);
+    // The same invalid bytes without the trailing newline are the crash's shape: still licensed.
+    writeFileSync(file, `${line}\n{"v":2,"verb":"install"}`);
     expect(readJournal(w.surface, "user")).toMatchObject({ truncated: 1 });
     expect(readJournal(w.surface, "user").events).toHaveLength(1);
     // An absent file is a fresh hub: no events and no error, never a damaged trail.
