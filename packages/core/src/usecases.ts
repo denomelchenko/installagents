@@ -459,7 +459,7 @@ export async function remove(
 
   // Every destination is validated before the first delete, so a refused name cannot leave a
   // half-removal behind.
-  const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];
+  const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
   for (const id of narrowed) {
     const adapter = byId(id);
     if (!adapter) continue;
@@ -475,11 +475,21 @@ export async function remove(
       // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
       // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
       const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
-      const recordDigest = committed?.digest ?? (existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null);
-      if (existsSync(dest) && recordDigest === null) {
-        return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+      let recordDigest = committed?.digest ?? null;
+      let unreadableCause: string | null = null;
+      if (!committed && existsSync(dest)) {
+        try {
+          recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
+        } catch (error) {
+          if (!(error instanceof StoreError)) throw error;
+          unreadableCause = error.message;
+        }
       }
-      destinations.push({ adapter, target, dest });
+      if (existsSync(dest) && recordDigest === null) {
+        const line = `not ours: ${dest} is not a destination the hub recorded`;
+        return { code: EXIT.needsHuman, lines: unreadableCause ? [`${line}: ${unreadableCause}`] : [line] };
+      }
+      destinations.push({ adapter, target, dest, recordDigest });
     }
   }
   // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact never
@@ -491,9 +501,7 @@ export async function remove(
       return new Set<string>();
     }
   })();
-  for (const { dest } of destinations) {
-    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
-    const recordDigest = committed?.digest ?? (existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null);
+  for (const { dest, recordDigest } of destinations) {
     const verdict = canReplaceWithoutForce(recordDigest, dest, entry.digest, force, removingByDigest);
     lines.push(...verdict.lines);
     if (!verdict.ok) return { code: EXIT.needsHuman, lines };

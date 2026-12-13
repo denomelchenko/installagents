@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { installArtifact } from "../src/usecases.js";
+import { installArtifact, remove } from "../src/usecases.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -48,5 +48,29 @@ describe("installArtifact", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === "demo")).toBe(true);
+  });
+});
+
+describe("remove", () => {
+  // I-1 (D-79 review): an unrecorded unreadable destination must answer the refusal as a
+  // Decision, not throw the StoreError out of the use case - MCP callers see the throw.
+  it("returns needsHuman instead of throwing for an unrecorded unreadable destination", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+    });
+    expect(installed.code).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    writeFileSync(join(dest, "big.bin"), "");
+    truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
+    rmSync(join(w.home, ".installagents", "state.json"), { force: true });
+    const answer = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    const out = answer.lines.join("\n");
+    expect(out).toContain("not ours:");
+    expect(out).toContain(dest);
+    expect(out).toMatch(/larger than/);
+    expect(existsSync(dest)).toBe(true);
   });
 });
