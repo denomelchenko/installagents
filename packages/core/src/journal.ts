@@ -7,7 +7,9 @@ import { lockPath, readState, statePath, stateRoot, type StateRecord, type Surfa
 
 /**
  * The journal (A3.3): one line per committed write, beside `state.json` and `lock.json`, and the reader
- * that hands the trail back, refuses a damaged one, and closes the one gap a kill can leave.
+ * that hands the trail back, refuses a damaged one, and closes the one gap a kill can leave. The append
+ * is durable against process death; `fsyncSync` on darwin is not `F_FULLFSYNC`, so no power-loss claim
+ * is made (D-112).
  *
  * The file is not state. `state.json` is what the hub believes; the journal is the trail of how it got
  * there, so deleting it loses history and never ownership. One object per line, oldest first, so file
@@ -206,9 +208,22 @@ function tail(path: string, scope: Scope): Tail {
   }
 }
 
-/** `writeAtomic` fsyncs its directory after the rename; a journal's creation and rotation are dirent changes too. */
-function fsyncDir(root: string): void {
-  try { const fd = openSync(dirname(root), "r"); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* a directory a platform will not open is not a failure the verb owns */ }
+/**
+ * `writeAtomic` fsyncs its directory after the rename; a journal's creation and rotation are dirent
+ * changes too. The argument is the directory itself (D-112): rotation syncs the state root, the append
+ * syncs the state root (`dirname(path)`), and creation syncs the parent once. Only a platform that will
+ * not open a directory fd is tolerated (EPERM/ENOTSUP/EINVAL); anything else propagates into the
+ * caller's JournalError — a refusing filesystem must not become a silent durability claim. fsyncSync on
+ * darwin is not F_FULLFSYNC, so what this buys is process death, not power loss.
+ */
+function fsyncDir(dir: string): void {
+  let fd: number;
+  try { fd = openSync(dir, "r"); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EPERM" || code === "ENOTSUP" || code === "EINVAL") return;
+    throw error;
+  }
+  try { fsyncSync(fd); } finally { closeSync(fd); }
 }
 
 /**
@@ -243,7 +258,9 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
   if (event.verb === "refusal" && !existsSync(root)) return null;
   try {
     assertNoLink(path);   // the guard `state.json` gets: a link at this name is a second door
+    const freshRoot = !existsSync(root);
     privateDir(root);
+    if (freshRoot) fsyncDir(dirname(root));   // D-112: the root's own entry, once, at creation
     const end = tail(path, scope);
     // A refusal appends without the writer lock, so it cannot cut, rotate or repair: it meets a torn
     // tail, keeps its own line out of the file rather than welding it on, and the next locked verb fixes
@@ -278,7 +295,7 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     }
     const fd = openSync(path, constants.O_RDWR | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
     try { writeSync(fd, line); fsyncSync(fd); } finally { closeSync(fd); }
-    fsyncDir(path);
+    fsyncDir(dirname(path));
     privateFile(path);
   } catch (error) {
     // §3.2: the verb exits 5 with this one sentence, and the state is already committed. The path and
