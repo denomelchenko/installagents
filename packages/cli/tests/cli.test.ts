@@ -80,6 +80,31 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(lock.entries.some((e) => e.name === w.name)).toBe(false);   // a full removal drops the entry
   });
 
+  // D-98: a dematerialize that throws on the second destination must restore the first
+  // (bytes and ownership record) before the refusal sentence, as the mcp_server branch already
+  // does. The second destination's directory is made read-only after install, so its rm throws
+  // mid-removal; the first destination is the earlier one in entry.targets order.
+  it("restores the first destination when the second removal throws (D-98)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    const codexBase = join(w.home, ".agents", "skills");
+    chmodSync(codexBase, 0o500);
+    try {
+      w.lines = [];
+      expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    } finally {
+      chmodSync(codexBase, 0o700);
+    }
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);   // restored: bytes are back
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);    // the thrower never lost its copy
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(lock.entries.some((e) => e.name === w.name)).toBe(true);   // the entry was never dropped
+    w.lines = [];
+    expect(await runCli(["verify", w.name], deps(w))).toBe(EXIT.clean);   // ownership record intact: verify calls it ours
+  });
+
   it("remove --target refuses a harness the lock does not name (D-100)", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

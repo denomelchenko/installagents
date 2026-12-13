@@ -526,13 +526,56 @@ export async function remove(
   try {
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      for (const { adapter, target, dest } of destinations) {
-        if (existsSync(dest)) await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-        forgetTarget(statePath(surface, scope), dest);
-      }
-      for (const path of stale) {
-        rmSync(path, { recursive: true, force: true });
-        forgetTarget(statePath(surface, scope), path);
+      // D-98: each destination is restored before the refusal is answered, the same shape the
+      // mcp_server branch (removeServer) has always had. The store record rebuilds the bytes
+      // (dematerialize is an rm, so the bytes are gone the moment it returns), and the
+      // ownership record is re-committed after the bytes are back, so a restored destination
+      // still reads as ours. A destination with no record to rebuild from cannot be restored:
+      // its path is named in lost and the throw sentence carries it, rather than a silent
+      // half-removal pretending the whole removal failed cleanly.
+      const undone: Array<() => Promise<void>> = [];
+      const lost: string[] = [];
+      try {
+        for (const { adapter, target, dest } of destinations) {
+          if (existsSync(dest)) {
+            // Registered before the delete: a dematerialize that throws partway may already
+            // have taken some files, and this destination then needs its restore too.
+            undone.push(async () => {
+              const store = new Store(join(stateRoot(surface, scope), "store"));
+              const files = replay(store, entry.digest);
+              if (!files) { lost.push(dest); return; }
+              try { rmSync(dest, { recursive: true, force: true }); } catch { /* a read-only parent leaves the directory; the files are rewritten in place below */ }
+              await adapter.materialize({ name, files, digest: entry.digest }, target);
+              const sp = statePath(surface, scope);
+              recordIntent(sp, dest, entry.digest);
+              commitIntent(sp, dest, entry.digest);
+            });
+            await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
+          }
+          forgetTarget(statePath(surface, scope), dest);
+          undone.push(async () => {
+            const sp = statePath(surface, scope);
+            recordIntent(sp, dest, entry.digest);
+            commitIntent(sp, dest, entry.digest);
+          });
+        }
+        for (const path of stale) {
+          rmSync(path, { recursive: true, force: true });
+          forgetTarget(statePath(surface, scope), path);
+          undone.push(async () => {
+            const sp = statePath(surface, scope);
+            const st = readState(sp);
+            if (!st) return;
+            writeState(sp, { version: 1, records: [...st.records.filter((r) => r.target !== path), { target: path, digest: entry.digest, state: "committed", at: new Date().toISOString() }] });
+          });
+        }
+      } catch (error) {
+        for (const undo of undone.reverse()) { try { await undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        if (lost.length) lines.push("could not restore: " + lost.join(", "));
+        // A raw fs error (EACCES from rm) is not a named refusal, so the catch below would rethrow
+        // it as a defect stack; the removal already failed and the undo already ran, so phrase it.
+        if (exitFor(error) === null && error instanceof Error) throw new StoreError(error.message + (lost.length ? "; could not restore: " + lost.join(", ") : ""));
+        throw error;
       }
       // C2.2: the entries are read again under the lock.
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
