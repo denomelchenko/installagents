@@ -147,6 +147,8 @@ const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const TAIL = 4096;
 
 interface Tail {
+  /** Size `tail()` stat'ed: the truncate re-stats against it, so a size that moved skips the cut (D-111). */
+  size?: number;
   /** `at` of the newest line, when the tail holds one — a torn fragment counts when it parses. */
   lastAt?: string;
   /** Byte length to keep: set when the file ends in a fragment a crash left. */
@@ -194,6 +196,7 @@ function tail(path: string, scope: Scope): Tail {
     const whole = fragment !== "" && parses(fragment, scope);
     const lastAt = atOf(whole ? fragment : closed);
     return {
+      size,
       lastAt,
       keep: keep === size || whole ? undefined : keep,
       closeWithLf: whole,
@@ -252,7 +255,10 @@ export function appendEvent(surface: Surface, scope: Scope, write: JournalWrite)
     // being welded to this line, which would move the damage into the middle of the file for good.
     if (end.keep !== undefined) {
       const cut = openSync(path, "r+");
-      try { ftruncateSync(cut, end.keep); } finally { closeSync(cut); }
+      // D-111: the read and the cut are two syscalls and another writer is free between them — re-stat
+      // and skip when the size moved; the next locked verb cuts what is left. The same guard keeps a
+      // rotated-and-recreated shorter file from being zero-extended.
+      try { if (end.size === undefined || fstatSync(cut).size === end.size) ftruncateSync(cut, end.keep); } finally { closeSync(cut); }
     }
     // A whole line the crash never closed gets the newline it is owed *in its own file*, before any
     // rename. Writing it after the rotation put a leading blank line in the fresh file, which the reader
