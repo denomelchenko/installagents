@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, writeAtomic } from "../src/store.js";
+import { Store, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, treeDigest, writeAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
 // factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
@@ -352,3 +352,59 @@ describe("writeAtomic durability (C2.9)", () => {
     expect(readFileSync(path, "utf8")).toBe("previous");
   });
 });
+
+describe("canReplaceWithoutForce", () => {
+  const digestOf = (content: string) => treeDigest([{ path: "SKILL.md", mode: "file", content: bytes(content) }]);
+  const installed = (content: string) => {
+    const dest = mkdtempSync(join(tmpdir(), "owned-"));
+    writeFileSync(join(dest, "SKILL.md"), content);
+    return dest;
+  };
+
+  it("canReplaceWithoutForce: a record digest that still matches the disk needs no force", () => {
+    const dest = installed("ours");
+    expect(canReplaceWithoutForce(digestOf("ours"), dest, digestOf("next"), false)).toEqual({ ok: true, lines: [] });
+  });
+
+  it("canReplaceWithoutForce: foreign bytes over an installed copy are refused without force", () => {
+    const dest = installed("ours");
+    writeFileSync(join(dest, "SKILL.md"), "foreign");
+    const verdict = canReplaceWithoutForce(digestOf("ours"), dest, digestOf("next"), false);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.lines).toHaveLength(1);
+    expect(verdict.lines[0]).toContain(dest);
+    expect(verdict.lines[0]).toContain("--force");
+  });
+
+  it("canReplaceWithoutForce: no record and the disk already holds the new bytes needs no force", () => {
+    const dest = installed("same");
+    expect(canReplaceWithoutForce(null, dest, digestOf("same"), false)).toEqual({ ok: true, lines: [] });
+  });
+
+  it("canReplaceWithoutForce: no record and foreign bytes need force, and force names the count", () => {
+    const dest = installed("foreign");
+    const refused = canReplaceWithoutForce(null, dest, digestOf("next"), false);
+    expect(refused.ok).toBe(false);
+    expect(refused.lines[0]).toContain(dest);
+    const forced = canReplaceWithoutForce(null, dest, digestOf("next"), true);
+    expect(forced.ok).toBe(true);
+    expect(forced.lines).toHaveLength(1);
+    expect(forced.lines[0]).toContain("replacing " + dest);
+    expect(forced.lines[0]).toContain("1 file(s)");
+  });
+
+  it("canReplaceWithoutForce: a missing destination needs no force", () => {
+    const dest = join(mkdtempSync(join(tmpdir(), "owned-")), "absent");
+    expect(canReplaceWithoutForce(null, dest, digestOf("next"), false)).toEqual({ ok: true, lines: [] });
+  });
+
+  it("canReplaceWithoutForce: an owned set covering every present path replaces without force", () => {
+    const dest = installed("ours");
+    writeFileSync(join(dest, "SKILL.md"), "edited");
+    const verdict = canReplaceWithoutForce(digestOf("ours"), dest, digestOf("next"), false, new Set(["SKILL.md"]));
+    expect(verdict.ok).toBe(true);
+    expect(verdict.lines).toHaveLength(1);
+    expect(verdict.lines[0]).toContain("replacing " + dest + ": 1 file(s) that differ from the copy this write makes");
+  });
+});
+

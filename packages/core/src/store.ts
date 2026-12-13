@@ -136,7 +136,52 @@ export function assertOwnedTarget(
   };
 }
 
-/** One digest for a tree, used by install and by every reader of the installed copy. */
+
+/**
+ * The owner fingerprint (D-79): whether the destination may be replaced without --force when the
+ * record is the only proof of ownership, a committed record whose digest still matches the bytes
+ * on disk, or bytes that are already the ones about to be written. The disk is read here, never
+ * trusted from a caller, so a record naming bytes somebody else wrote grants nothing.
+ */
+export function canReplaceWithoutForce(
+  recordDigest: string | null,
+  dest: string,
+  newDigest: string,
+  force: boolean,
+  owned?: ReadonlySet<string>,
+): { ok: boolean; lines: string[] } {
+  if (!existsSync(dest)) return { ok: true, lines: [] };
+  let present: TreeFile[];
+  try {
+    present = readTree(dest, TREE_CEILING);
+  } catch (error) {
+    // D-97: an unreadable destination is not an absent one; same handling as assertOwnedTarget.
+    if (!(error instanceof StoreError)) throw error;
+    const cause = error.message;
+    if (/it is larger than/.test(cause)) {
+      return { ok: true, lines: [`replacing ${dest}: it could not be read whole (${cause})`] };
+    }
+    if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
+    return {
+      ok: false,
+      lines: [`refused: ${dest} cannot be read, so the hub cannot prove it is ours: ${cause}; pass --force to replace it anyway`],
+    };
+  }
+  if (present.length === 0) return { ok: true, lines: [] };
+  const diskDigest = treeDigest(present);
+  if ((recordDigest !== null && recordDigest === diskDigest) || diskDigest === newDigest) return { ok: true, lines: [] };
+  const ours = owned ? present.every((f) => owned.has(f.path)) : false;
+  if (!ours && !force) {
+    return { ok: false, lines: [`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`] };
+  }
+  return {
+    ok: true,
+    lines: [ours
+      ? `replacing ${dest}: ${present.length} file(s) that differ from the copy this write makes`
+      : `replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`],
+  };
+}
+undefined
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
