@@ -10,6 +10,7 @@ import {
   matrixTable,
   notice,
   pageHeader,
+  repairTable,
   section,
   type Depth,
   type LayoutOptions,
@@ -213,6 +214,26 @@ describe("components", () => {
     const html = matrixTable([matrixRow("dsh", "structurally-compatible")], { caption: "c", mode: "served" });
     expect(html.match(/<th[\s>]/g)).toHaveLength(5);
     expect(cellsOf(html)[0]).toHaveLength(5);
+  });
+
+  // D-79 (ticket 03 tail): the Next-step cell recommends the force form only where the row
+  // cannot prove ownership (foreign or unreadable); a hub drift row keeps the install command.
+  it("advises --force in the repair table only where ownership is unproven (D-79)", () => {
+    const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const };
+    const foreign = { ...hubDrift, name: "foreign", origin: "foreign" as const };
+    const unreadable = { ...hubDrift, name: "unreadable", state: "unreadable" as const, reason: "cannot read it" };
+    const html = repairTable([hubDrift, foreign, unreadable], { caption: "c" });
+    const cells = cellsOf(html);
+    const nextStepOf = (name: string) => cells.find((c) => c[0]!.includes(name))![4]!;
+
+    expect(nextStepOf("demo")).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(nextStepOf("demo")).not.toContain("--force");
+    expect(nextStepOf("foreign")).toContain("repair foreign --confirm --force");
+    expect(nextStepOf("foreign")).toContain("cannot prove");
+    expect(nextStepOf("unreadable")).toContain("repair unreadable --confirm --force");
+    expect(nextStepOf("unreadable")).toContain("cannot prove");
+    expect(html.match(/<th[\s>]/g)).toHaveLength(5);
+    for (const row of cells) expect(row).toHaveLength(5);
   });
 });
 

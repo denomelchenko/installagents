@@ -205,7 +205,42 @@ export function diagnose(
   for (const path of interrupted) lines.push(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
   const bad = rows.filter((r) => failingState(r.state));
   if (!bad.length && !stale.length && !interrupted.length && !findings) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
-  for (const r of bad) lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${r.scope === "project" ? " --project" : ""}`);
+  // D-79 (ticket 03 tail): a bare repair is advised only where bare repair would actually run.
+  // Origin and state alone do not prove that: a committed record keeps the row hub/drift even for
+  // a directory swapped in after the install, and bare repair refuses bytes somebody else wrote.
+  // So a hub directory row stands or falls by the owner fingerprint itself, asked with the
+  // committed record digest, the lock digest and the repairing path set - the same inputs repair
+  // passes. An edited copy of ours stays bare through the fingerprint's owned branch (D-31); a
+  // swapped or gained-file destination does not. Config rows keep the row's own two facts, and a
+  // row the lock does not name falls back to them too.
+  // ponytail: one destination read per bad row, here only; a shared helper if a third surface needs it.
+  const committedDigest = (target: string): string | null => {
+    for (const which of ["user", "project"] as const) {
+      const record = roots.states[which]?.records.find((x) => x.target === target && x.state === "committed");
+      if (record) return record.digest;
+    }
+    return null;
+  };
+  const provable = (r: MatrixRow): boolean => {
+    if (r.origin !== "hub" || r.state === "unreadable") return false;
+    if (r.kind === "mcp_server" || !r.path) return true;
+    const scope = r.scope ?? "user";
+    const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
+    if (!digest) return true;
+    let record: TreeRecord | null;
+    try { record = readTreeRecordAt(join(stateRoot(surface, scope), "store"), digest); } catch { return true; }
+    if (!record) return true;
+    try {
+      return canReplaceWithoutForce(committedDigest(r.path), r.path, digest, false, new Set(record.map((f) => f.path))).ok;
+    } catch {
+      return false;
+    }
+  };
+  for (const r of bad) {
+    const proven = provable(r);
+    lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`);
+    if (!proven) lines.push(`cannot prove ${r.path || r.name} is ours - the hub cannot prove the destination is its own; --force replaces it anyway`);
+  }
   // D-103: a pass whose only finding is a temp file answered 1 (`missing`), and nothing was missing.
   // A finding is something to act on, which is the code `drift` already means for temp and stale.
   return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };

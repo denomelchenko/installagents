@@ -93,6 +93,16 @@ describe("catalogue, doctor and the page functions", () => {
     expect(doctorPage([{ ...row, name: "clean", state: "copy" }])).toContain("Nothing to repair");
   });
 
+  // D-79 (ticket 03 tail): the served doctor page carries the same advice as the CLI - the
+  // force form where the row cannot prove ownership, the install form for a hub drift row.
+  it("advises --force on the doctor page only where ownership is unproven (D-79)", () => {
+    const html = doctorPage([row, { ...row, name: "other", origin: "foreign" as const }]);
+    expect(html).toContain("repair other --confirm --force");
+    expect(html).toContain("cannot prove");
+    expect(html).not.toContain("repair demo --confirm");
+    expect(html).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+  });
+
   // D-11, answered "delete": the page functions are the whole surface. The six page cases above are
   // what it certifies, so this checks the absence instead of re-testing them through a dispatcher that
   // existed only for tests (Phase B plan, Task 7, Step 2).

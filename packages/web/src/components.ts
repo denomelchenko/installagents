@@ -481,7 +481,12 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
   });
 }
 
-/** The doctor table: repair rows only, and the last column carries the command that repairs one. */
+/**
+ * The doctor table: repair rows only, and the last column carries the command that repairs one.
+ * A row whose origin is foreign or whose state is unreadable cannot prove the destination is the
+ * hub's, so its cell carries the repair force form and says so; a provable hub row keeps the
+ * install command it carried before (D-79, ticket 03 tail).
+ */
 export function repairTable(rows: readonly MatrixRow[], o: { caption: string }): string {
   const body = [...rows]
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.harness.localeCompare(b.harness))
@@ -491,7 +496,7 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
 <td>${esc(r.harness)}</td>
 <td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
 <td class="path">${pathCell(r, "served")}</td>
-<td class="path">${dataValue(installCommand([r.harness]))}</td>
+<td class="path">${r.origin === "hub" && r.state !== "unreadable" ? dataValue(installCommand([r.harness])) : dataValue(`run repair ${r.name} --confirm --force; cannot prove ${r.path || r.name} is ours`)}</td>
 </tr>`,
     )
     .join("\n");

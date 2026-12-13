@@ -1153,6 +1153,29 @@ describe("cli", () => {
     expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
   });
 
+  // D-79 (ticket 03 tail): a swapped destination still carries the committed record's name, so
+  // the row reads hub/drift - but the bytes are not the hub's, and bare repair refuses them.
+  // Doctor must advise the force form there, and say it cannot prove the destination is its own.
+  it("diagnose advises --force where the hub cannot prove the destination (D-79)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    const advice = w.lines.find((l) => l.includes("run repair"))!;
+    expect(advice).toBe(`drift: ${w.name} @ codex - run repair ${w.name} --confirm --force`);
+    const out = w.lines.join("\n");
+    expect(out).toContain(dest);
+    expect(out).toContain("cannot prove");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(dest, "OWNER.md"))).toBe(false);
+  });
+
   // Finding 9: `doctor` told the operator to "reinstall to repair", which needs the source the
   // damaged destination was installed from. Once that source is gone the advice cannot be followed,
   // so the hub replays the tree it stored instead and `doctor` names the verb that exists.

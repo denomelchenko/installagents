@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { installArtifact, remove } from "../src/usecases.js";
+import { diagnose, installArtifact, readRoots, remove } from "../src/usecases.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -72,5 +72,43 @@ describe("remove", () => {
     expect(out).toContain(dest);
     expect(out).toMatch(/larger than/);
     expect(existsSync(dest)).toBe(true);
+  });
+});
+
+describe("diagnose", () => {
+  // D-79 (ticket 03 tail): the row reads hub/drift for a swapped destination (the committed
+  // record still names it), but the bytes are not the hub's, so the bare form cannot stand.
+  it("advises --force where the hub cannot prove the destination (D-79)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+    });
+    expect(installed.code).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(answer.code).toBe(EXIT.drift);
+    const out = answer.lines.join("\n");
+    expect(out).toContain("run repair demo --confirm --force");
+    expect(out).toContain(dest);
+    expect(out).toContain("cannot prove");
+  });
+
+  it("keeps the bare advice for a hub copy whose recorded file was edited (D-79)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+    });
+    expect(installed.code).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "# edited");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain("run repair demo --confirm\n");
+    expect(out).not.toContain("--force");
+    expect(out).not.toContain("cannot prove");
   });
 });
