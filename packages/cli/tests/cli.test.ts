@@ -823,6 +823,27 @@ describe("cli", () => {
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
   });
 
+  // D-79 (ticket 03): the committed record alone no longer opens the door - the disk digest
+  // decides. A swapped destination refuses with exit 2 before any write; --force replaces it and
+  // prints the cost.
+  it("refuses install when disk bytes are foreign though the record says hub", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
+    expect(w.lines.some((line) => line.includes(`conflict: ${dest} is not a destination the hub recorded`))).toBe(true);
+    expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.some((line) => line.includes(`replacing ${dest}: 1 file`))).toBe(true);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(dest, "OWNER.md"))).toBe(false);
+  });
+
   it("refuses to install over a swapped destination instead of replacing it", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -832,7 +853,7 @@ describe("cli", () => {
     writeFileSync(join(dest, "OWNER.md"), "mine");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
-    expect(w.lines.join("\n")).toContain("holds files the hub never wrote");
+    expect(w.lines.join("\n")).toContain(`conflict: ${dest} is not a destination the hub recorded`);
     expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine");
   });
 

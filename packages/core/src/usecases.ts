@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } f
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertOwnedTarget, canReplaceWithoutForce, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, canReplaceWithoutForce, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { readMetadata, readStoredServer, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -11,7 +11,7 @@ import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, 
 import { GrantError, canonical, type Grant } from "./grant.js";
 import { appendEvent, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, ownership, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
+import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
 
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -244,12 +244,25 @@ export function findBlockingDest(
   lock: Lockfile,
   state: UserState | null,
   newDigest: string,
+  force: boolean,
+  owned: ReadonlySet<string>,
 ): { dest: string; id: string } | null {
   for (const { dest, id } of dests) {
     if (!existsSync(dest)) continue;
-    if (ownership(state, dest) === "hub") continue;
-    const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
-    if (!previous) return { dest, id };
+    // D-79: the record alone no longer opens the door; the predicate reads the disk itself, with
+    // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
+    // installs and a swapped destination still refuses.
+    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+    if (!committed) {
+      const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
+      if (!previous) return { dest, id };
+      let vouched = false;
+      try { vouched = treeDigest(readTree(dest, TREE_CEILING)) === newDigest; } catch { vouched = false; }
+      if (vouched) continue;
+      if (!canReplaceWithoutForce(null, dest, newDigest, force, owned).ok) return { dest, id };
+      continue;
+    }
+    if (!canReplaceWithoutForce(committed.digest, dest, newDigest, force, owned).ok) return { dest, id };
   }
   return null;
 }
@@ -460,9 +473,10 @@ export async function remove(
       }
       // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
       // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
-      const recorded = ownership(state, dest) === "hub";
-      const matchesLock = !recorded && existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest;
-      if (existsSync(dest) && !recorded && !matchesLock) {
+      // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
+      const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+      const recordDigest = committed?.digest ?? (existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null);
+      if (existsSync(dest) && recordDigest === null) {
         return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
       }
       destinations.push({ adapter, target, dest });
@@ -478,7 +492,9 @@ export async function remove(
     }
   })();
   for (const { dest } of destinations) {
-    const verdict = assertOwnedTarget(dest, entry.digest, force, removingByDigest);
+    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+    const recordDigest = committed?.digest ?? (existsSync(dest) && treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null);
+    const verdict = canReplaceWithoutForce(recordDigest, dest, entry.digest, force, removingByDigest);
     lines.push(...verdict.lines);
     if (!verdict.ok) return { code: EXIT.needsHuman, lines };
   }
@@ -712,12 +728,15 @@ export async function installArtifact(
         return { code: EXIT.conflict, lines };
       }
       const state = readState(statePath(surface, scope));
+      const installing = new Set(files.map((f) => f.path));
       // Decide before writing anything: one conflicting destination means none of them move.
       const blocked = findBlockingDest(
         planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
         current,
         state,
         digest,
+        force,
+        installing,
       );
       if (blocked) {
         lines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
@@ -725,9 +744,9 @@ export async function installArtifact(
         return { code: EXIT.conflict, lines };
       }
       // C2.1: a recorded destination is not a permission to overwrite its contents.
-      const installing = new Set(files.map((f) => f.path));
       for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
-        const verdict = assertOwnedTarget(dest, digest, force, installing);
+        const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+        const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, installing);
         lines.push(...verdict.lines);
         if (!verdict.ok) return { code: EXIT.conflict, lines };
       }
