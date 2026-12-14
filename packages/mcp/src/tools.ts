@@ -178,7 +178,7 @@ export function createHubTools(deps: HubDeps) {
         // D-136: a file (or a missing path) answers the CLI's sentence, not an ENOTDIR from the tree read.
         if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { ok: false, exit: EXIT.needsHuman, data: { error: "install requires an existing directory" }, lines: ["install requires an existing directory"] };
         const targets = String(args["target"] ?? "");
-        const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
+        const ids = [...new Set(targets.split(",").map((s) => s.trim()).filter(Boolean))];  // D-146: one harness once, in preview, journal and success alike
         // S1.12: the caller names the harness; a default would write into one nobody named.
         if (!ids.length) {
           const error = `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
@@ -224,7 +224,7 @@ export function createHubTools(deps: HubDeps) {
           // The CLI writes this line inside the use case's own door; a tool that stops at its outer
           // door writes it here, or the trail would say the hub is never refused over MCP.
           appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer, grantAt(scope)) };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { path: dir, target: ids.join(","), ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer, grantAt(scope)) };
         }
         // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
         // and the undo of a failed write live inside them, and each one's own door re-asks with the
@@ -241,7 +241,7 @@ export function createHubTools(deps: HubDeps) {
         if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
-          ? { ok: true, exit: decision.code, data: { installed: dir, targets, scope }, lines }
+          ? { ok: true, exit: decision.code, data: { installed: dir, targets: ids.join(","), scope }, lines }
           // D-134: data.error carries the worded refusal lines, as hub_verify/hub_doctor join theirs,
           // never a bare `install exited N` beside the sentence that explains it.
           : { ok: false, exit: decision.code, data: { error: lines.join("; ") || `install exited ${decision.code}` }, lines };

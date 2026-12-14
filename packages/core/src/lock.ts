@@ -41,6 +41,7 @@ export function readLock(path: string): Lockfile | null {
       throw new LockError(`cannot read the lock at ${path}: an entry is missing name, digest or targets`);
     }
     assertArtifactName(entry.name, "lock");
+    entry.targets = [...new Set(entry.targets)];  // D-146: a hand-edited duplicate never propagates
   }
   return lock as Lockfile;
 }

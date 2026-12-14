@@ -72,14 +72,15 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
   const manifest = files.find((f) => f.path === "manifest.json" && f.mode === "file");
   if (!manifest) return { kind: "skill", server: null };
   const body = new TextDecoder().decode(manifest.content);
-  let raw: unknown;
-  // D-143: a manifest that exists but is not JSON is a refusal naming it, never a silent skill.
-  try { raw = JSON.parse(body); } catch { throw new ManifestError("manifest.json is not valid JSON"); }
-  if (!raw || typeof raw !== "object" || (raw as { kind?: unknown }).kind !== "mcp_server") {
-    try { return { kind: parseManifest(body).kind, server: null }; } catch { return { kind: "skill", server: null }; }
+  let parsed: Manifest;
+  // D-144/D-145: a manifest that exists and fails to parse is a refusal naming manifest.json
+  // with the parse reason, never a silent skill install of the wrong artifact kind.
+  try { parsed = parseManifest(body); } catch (e) {
+    const reason = e instanceof ManifestError ? e.message.replace(/^manifest /, "") : "is not valid JSON";
+    throw new ManifestError(e instanceof ManifestError && e.message === "manifest is not valid JSON" ? "manifest.json is not valid JSON" : `manifest.json ${reason}`);
   }
-  const parsed = parseManifest(body);
-  if (!parsed.server) throw new ManifestError("an mcp_server manifest requires server.command");
+  if (parsed.kind !== "mcp_server") return { kind: parsed.kind, server: null };
+  if (!parsed.server) throw new ManifestError("manifest.json requires server.command");
   return { kind: "mcp_server", server: parsed.server };
 }
 

@@ -225,14 +225,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         return EXIT.needsHuman;
       }
       // S1.12: a grant covers the harnesses the person names, and a default covers one they did not.
-      const targets = (flag("--targets") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const targets = [...new Set((flag("--targets") ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
       if (!targets.length) {
         deps.out(`authorize requires --targets: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
         return EXIT.needsHuman;
       }
       const unknownTarget = targets.filter((id) => !adapterById(id));
       if (unknownTarget.length) { deps.out(`unknown harness: ${unknownTarget.join(",")}`); return EXIT.needsHuman; }
-      const operations = (flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean);
+      const operations = [...new Set((flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean))];
       const unknownOperation = operations.filter((op) => !(WRITE_VERBS as readonly string[]).includes(op));
       if (unknownOperation.length) {
         deps.out(`unknown operation: ${unknownOperation.join(",")}; writing verbs are ${WRITE_VERBS.join(", ")}`);

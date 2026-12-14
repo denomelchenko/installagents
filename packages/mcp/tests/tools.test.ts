@@ -1095,6 +1095,56 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(cliLines.some((line) => line === error)).toBe(true);
   });
 
+// D-144 (C-1): a valid-JSON wrong-shape manifest refuses, never installs as a skill.
+  // D-145 (C-2): the refusal names manifest.json.
+  it("refuses a wrong-shape manifest on install and update (D-144, D-145)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    writeFileSync(join(w.skill, "manifest.json"), "[]");
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(installed.ok).toBe(false); expect(installed.exit).toBe(EXIT.needsHuman);
+    expect(installed.lines.join("\n")).toContain("manifest.json");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    rmSync(join(w.skill, "manifest.json"));
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({ kind: "skill", name: w.name }));
+    const updated = await hub.call("hub_update", { name: w.name });
+    expect(updated.ok).toBe(false); expect(updated.exit).toBe(EXIT.needsHuman);
+    expect(updated.lines.join("\n")).toContain("manifest.json");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  // D-146 (C-3/C-5): duplicate targets dedupe in MCP preview/authorize/journal and
+  // from a hand-edited lock; success data.targets is the deduped list.
+  it("dedupes duplicate targets in preview and from the lock (D-146)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const preview = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
+    expect(preview.ok).toBe(false); expect(preview.exit).toBe(EXIT.needsHuman);
+    const data = preview.data as { authorize?: string; preview?: { targets?: string[]; target?: string } };
+    expect(data.preview?.targets).toEqual(["codex"]);
+    expect(data.authorize).toContain("--targets codex");
+    expect(data.authorize).not.toContain("codex,codex");
+    const journal = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8");
+    expect(journal).not.toContain("codex,codex");
+    grantFor(w.home, [w.skill]);
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
+    expect(installed.ok).toBe(true);
+    expect((installed.data as { targets: string }).targets).toBe("codex");
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["codex", "codex"];
+    writeFileSync(lockFile, JSON.stringify(lock));
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(false);
+    expect((removed.data as { preview?: { targets?: string[] } }).preview?.targets).toEqual(["codex"]);
+  });
+
   // D-133 (C-3/C-4): MCP previews carry the grant-refused reason line the CLI prints when the
   // door refused on a grant axis, the install preview data carries reason like remove/update,
   // and the repair explicit-scope sentence stays the MCP-worded guard (core repair knows one
