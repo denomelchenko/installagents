@@ -47,6 +47,12 @@ export interface MatrixRow {
    * more artifact row, not a new column (docs/DESIGN.md 8.2).
    */
   kind?: LockEntry["kind"];
+  /**
+   * buildMatrix sets it only where ownership is hub AND the disk digest matches the lock
+   * digest: the row a bare repair may replace. Absent on every other row buildMatrix emits,
+   * and on hand-built rows, so a surface must not read absence as proof.
+   */
+  proven?: boolean;
 }
 export interface LockLike { entries: { name: string; digest: string; targets: string[]; kind?: LockEntry["kind"] }[] }
 
@@ -130,7 +136,7 @@ export function buildMatrix(
                   : digest === entry.digest
                     ? "copy"
                     : "drift";
-          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, ...(reason ? { reason } : {}), conformance: adapter.conformance, kind: entry?.kind });
+          rows.push({ name, harness: adapter.id, path, state, origin: owned ? "hub" : "foreign", scope, ...(reason ? { reason } : {}), ...(owned && entry && digest === entry.digest ? { proven: true } : {}), conformance: adapter.conformance, kind: entry?.kind });
         }
       }
     }

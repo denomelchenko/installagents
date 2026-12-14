@@ -99,8 +99,11 @@ describe("catalogue, doctor and the page functions", () => {
     const html = doctorPage([row, { ...row, name: "other", origin: "foreign" as const }]);
     expect(html).toContain("repair other --confirm --force");
     expect(html).toContain("cannot prove");
-    expect(html).not.toContain("repair demo --confirm");
-    expect(html).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(html).toContain("repair demo --confirm --force");
+    expect(html).not.toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    const proven = doctorPage([{ ...row, proven: true }]);
+    expect(proven).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(proven).not.toContain("--force");
   });
 
   // D-11, answered "delete": the page functions are the whole surface. The six page cases above are

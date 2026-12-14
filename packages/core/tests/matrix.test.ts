@@ -50,6 +50,21 @@ describe("buildMatrix", () => {
     writeFileSync(join(dir, "SKILL.md"), "# changed");
     expect(buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!.state).toBe("drift");
   });
+  // [fix-wave FIX3] proven is true only when ownership is hub AND digest matches the store
+  // record - the same computation diagnose uses; a drifted bytes row is never proven.
+  it("marks proven only where the disk digest matches the lock digest", () => {
+    const home = seed();
+    const dir = join(home, ".agents", "skills", "foreign");
+    const digest = treeDigest(readTree(dir));
+    const lock = { entries: [{ name: "foreign", digest, targets: ["codex"] }] };
+    const row = buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!;
+    expect(row.proven).toBe(true);
+    writeFileSync(join(dir, "SKILL.md"), "# changed");
+    const drifted = buildMatrix(adapters, { home, locks: { user: lock, project: null } }).find((r) => r.name === "foreign")!;
+    expect(drifted.state).toBe("drift");
+    expect(drifted.proven).toBeUndefined();
+  });
+
   it("detects a symlinked target", () => {
     const home = seed();
     mkdirSync(join(home, ".claude", "skills"), { recursive: true });

@@ -224,17 +224,21 @@ describe("components", () => {
   });
 
   // D-79 (ticket 03 tail): the Next-step cell recommends the force form only where the row
-  // cannot prove ownership (foreign or unreadable); a hub drift row keeps the install command.
+  // cannot prove ownership (foreign, unreadable, or hub-owned bytes the lock does not match);
+  // a proven hub row keeps the install command.
   it("advises --force in the repair table only where ownership is unproven (D-79)", () => {
-    const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const };
-    const foreign = { ...hubDrift, name: "foreign", origin: "foreign" as const };
-    const unreadable = { ...hubDrift, name: "unreadable", state: "unreadable" as const, reason: "cannot read it" };
-    const html = repairTable([hubDrift, foreign, unreadable], { caption: "c" });
+    const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const, proven: true };
+    const swapped = { ...hubDrift, name: "swapped", proven: undefined };
+    const foreign = { ...hubDrift, name: "foreign", origin: "foreign" as const, proven: undefined };
+    const unreadable = { ...hubDrift, name: "unreadable", state: "unreadable" as const, reason: "cannot read it", proven: undefined };
+    const html = repairTable([hubDrift, swapped, foreign, unreadable], { caption: "c" });
     const cells = cellsOf(html);
     const nextStepOf = (name: string) => cells.find((c) => c[0]!.includes(name))![4]!;
 
     expect(nextStepOf("demo")).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
     expect(nextStepOf("demo")).not.toContain("--force");
+    expect(nextStepOf("swapped")).toContain("repair swapped --confirm --force");
+    expect(nextStepOf("swapped")).toContain("cannot prove");
     expect(nextStepOf("foreign")).toContain("repair foreign --confirm --force");
     expect(nextStepOf("foreign")).toContain("cannot prove");
     expect(nextStepOf("unreadable")).toContain("repair unreadable --confirm --force");
