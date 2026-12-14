@@ -598,7 +598,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.needsHuman;
   }
   } catch (error) {
-    if (!(error instanceof StoreError)) throw error;
+    // D-138: a named refusal the hub phrases (a journal that will not write included) is answered
+    // here with its sentence and exit 5, as main answers it; an unnamed defect still throws to main.
+    if (!named(error)) throw error;
     deps.out(error.message);
     return EXIT.needsHuman;
   }

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
@@ -175,7 +175,8 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_install": {
         const dir = String(args["path"] ?? "");
-        if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines: ["path does not exist"] };
+        // D-136: a file (or a missing path) answers the CLI's sentence, not an ENOTDIR from the tree read.
+        if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { ok: false, exit: EXIT.needsHuman, data: { error: "install requires an existing directory" }, lines: ["install requires an existing directory"] };
         const targets = String(args["target"] ?? "");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
         // S1.12: the caller names the harness; a default would write into one nobody named.
@@ -185,7 +186,9 @@ export function createHubTools(deps: HubDeps) {
         }
         const unknown = ids.filter((id) => !adapterById(id));
         if (unknown.length) {
-          const error = unknown.map((id) => `unknown harness: ${id}`).join(", ");
+          // D-137: name only the first unknown harness, as the CLI does; joining every one answered a
+          // different sentence for the same call.
+          const error = `unknown harness: ${unknown[0]}`;
           return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
         const name = basename(dir);
@@ -239,7 +242,9 @@ export function createHubTools(deps: HubDeps) {
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
           ? { ok: true, exit: decision.code, data: { installed: dir, targets, scope }, lines }
-          : { ok: false, exit: decision.code, data: { error: `install exited ${decision.code}` }, lines };
+          // D-134: data.error carries the worded refusal lines, as hub_verify/hub_doctor join theirs,
+          // never a bare `install exited N` beside the sentence that explains it.
+          : { ok: false, exit: decision.code, data: { error: lines.join("; ") || `install exited ${decision.code}` }, lines };
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
@@ -253,6 +258,15 @@ export function createHubTools(deps: HubDeps) {
         // delete the project copy, and a refusal in the second root leaves the first intact.
         const answers = new Map<Scope, Allowed>();
         for (const { scope, entry } of found) {
+          // D-135: a named target outside the lock entry refuses here with the core sentence, before
+          // the door previews a removal of harnesses the entry never named. Core `remove` checks the
+          // same intersection after its door; a no-grant call stops at this door first.
+          const asked = args["targets"] as string[] | undefined;
+          const wanted = asked && asked.length ? [...new Set(asked)] : entry.targets;
+          if (!entry.targets.some((id) => wanted.includes(id))) {
+            const sentence = "not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ");
+            return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name, scope }, lines: [sentence] };
+          }
           const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
@@ -267,7 +281,7 @@ export function createHubTools(deps: HubDeps) {
           // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
           const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false, ...((args["targets"] as string[] | undefined) ? { targets: args["targets"] as string[] } : {}) }));
           lines.push(...answer.lines);
-          if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: `remove exited ${answer.code}`, name, scope }, lines };
+          if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: lines.join("; ") || `remove exited ${answer.code}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
       }
@@ -293,7 +307,8 @@ export function createHubTools(deps: HubDeps) {
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
           ? { ok: true, exit: decision.code, data: { repaired: name, scope: target.scope }, lines }
-          : { ok: false, exit: decision.code, data: { error: `repair exited ${decision.code}: ${decision.lines.join("; ")}`, needsConfirmation: decision.code === EXIT.needsHuman, name, scope: target.scope }, lines };
+          // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
+          : { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `repair exited ${decision.code}`, needsConfirmation: decision.code === EXIT.needsHuman, name, scope: target.scope }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
@@ -365,7 +380,7 @@ export function createHubTools(deps: HubDeps) {
             : installArtifact(adapters, surface, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
           if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
           lines.push(...decision.lines);
-          if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: `update exited ${decision.code}` }, lines };
+          if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: lines.join("; ") || `update exited ${decision.code}` }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
       }

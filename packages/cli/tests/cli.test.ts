@@ -3012,4 +3012,13 @@ describe("the durable record", () => {
     expect(await runCli(["list", "extra"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("unexpected argument: extra");
   });
+
+  // D-138: the journal refusal is answered by runCli itself, as main answers it, with exit 5 - a
+  // caller of the exported runCli sees the named sentence, not a throw.
+  it("answers a journal write refusal from runCli itself (D-138)", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents", "journal.jsonl"), { recursive: true });
+    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.some((line) => /could not write the journal/.test(line))).toBe(true);
+  });
 });

@@ -1049,8 +1049,9 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     const missing = await hub.call("hub_install", { path: join(w.home, "no-such-dir"), target: "codex" });
     expect(missing.ok).toBe(false); expect(missing.exit).toBe(EXIT.needsHuman);
-    expect((missing.data as { error: string }).error).toBe("path does not exist");
-    expect(missing.lines).toEqual(["path does not exist"]);
+    // D-136: a missing path answers the CLI sentence too, superseding the MCP-only wording pinned here.
+    expect((missing.data as { error: string }).error).toBe("install requires an existing directory");
+    expect(missing.lines).toEqual(["install requires an existing directory"]);
     const noTarget = await hub.call("hub_install", { path: w.skill });
     expect(noTarget.exit).toBe(EXIT.needsHuman);
     expect(noTarget.lines).toEqual([(noTarget.data as { error: string }).error]);
@@ -1124,4 +1125,53 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(refused.lines).toEqual([sentence]);
     expect(refused.data).toMatchObject({ error: sentence, name: w.name, scope: "project", foundScopes: ["user"] });
   });
+  it("joins refusal lines into data.error on write verbs (D-134)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const foreign = join(w.home, ".agents/skills", w.name);
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# foreign bytes");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const failed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(failed.ok).toBe(false); expect(failed.exit).toBe(2);
+    const error = (failed.data as { error: string }).error;
+    expect(error).toBe(failed.lines.join("; "));
+    expect(error.startsWith("install exited")).toBe(false);
+    expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign bytes");
+  });
+
+  it("refuses a no-grant hub_remove outside the lock targets (D-135)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const answer = await hub.call("hub_remove", { name: w.name, targets: ["bogus"] });
+    expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
+    const sentence = "not ours: " + w.name + " is not installed for bogus; the lock names codex";
+    expect(answer.lines).toEqual([sentence]);
+    expect(answer.data).toMatchObject({ error: sentence });
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("answers a file path with the existing-directory sentence (D-136)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const filePath = join(w.home, "a-file");
+    writeFileSync(filePath, "not a directory");
+    const fromFile = await hub.call("hub_install", { path: filePath, target: "codex" });
+    expect(fromFile.ok).toBe(false); expect(fromFile.exit).toBe(EXIT.needsHuman);
+    expect(fromFile.lines).toEqual(["install requires an existing directory"]);
+    const missing = await hub.call("hub_install", { path: w.home + "/no-such-dir", target: "codex" });
+    expect(missing.lines).toEqual(["install requires an existing directory"]);
+  });
+
+  it("names only the first unknown harness (D-137)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "bogus,alsono" });
+    expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines).toEqual(["unknown harness: bogus"]);
+  });
+
 });
