@@ -554,6 +554,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         deps.out(`exported ${files.length} files to ${out}`);
         return EXIT.clean;
       } catch (error) {
+        // D-123: an out path the filesystem refuses (a file where the directory belongs, a file as
+        // its parent) names the path and the OS code in one sentence; a defect still escapes.
+        const cause = (error as NodeJS.ErrnoException).code;
+        if (cause) {
+          deps.out(`cannot export to ${out}: ${cause}`);
+          return EXIT.needsHuman;
+        }
         if (!named(error)) throw error;
         deps.out(error.message);
         return EXIT.needsHuman;
@@ -563,7 +570,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--port']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const { serveSite } = await import("./site.js");
-      const port = Number(flag("--port") ?? 7317);
+      // D-123: refuse an unusable port before binding, with the raw value named; the default stands.
+      const rawPort = flag("--port");
+      const port = rawPort === undefined ? 7317 : Number(rawPort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        deps.out(`invalid port: ${rawPort}`);
+        return EXIT.needsHuman;
+      }
       try {
         const { url } = await serveSite({ home: deps.home, projectRoot: deps.projectRoot }, port, readScope);
         deps.out(`listening on ${url}`);

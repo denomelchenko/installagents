@@ -1473,13 +1473,15 @@ describe("cli", () => {
   // named error is one sentence and exit 5, and anything else is a defect that has to reach node as
   // a stack and exit 1. It caught everything before, so an `fs` error a verb does not name — and the
   // line the stack would have named — read exactly like a refusal a person could act on.
-  it("the entry point answers a named error and lets a defect escape", async () => {
+  it("the entry point answers a named error and an export path failure with one sentence", async () => {
     const w = world();
-    // A file where the export's destination directory should be: `export` rethrows it, because it is
-    // not one of the four errors it answers, and nothing above it may dress it as a refusal.
+    // D-123: a file where the export's destination directory should be is a fact about the path,
+    // not a defect: `export` answers it with the path and the OS code, one sentence, exit 5.
     const blocked = join(w.home, "blocked");
     writeFileSync(blocked, "not a directory\n");
-    await expect(main(["export", "--out", blocked], deps(w))).rejects.toThrow();
+    expect(await main(["export", "--out", blocked], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines).toEqual([`cannot export to ${blocked}: EEXIST`]);
+    w.lines = [];
 
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     writeFileSync(join(w.home, ".installagents", "state.json"), '{"version":9}');
@@ -1487,6 +1489,39 @@ describe("cli", () => {
     expect(await main(["list"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toMatch(/cannot read the record at .*state\.json: version 1 is required/);
     expect(w.lines.join("\n")).not.toMatch(/\n\s+at /);
+  });
+
+  // D-123: --out naming an existing file made mkdirSync throw a raw EEXIST past the export catch,
+  // so the verb answered with a stack and exit 1 instead of one sentence naming the path and code.
+  it("answers an export onto an existing file with one sentence and exit 5 (D-123)", async () => {
+    const w = world();
+    const file = join(w.home, "blocked");
+    writeFileSync(file, "original\n");
+    expect(await runCli(["export", "--out", file], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines).toEqual([`cannot export to ${file}: EEXIST`]);
+    expect(statSync(file).isFile()).toBe(true);
+    expect(readFileSync(file, "utf8")).toBe("original\n");
+  });
+
+  // D-123: Number("abc") is NaN, so serve --port abc tried to bind NaN and answered with a port it
+  // never had. An unusable port is refused before any listen, with the raw value named.
+  it("refuses an invalid port before binding, naming the raw value (D-123)", async () => {
+    const w = world();
+    for (const raw of ["abc", "0", "99999", "1.5"]) {
+      w.lines = [];
+      expect(await runCli(["serve", "--port", raw], deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines).toEqual([`invalid port: ${raw}`]);
+    }
+  });
+
+  // Control for D-123: narrowing the two failures above must not change a valid export.
+  it("still exports a valid site cleanly (D-123 control)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const out = join(w.home, "out");
+    w.lines = [];
+    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.clean);
+    expect(w.lines).toEqual([`exported 13 files to ${out}`]);
   });
 
   // The same policy one layer down: `install` caught every error it met and dressed it as one
