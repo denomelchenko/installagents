@@ -18,7 +18,9 @@ const SCHEMAS = {
   hub_remove: { name: z.string(), targets: z.array(z.string()).optional() },
   hub_update: { name: z.string() },
   hub_repair: { name: z.string(), project: z.boolean().optional() },
-  hub_verify: {}, hub_list: {}, hub_doctor: {},
+  // D-124 (F5): scope must be declared here or the SDK strips it before the handler
+  // sees it; the enum is the CLI accepted set for a read verb.
+  hub_verify: {}, hub_list: { scope: z.enum(["user", "project", "all"]).optional() }, hub_doctor: {},
 } as const;
 const ANNOTATIONS = {
   hub_search: { readOnlyHint: true }, hub_inspect: { readOnlyHint: true }, hub_list: { readOnlyHint: true },

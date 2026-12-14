@@ -153,4 +153,39 @@ describe("mcp stdio server", () => {
     expect(failed.ok).toBe(false);
     expect(failed.data).toHaveProperty("error");
   });
+
+  // D-124 (F5): hub_list was declared with an empty schema, so the SDK stripped a caller's scope
+  // key before the handler saw it and the scope branch in tools.ts was unreachable over the wire.
+  it("advertises the hub_list scope and narrows over the wire", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const userSkill = mkdtempSync(join(tmpdir(), "demo-user-"));
+    const projectSkill = mkdtempSync(join(tmpdir(), "demo-proj-"));
+    writeFileSync(join(userSkill, "SKILL.md"), "# user");
+    writeFileSync(join(projectSkill, "SKILL.md"), "# project");
+    grantAt(home, [userSkill]);
+    projectGrantAt(home, projectRoot, [projectSkill]);
+    const server = createMcpServer({ home, projectRoot });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+
+    const listed = await client.listTools();
+    const listTool = listed.tools.find((t) => t.name === "hub_list")!;
+    expect(Object.keys((listTool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {})).toContain("scope");
+
+    expect((await client.callTool({ name: "hub_install", arguments: { path: userSkill, target: "codex" } })).isError).toBeFalsy();
+    expect((await client.callTool({ name: "hub_install", arguments: { path: projectSkill, target: "codex", project: true } })).isError).toBeFalsy();
+
+    const userText = ((await client.callTool({ name: "hub_list", arguments: { scope: "user" } })).content as { type: string; text: string }[])[0]!.text;
+    const userRows = JSON.parse(userText) as { data: { name: string; scope: string }[] };
+    expect(userRows.data.some((r) => r.name === basename(userSkill))).toBe(true);
+    expect(userRows.data.some((r) => r.name === basename(projectSkill))).toBe(false);
+    const projectText = ((await client.callTool({ name: "hub_list", arguments: { scope: "project" } })).content as { type: string; text: string }[])[0]!.text;
+    const projectRows = JSON.parse(projectText) as { data: { name: string; scope: string }[] };
+    expect(projectRows.data.some((r) => r.name === basename(projectSkill))).toBe(true);
+    expect(projectRows.data.some((r) => r.name === basename(userSkill))).toBe(false);
+    await client.close();
+  });
 });

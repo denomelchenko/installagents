@@ -900,3 +900,74 @@ describe("a tool's words match its payload (C2.8)", () => {
     expect(last).toMatchObject({ verb: "refusal", by: "mcp", result: "refused", name: w.name });
   });
 });
+
+// D-124 (F4): after the source artifact is deleted, hub_update read the entry's ref through an
+// unguarded readTree, so the raw StoreError reached the top-level catch and answered exit 5 with
+// lines=[] — a message, no sentence naming the entry, nothing a caller can act on.
+describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
+  it("answers a deleted source with one sentence naming the entry, exit 5, nothing written (F4)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    rmSync(w.skill, { recursive: true, force: true });
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines).toHaveLength(1);
+    expect(answer.lines[0]).toContain(w.name);
+    expect(answer.lines[0]).toContain("ENOENT");
+    expect((answer.data as { error: string }).error).toBe(answer.lines[0]);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("narrows hub_list rows to the scope it was given (F5)", async () => {
+    const w = world();
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    const project = await hub.call("hub_list", { scope: "project" });
+    expect(project.ok).toBe(true);
+    expect((project.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
+    const user = await hub.call("hub_list", { scope: "user" });
+    expect((user.data as { name: string; scope: string }[]).some((r) => r.name === w.name)).toBe(false);
+  });
+
+  it("refuses an unknown hub_list scope by name, as the CLI does (F5)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_list", { scope: "bogus" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    expect(error).toBe("unknown scope: bogus; the scopes are user, project and all");
+    expect(answer.lines).toEqual([error]);
+  });
+
+  it("answers hub_remove for an unknown name with the CLI exit and words (F7)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_remove", { name: "never-installed" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+  });
+
+  it("answers hub_repair for an unknown name with the CLI exit and words (F7)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_repair", { name: "never-installed" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+  });
+
+  it("answers hub_update for an unknown name with the CLI exit and words (F7)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_update", { name: "never-installed" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+  });
+});
