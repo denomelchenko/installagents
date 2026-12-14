@@ -92,60 +92,6 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
 }
 
 /**
- * Whether this destination is the hub's to replace, and what a replacement costs (`D-93`, 2026-12-08).
- *
- * It is ours when the bytes are exactly the ones about to be written (nothing dies), or when every
- * file under it is one the caller names — a damaged or older copy of our own install. A directory
- * holding a file we never wrote is somebody else's, whatever the record says; `--force` is the way
- * through, and it prints what it destroys first.
- *
- * Returns the lines a caller prints and whether the write may go ahead. Core never prints.
- */
-export function assertOwnedTarget(
-  dest: string,
-  expected: string,
-  force: boolean,
-  owned?: ReadonlySet<string>,
-): { ok: boolean; lines: string[] } {
-  if (!existsSync(dest)) return { ok: true, lines: [] };
-  let present: TreeFile[];
-  try {
-    present = readTree(dest, TREE_CEILING);
-  } catch (error) {
-    // D-97: an unreadable destination is not an absent one. Mapping every failure to "empty" made the
-    // catch below answer "nothing there to take" for a FIFO, a mode-000 subdirectory or a tree over the
-    // ceiling — and the caller then deleted a directory nobody could read. The ceiling keeps its own
-    // answer (D-57 pinned it): a recorded destination that grew too large is still replaced, because the
-    // record already proves it is the hub's and refusing would strand it. Every other read failure is a
-    // refusal that names the cause, with `--force` the way through.
-    if (!(error instanceof StoreError)) throw error;
-    const cause = error.message;
-    if (/it is larger than/.test(cause)) {
-      return { ok: true, lines: [`replacing ${dest}: it could not be read whole (${cause})`] };
-    }
-    if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
-    return {
-      ok: false,
-      lines: [`refused: ${dest} cannot be read, so the hub cannot prove it is ours: ${cause}; pass --force to replace it anyway`],
-    };
-  }
-  if (present.length === 0) return { ok: true, lines: [] };
-  if (treeDigest(present) === expected) return { ok: true, lines: [] };
-  const ours = owned ? present.every((f) => owned.has(f.path)) : false;
-  if (!ours && !force) {
-    return { ok: false, lines: [`refused: ${dest} holds files the hub never wrote; pass --force to replace it, or move it aside`] };
-  }
-  // Either way a person sees what dies: their edit of an installed copy reads as ours, and silence is
-  // the thing that costs them the work.
-  return {
-    ok: true,
-    lines: [ours
-      ? `replacing ${dest}: ${present.length} file(s) that differ from the copy this write makes`
-      : `replacing ${dest}: ${present.length} file(s), and the hub cannot put them back`],
-  };
-}
-
-/**
  * The owner fingerprint (D-79): whether the destination may be replaced without --force when the
  * record is the only proof of ownership, a committed record whose digest still matches the bytes
  * on disk, or bytes that are already the ones about to be written. The disk is read here, never
@@ -163,7 +109,7 @@ export function canReplaceWithoutForce(
   try {
     present = readTree(dest, TREE_CEILING);
   } catch (error) {
-    // D-97: an unreadable destination is not an absent one; same handling as assertOwnedTarget.
+    // D-97: an unreadable destination is not an absent one.
     if (!(error instanceof StoreError)) throw error;
     const cause = error.message;
     if (/it is larger than/.test(cause)) {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, assertNoLink, assertOwnedTarget as ownedTarget, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
 import { diagnose, installArtifact, installServer, list, remove, repair, verify } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
@@ -47,32 +47,6 @@ function named(error: unknown): error is Error {
  * project would be a permission the project grants itself, so a clone would arrive carrying it
  * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
  */
-
-/**
- * A destination may be written only when it is free or the hub's, and the hub's own record is the
- * dated state — a committed record for that exact path. A name is not a claim: `.claude/skills/x`
- * may exist while the lock's `x` only ever reached `.agents/skills/x`, and overwriting it would take
- * somebody else's directory (finding 7).
- *
- * Rule 25, the one exception: a destination the state holds no record of but whose bytes the lock's
- * matching entry vouches for (same harness, same digest) is a version-1 install, reconciled here so
- * the operator can still reinstall or repair it. A destination with no record and no such entry is
- * somebody else's: exit 2 and write nothing. Drifted bytes of an owned destination stay replaceable:
- * that is "changed", the same code, because the destination is already the hub's and replacing it
- * takes nothing from anybody.
- */
-/** The CLI's printing form of core's ownership rule (`assertOwnedTarget`), one rule in one place. */
-function assertOwnedTarget(
-  dest: string,
-  expected: string,
-  force: boolean,
-  out: (line: string) => void,
-  owned?: ReadonlySet<string>,
-): boolean {
-  const verdict = ownedTarget(dest, expected, force, owned);
-  for (const line of verdict.lines) out(line);
-  return verdict.ok;
-}
 
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [cmd, ...rest] = argv;
