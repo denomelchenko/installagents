@@ -917,6 +917,9 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.lines).toHaveLength(1);
     expect(answer.lines[0]).toContain(w.name);
     expect(answer.lines[0]).toContain("ENOENT");
+    expect(answer.lines[0]?.endsWith("(ENOENT)")).toBe(true);
+    expect(answer.lines[0]).not.toContain("cannot read . in the tree");
+    expect(answer.lines[0]).toBe(`cannot update ${w.name}: the source at ${w.skill} cannot be read (ENOENT)`);
     expect((answer.data as { error: string }).error).toBe(answer.lines[0]);
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
   });
@@ -951,6 +954,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+    expect(answer.lines).toEqual(["not ours: never-installed"]);
   });
 
   it("answers hub_repair for an unknown name with the CLI exit and words (F7)", async () => {
@@ -960,6 +964,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+    expect(answer.lines).toEqual(["not ours: never-installed"]);
   });
 
   it("answers hub_update for an unknown name with the CLI exit and words (F7)", async () => {
@@ -969,5 +974,6 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
+    expect(answer.lines).toEqual(["not ours: never-installed"]);
   });
 });

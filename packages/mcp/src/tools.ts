@@ -233,7 +233,7 @@ export function createHubTools(deps: HubDeps) {
         // read only the user root answered "not ours" about an entry `hub_list` had just shown.
         const found = foundFor(name);
         // D-124 (F7): the CLI remove answers exit 5 with this sentence for a name the lock does not know.
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines };
+        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
         // S1.8: one answer per root that holds the artifact, in the order the roots are read, and no
         // removal until every one of them is `Allowed` — a grant for the user root is not a grant to
         // delete the project copy, and a refusal in the second root leaves the first intact.
@@ -263,7 +263,7 @@ export function createHubTools(deps: HubDeps) {
         const scope: Scope = explicit ? "project" : "user";
         const found = foundFor(name);
         // D-124 (F7): as in hub_remove, an unknown name mirrors the CLI exit 5 and sentence.
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines };
+        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
         const named = found.find((f) => f.scope === scope);
         // An explicit scope with no entry refuses here: falling back to found[0] would repair the
         // other root the caller did not name. The default call keeps the fallback.
@@ -286,7 +286,7 @@ export function createHubTools(deps: HubDeps) {
         // never writes a project artifact into the caller's home.
         const found = foundFor(name);
         // D-124 (F7): as in hub_remove, an unknown name mirrors the CLI exit 5 and sentence.
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines };
+        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
         // S1.7's protection is the `--name` handed to the install below, not a comparison here: the
         // entry's own ref IS the artifact it names, whatever its directory is called. D-102: the
         // basename guard refused every artifact installed with `install --name`, so it could never be
@@ -301,7 +301,7 @@ export function createHubTools(deps: HubDeps) {
             plan.push({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) });
           } catch (error) {
             if (!(error instanceof StoreError)) throw error;
-            const cause = error.message.replace("cannot read " + entry.ref + " in the tree at " + entry.ref + ": ", "");
+            const cause = error.message.match(/: ([A-Z][A-Z0-9_]*)$/)?.[1] ?? error.message;
             const sentence = "cannot update " + entry.name + ": the source at " + entry.ref + " cannot be read (" + cause + ")";
             return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name: entry.name, scope }, lines: [sentence] };
           }
