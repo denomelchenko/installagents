@@ -261,17 +261,19 @@ export function createHubTools(deps: HubDeps) {
           // D-135: a named target outside the lock entry refuses here with the core sentence, before
           // the door previews a removal of harnesses the entry never named. Core `remove` checks the
           // same intersection after its door; a no-grant call stops at this door first.
-          const asked = args["targets"] as string[] | undefined;
-          const wanted = asked && asked.length ? [...new Set(asked)] : entry.targets;
+          // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
+          const askedRaw = args["targets"] as string[] | undefined;
+          const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
+          const wanted = asked.length ? entry.targets.filter((id) => asked.includes(id)) : entry.targets;
           if (!entry.targets.some((id) => wanted.includes(id))) {
-            const sentence = "not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ");
+            const sentence = "not ours: " + name + " is not installed for " + asked.join(", ") + "; the lock names " + entry.targets.join(", ");
             return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name, scope }, lines: [sentence] };
           }
-          const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, entry.targets, entry.kind, scope), targets: entry.targets }, { confirmed: false, grant: grantAt(scope) });
+          const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, wanted, entry.kind, scope), targets: wanted }, { confirmed: false, grant: grantAt(scope) });
           if (!door.allowed) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
-            appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
+            appendEvent(surface, scope, { verb: "refusal", name, targets: wanted });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) }) };
           }
           answers.set(scope, door);
@@ -279,7 +281,7 @@ export function createHubTools(deps: HubDeps) {
         for (const { scope } of found) {
           // A3.1/A3.6: the verb is a core use case, so the tool calls it instead of building argv
           // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
-          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false, ...((args["targets"] as string[] | undefined) ? { targets: args["targets"] as string[] } : {}) }));
+          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false, ...((() => { const a = args["targets"] as string[] | undefined; const n = Array.isArray(a) ? [...new Set(a.map((s) => String(s).trim()).filter(Boolean))] : []; return n.length ? { targets: n } : {}; })()) }));
           lines.push(...answer.lines);
           if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: lines.join("; ") || `remove exited ${answer.code}`, name, scope }, lines };
         }
@@ -373,7 +375,7 @@ export function createHubTools(deps: HubDeps) {
           // an `mcp_server` is a registration, and one whose manifest no longer parses is a refusal
           // rather than a silent reinstall as a skill.
           const read = manifestOf(p.entry.ref);
-          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
+          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: [...lines, read.message].join("; ") }, lines: [...lines, read.message] };
           const server = read.artifact.server;
           const decision = await installInside(doors[i]!, () => server
             ? installServer(adapters, surface, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })

@@ -1174,4 +1174,57 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.lines).toEqual(["unknown harness: bogus"]);
   });
 
+
+  // D-139 (C1): a no-grant narrowed remove previews only the narrowed destinations and
+  // authorises only them. D-141 (C3): blank targets normalise to no narrowing like the CLI.
+  it("narrows the no-grant remove preview and drops blank targets (D-139, D-141)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex,cursor" })).exit).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const preview = await hub.call("hub_remove", { name: w.name, targets: ["cursor"] });
+    expect(preview.ok).toBe(false); expect(preview.exit).toBe(EXIT.needsHuman);
+    const data = preview.data as { authorize?: string; preview?: { targets?: string[] } };
+    expect(data.preview?.targets).toEqual(["cursor"]);
+    expect(data.authorize).toContain("--targets cursor");
+    expect(data.authorize).not.toContain("codex");
+    expect(preview.lines.join("\n")).not.toContain(join(w.home, ".agents", "skills", w.name));
+    expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    grantFor(w.home, [w.skill]);
+    const blank = await hub.call("hub_remove", { name: w.name, targets: [""] });
+    expect(blank.ok).toBe(true); expect(blank.exit).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  // D-140 (C2): a two-root update whose second ref manifest is a symlink answers the earlier
+  // root's lines before the manifest sentence; the first root's write is stated, not dropped.
+  it("keeps earlier root lines on a later manifest refusal (D-140)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: () => {} })).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const projRef = mkdtempSync(join(tmpdir(), "proj-ref-"));
+    writeFileSync(join(projRef, "SKILL.md"), "# changed");
+    writeFileSync(join(w.home, "real-manifest.json"), "{}");
+    const { symlinkSync } = await import("node:fs");
+    symlinkSync(join(w.home, "real-manifest.json"), join(projRef, "manifest.json"));
+    const projLock = join(w.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(projLock, "utf8")) as { entries: { ref: string }[] };
+    lock.entries[0]!.ref = projRef;
+    writeFileSync(projLock, JSON.stringify(lock));
+    projectGrantFor(w.home, w.projectRoot, [w.skill, projRef]);
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.length).toBeGreaterThan(1);
+    expect(answer.lines[answer.lines.length - 1]).toMatch(/cannot read manifest/);
+    expect(answer.lines.join("\n")).toContain("updated");
+    expect((answer.data as { error: string }).error).toBe(answer.lines.join("; "));
+  });
+
 });
