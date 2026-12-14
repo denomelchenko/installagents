@@ -343,7 +343,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-13` | Doctor page, last column header | `Next step` | 32 | 9 | 2 |
 | `ER-14` | Doctor page, empty state literal | `Nothing to repair` | 60 | 17 | 3 |
 | `ER-15` | Doctor page, empty state supporting line | `Nothing has drifted and nothing is missing.` | 90 | 43 | 7 |
-| ER-16 | Doctor page, Next step cell, foreign or unreadable row, template; name and path are data | run repair {name} --confirm --force; cannot prove {path} is ours | 90 | 64 | 10 |
+| `ER-16` | Doctor page, Next step cell, foreign or unreadable row, template; name and path are data | `run repair {name} --confirm --force; cannot prove {path} is ours` | 90 | 64 | 10 |
 
 **Notes for the renderer.**
 
