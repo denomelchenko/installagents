@@ -31,6 +31,16 @@ describe("revision", () => {
   });
 });
 
+// D-147: readMetadata evidence names manifest.json; parse messages keep the manifest prefix.
+  it("names manifest.json in failed metadata evidence (D-147)", () => {
+    const tree = [{ path: "manifest.json", mode: "file" as const, content: new TextEncoder().encode("{}") }];
+    const meta = readMetadata(tree);
+    expect(meta.format).toBe("failed");
+    expect(meta.evidence).toContain("manifest.json");
+    expect(() => parseManifest(JSON.stringify({ kind: "skill", name: "x", digest: "a".repeat(64), source: { kind: "local", ref: "r" }, server: { command: "node" } }))).toThrow(/^manifest /);
+    expect(() => parseManifest(JSON.stringify({ kind: "mcp_server", name: "x", digest: "a".repeat(64), source: { kind: "local", ref: "r" } }))).toThrow(/^manifest /);
+  });
+
 describe("readMetadata", () => {
   it("reads name and description from a SKILL.md frontmatter block", () => {
     const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname: demo\ndescription: does a thing\n---\n# demo\n") }];

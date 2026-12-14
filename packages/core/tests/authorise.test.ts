@@ -34,6 +34,16 @@ const write = (source: string, targets: string[] = ["codex"], verb: WriteRequest
   targets,
 });
 
+// D-148: readGrant dedupes a hand-edited duplicate targets/operations on read.
+  it("dedupes hand-edited duplicate grant targets and operations (D-148)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ia-grant-"));
+    const path = join(dir, "grant.json");
+    writeFileSync(path, JSON.stringify({ version: 1, sources: [dir], targets: ["codex", "codex"], operations: ["install", "install"], expiresAt: null, grantedAt: "2026-01-01T00:00:00.000Z", projectRoot: null }));
+    const grant = readGrant(path);
+    expect(grant?.targets).toEqual(["codex"]);
+    expect(grant?.operations).toEqual(["install"]);
+  });
+
 describe("askDoor", () => {
   it("refuses a write the call did not confirm, and names what would change", () => {
     const answer = askDoor(request, { confirmed: false });

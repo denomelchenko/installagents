@@ -40,7 +40,7 @@ export function parseManifest(text: string): Manifest {
   if (m.kind === "mcp_server") {
     const s = m.server as Partial<McpServer> | undefined;
     if (!s || typeof s.command !== "string" || s.command.length === 0) {
-      throw new ManifestError("an mcp_server manifest requires server.command");
+      throw new ManifestError("manifest requires server.command on an mcp_server");
     }
     if (s.args !== undefined && (!Array.isArray(s.args) || !s.args.every((a) => typeof a === "string"))) {
       throw new ManifestError("manifest server.args must be an array of strings");
@@ -55,7 +55,7 @@ export function parseManifest(text: string): Manifest {
       server: { command: s.command, ...(s.args ? { args: s.args } : {}), ...(s.env ? { env: s.env } : {}) },
     };
   }
-  if (m.server !== undefined) throw new ManifestError("only an mcp_server manifest may carry a server block");
+  if (m.server !== undefined) throw new ManifestError("manifest may carry a server block only on an mcp_server");
   return {
     kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
     digest: m.digest, targets: m.targets ?? [], license: m.license,
@@ -104,7 +104,7 @@ export function readMetadata(files: TreeFile[]): Metadata {
       const m = parseManifest(new TextDecoder().decode(manifest.content));
       return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest parsed; name and sha256 digest present" };
     } catch (error) {
-      return { format: "failed", evidence: `manifest did not parse: ${error instanceof Error ? error.message : String(error)}` };
+      return { format: "failed", evidence: `manifest.json did not parse: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
   const skill = files.find((f) => f.path === "SKILL.md" && f.mode === "file");

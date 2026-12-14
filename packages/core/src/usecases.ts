@@ -189,7 +189,7 @@ export function diagnose(
     for (const entry of lock?.entries ?? []) {
       if (entry.kind !== "mcp_server") continue;
       const server = readStoredServer(store, entry.digest);
-      if (!server) continue;
+      if (!server) { note(`server ${entry.name} (${which}): the store cannot replay its manifest; reinstall it from a source`); continue; }  // D-149: never silent-skip a corrupt stored server
       if (!commandFound(server.command)) note(`server ${entry.name} (${which}): command ${server.command} not found - the harness cannot launch it`);
     }
   }

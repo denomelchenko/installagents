@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, readRoots, remove } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, readRoots, remove } from "../src/usecases.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -95,6 +95,27 @@ describe("diagnose", () => {
     expect(out).toContain("run repair demo --confirm --force");
     expect(out).toContain(dest);
     expect(out).toContain("cannot prove");
+  });
+
+// D-149: doctor names a server whose stored manifest blob is corrupt instead of skipping it.
+  it("names a corrupt stored server manifest (D-149)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    expect(registered.code).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const treePath = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
+    const record = JSON.parse(readFileSync(treePath, "utf8")) as { path: string; digest?: string }[];
+    const blob = record.find((f) => f.path === "manifest.json")!.digest!;
+    chmodSync(join(w.home, ".installagents", "store", "blobs", blob), 0o600);
+    writeFileSync(join(w.home, ".installagents", "store", "blobs", blob), "[]");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain("srv");
+    expect(out).toMatch(/store cannot replay|manifest/);
+    expect(answer.code).not.toBe(EXIT.clean);
   });
 
   it("keeps the bare advice for a hub copy whose recorded file was edited (D-79)", async () => {
