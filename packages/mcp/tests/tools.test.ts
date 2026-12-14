@@ -266,6 +266,24 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.projectRoot, ".installagents", "journal.jsonl"))).toBe(false);
   });
 
+  // The default call (no `project` argument) repairs the single entry it finds, even when that
+  // entry lives in the project root: `found[0]` is the fallback, and an explicit scope with no
+  // entry is the refusal above. A refactor that drops the fallback must fail here, not silently.
+  it("repairs a project-only install on the default call, with no scope named", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "# drifted");
+    const repaired = await hub.call("hub_repair", { name: w.name });
+    expect(repaired.ok).toBe(true);
+    expect(repaired.exit).toBe(EXIT.clean);
+    expect(repaired.lines).toContain(`repaired ${w.name}`);
+    expect(repaired.data).toEqual({ repaired: w.name, scope: "project" });
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toContain("# demo");
+  });
+
   it("repairs a project install when the named scope holds the entry", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
