@@ -290,13 +290,13 @@ export function findBlockingDest(
   newDigest: string,
   force: boolean,
   owned: ReadonlySet<string>,
-): { dest: string; id: string; verdict?: string[]; recorded?: boolean } | null {
+): { dest: string; id: string; verdict?: string[] } | null {
   for (const { dest, id } of dests) {
     if (!existsSync(dest)) continue;
     // D-79: the record alone no longer opens the door; the predicate reads the disk itself, with
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
-    // installs and a swapped destination still refuses. A recorded-but-drifted destination carries
-    // the predicate verdict so install prints fingerprint wording, never "unrecorded".
+    // installs and a swapped destination still refuses. A destination in the state or vouched for
+    // by the lock carries the predicate verdict so install prints fingerprint wording.
     const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
     if (!committed) {
       const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
@@ -305,11 +305,11 @@ export function findBlockingDest(
       try { vouched = treeDigest(readTree(dest, TREE_CEILING)) === newDigest; } catch { vouched = false; }
       if (vouched) continue;
       const verdict = canReplaceWithoutForce(null, dest, newDigest, force, owned);
-      if (!verdict.ok) return { dest, id, verdict: verdict.lines, recorded: true };
+      if (!verdict.ok) return { dest, id, verdict: verdict.lines };
       continue;
     }
     const verdict = canReplaceWithoutForce(committed.digest, dest, newDigest, force, owned);
-    if (!verdict.ok) return { dest, id, verdict: verdict.lines, recorded: true };
+    if (!verdict.ok) return { dest, id, verdict: verdict.lines };
   }
   return null;
 }
