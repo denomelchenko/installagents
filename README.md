@@ -87,8 +87,9 @@ Two of these are meant to be scripted, and their exit codes are the interface. `
 when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
 when one is missing; `doctor` exits `0` when there is nothing to repair and otherwise `3` for drift, `3` for a
 temporary a killed install left in a harness root, or `1` for a missing artifact. A pass whose only finding
-is a note — a wider state root, a reusable blob, a row the hub did not install, a held writer lock — exits
-`3` as well: something needs a person, nothing is missing. Anything else is a CLI error rather than a health verdict.
+is a wider mode — a state root, a reusable blob — exits `1` as well: the line is printed, nothing is missing,
+and `drift 0` in the counts stays true. A drift-class finding (a row the hub did not install, a held or stale
+writer lock, a temp a killed install left) exits `3`. Anything else is a CLI error rather than a health verdict.
 
 ### Granting the capability
 
