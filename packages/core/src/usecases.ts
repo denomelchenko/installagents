@@ -281,12 +281,13 @@ export function findBlockingDest(
   newDigest: string,
   force: boolean,
   owned: ReadonlySet<string>,
-): { dest: string; id: string } | null {
+): { dest: string; id: string; verdict?: string[]; recorded?: boolean } | null {
   for (const { dest, id } of dests) {
     if (!existsSync(dest)) continue;
     // D-79: the record alone no longer opens the door; the predicate reads the disk itself, with
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
-    // installs and a swapped destination still refuses.
+    // installs and a swapped destination still refuses. A recorded-but-drifted destination carries
+    // the predicate verdict so install prints fingerprint wording, never "unrecorded".
     const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
     if (!committed) {
       const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
@@ -294,10 +295,12 @@ export function findBlockingDest(
       let vouched = false;
       try { vouched = treeDigest(readTree(dest, TREE_CEILING)) === newDigest; } catch { vouched = false; }
       if (vouched) continue;
-      if (!canReplaceWithoutForce(null, dest, newDigest, force, owned).ok) return { dest, id };
+      const verdict = canReplaceWithoutForce(null, dest, newDigest, force, owned);
+      if (!verdict.ok) return { dest, id, verdict: verdict.lines, recorded: true };
       continue;
     }
-    if (!canReplaceWithoutForce(committed.digest, dest, newDigest, force, owned).ok) return { dest, id };
+    const verdict = canReplaceWithoutForce(committed.digest, dest, newDigest, force, owned);
+    if (!verdict.ok) return { dest, id, verdict: verdict.lines, recorded: true };
   }
   return null;
 }
@@ -782,7 +785,10 @@ export async function installArtifact(
         installing,
       );
       if (blocked) {
-        lines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
+        // A recorded destination that drifted keeps the fingerprint verdict; only an unrecorded
+        // one is called unrecorded.
+        if (blocked.verdict) lines.push(...blocked.verdict);
+        else lines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
         lines.push(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
         return { code: EXIT.conflict, lines };
       }

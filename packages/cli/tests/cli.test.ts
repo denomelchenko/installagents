@@ -806,6 +806,7 @@ describe("cli", () => {
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
     expect(w.lines.join("\n")).toContain(`conflict: ${dest} is not a destination the hub recorded`);
+    expect(w.lines.join("\n")).not.toContain(`holds files the hub never wrote`);
     expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
   });
 
@@ -835,7 +836,9 @@ describe("cli", () => {
     writeFileSync(join(dest, "OWNER.md"), "mine, not the hub's");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
-    expect(w.lines.some((line) => line.includes(`conflict: ${dest} is not a destination the hub recorded`))).toBe(true);
+    expect(w.lines.some((line) => line.includes(`conflict: ${dest} is not a destination the hub recorded`))).toBe(false);
+    expect(w.lines.join("\n")).toContain(`refused: ${dest} holds files the hub never wrote`);
+    expect(w.lines.join("\n")).toContain("--force");
     expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine, not the hub's");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
@@ -853,7 +856,9 @@ describe("cli", () => {
     writeFileSync(join(dest, "OWNER.md"), "mine");
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.conflict);
-    expect(w.lines.join("\n")).toContain(`conflict: ${dest} is not a destination the hub recorded`);
+    expect(w.lines.join("\n")).not.toContain(`conflict: ${dest} is not a destination the hub recorded`);
+    expect(w.lines.join("\n")).toContain(`refused: ${dest} holds files the hub never wrote`);
+    expect(w.lines.join("\n")).toContain("--force");
     expect(readFileSync(join(dest, "OWNER.md"), "utf8")).toBe("mine");
   });
 
