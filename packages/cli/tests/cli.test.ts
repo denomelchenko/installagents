@@ -2862,4 +2862,61 @@ describe("the durable record", () => {
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
+
+  // D-121: --flag=value must parse like the space form; a valued bool and a doubled value flag
+  // refuse before any byte moves, because "first spelling wins" silently deletes the wrong copy.
+  it("removes only the named harness with inline --target=value (D-121)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--target=codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses an unexpected value for a bool flag (D-121)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm=true"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unexpected value for --confirm");
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses a value flag given twice (D-121)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("flag --target given twice");
+    expect(existsSync(join(w.home, ".claude", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("still narrows a remove with the space-form --target (D-121 control)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    expect(await runCli(["remove", w.name, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+  });
+
+  it("parses inline --out=value and --scope=value (D-121)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const out = mkdtempSync(join(tmpdir(), "out-"));
+    w.lines = [];
+    expect(await runCli(["export", "--out=" + out], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(out, "catalog.json"))).toBe(true);
+    w.lines = [];
+    expect(await runCli(["list", "--scope=project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain(w.name);
+  });
 });
