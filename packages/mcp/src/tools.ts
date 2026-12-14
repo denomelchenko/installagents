@@ -5,8 +5,8 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readScopeGrant, type Surface } from "../../core/src/state.js";
-import { askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type WriteRequest } from "../../core/src/authorise.js";
-import { canonical } from "../../core/src/grant.js";
+import { askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type Refusal, type WriteRequest } from "../../core/src/authorise.js";
+import { canonical, type Grant } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
@@ -148,9 +148,13 @@ export function createHubTools(deps: HubDeps) {
   // head naming the destinations, then the authorize tail - instead of an empty channel
   // with the payload only in data. The dialect stays in core (previewLines); the sentence
   // after the head is the refusalLinesFor tail a tool surface keeps, minus rerun-with-confirm.
-  const previewRefusalLines = (preview: WriteRequest, authorize: string | null): string[] => [
-    previewLines(preview)[0]!,
-    ...(authorize ? ['to authorise this write: ' + authorize] : []),
+  // D-133 (C-4): when the door refused on a grant axis, the CLI prints its grant-refused reason
+  // line between the head and the authorize tail; the tool surface keeps that line too, built by
+  // refusalLinesFor itself so the sentence cannot drift (the nothing-written middle line is the
+  // CLI rerun-with-confirm sentence, which a tool surface does not print).
+  const previewRefusalLines = (refusal: Refusal, grant: Grant | null, fill: { source?: string } = {}): string[] => [
+    previewLines(refusal.preview)[0]!,
+    ...refusalLinesFor(refusal, grant, "", deps.projectRoot, fill).filter((line) => line.length > 0),
   ];
 
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
@@ -171,12 +175,13 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_install": {
         const dir = String(args["path"] ?? "");
-        if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines };
+        if (!existsSync(dir)) return { ok: false, exit: EXIT.needsHuman, data: { error: "path does not exist" }, lines: ["path does not exist"] };
         const targets = String(args["target"] ?? "");
         const ids = targets.split(",").map((s) => s.trim()).filter(Boolean);
         // S1.12: the caller names the harness; a default would write into one nobody named.
         if (!ids.length) {
-          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+          const error = `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
+          return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
         const unknown = ids.filter((id) => !adapterById(id));
         if (unknown.length) {
@@ -197,7 +202,7 @@ export function createHubTools(deps: HubDeps) {
             ok: false,
             exit: EXIT.needsHuman,
             data: { error: `already installed in the ${elsewhere} root: install it under a different name, or hub_remove it first`, name, installedIn: elsewhere },
-            lines,
+            lines: [`already installed in the ${elsewhere} root: install it under a different name, or hub_remove it first`],
           };
         }
         const read = manifestOf(dir);
@@ -216,7 +221,7 @@ export function createHubTools(deps: HubDeps) {
           // The CLI writes this line inside the use case's own door; a tool that stops at its outer
           // door writes it here, or the trail would say the hub is never refused over MCP.
           appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer.preview, authorize) };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer, grantAt(scope)) };
         }
         // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
         // and the undo of a failed write live inside them, and each one's own door re-asks with the
@@ -253,7 +258,7 @@ export function createHubTools(deps: HubDeps) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
             appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door.preview, authorize) };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) }) };
           }
           answers.set(scope, door);
         }
@@ -324,7 +329,8 @@ export function createHubTools(deps: HubDeps) {
         // write into a harness nobody named.
         const untargeted = plan.find((p) => p.entry.targets.length === 0);
         if (untargeted) {
-          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_update needs the harnesses ${untargeted.entry.name} was installed for, and the lock names none; the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
+          const error = `hub_update needs the harnesses ${untargeted.entry.name} was installed for, and the lock names none; the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
+          return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
         // D-33: the grant is read from the root each write lands in, so a project entry is not
         // judged against the user root's grant — and one root's refusal does not stop the other.
@@ -339,7 +345,7 @@ export function createHubTools(deps: HubDeps) {
             // destinations, plus the digests this move takes the entry from and to.
             const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
             appendEvent(surface, p.scope, { verb: "refusal", name, targets: p.entry.targets });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door.preview, authorize) };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(p.scope)) };
           }
           doors.push(door);
         }
@@ -409,7 +415,7 @@ export function createHubTools(deps: HubDeps) {
         // missing (1) or drift (3). The finding lines still travel in lines and data.error.
         return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
       }
-      default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
+      default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines: [`unknown tool ${name}`] };
     }
   }
 
@@ -423,7 +429,7 @@ export function createHubTools(deps: HubDeps) {
       return await run(name, args);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      const errorText = code ? `${code}: ${(error as Error).message}` : String(error);
+      const errorText = code ? `${code}: ${(error as Error).message}` : error instanceof Error ? error.message : String(error);
       return { ok: false, exit: EXIT.needsHuman, data: { error: errorText }, lines: [errorText] };
     }
   }

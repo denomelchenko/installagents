@@ -1042,4 +1042,86 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
       'to authorise this write: ' + updateAuth,
     ]);
   });
+  // D-131 (C-1): the five sibling refusals left by the D-127..D-130 pass answer lines=[sentence],
+  // first line equals data.error, exits unchanged, nothing written.
+  it("answers sibling refusals in lines (D-131)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const missing = await hub.call("hub_install", { path: join(w.home, "no-such-dir"), target: "codex" });
+    expect(missing.ok).toBe(false); expect(missing.exit).toBe(EXIT.needsHuman);
+    expect((missing.data as { error: string }).error).toBe("path does not exist");
+    expect(missing.lines).toEqual(["path does not exist"]);
+    const noTarget = await hub.call("hub_install", { path: w.skill });
+    expect(noTarget.exit).toBe(EXIT.needsHuman);
+    expect(noTarget.lines).toEqual([(noTarget.data as { error: string }).error]);
+    expect(noTarget.lines[0]).toContain("hub_install requires target");
+    for (const a of adapters) expect(noTarget.lines[0]).toContain(a.id);
+    const unknown = await hub.call("bogus_tool_wide" as never, {});
+    expect(unknown.ok).toBe(false); expect(unknown.exit).toBe(EXIT.needsHuman);
+    expect(unknown.lines).toEqual(["unknown tool bogus_tool_wide"]);
+    const untargetedError = "hub_update needs the harnesses " + w.name + " was installed for, and the lock names none; the harnesses this hub knows are " + adapters.map((a) => a.id).join(", ");
+    grantFor(w.home, [w.skill]);
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const elsewhere = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(elsewhere.ok).toBe(false); expect(elsewhere.exit).toBe(EXIT.needsHuman);
+    expect(elsewhere.lines).toEqual([(elsewhere.data as { error: string }).error]);
+    expect(elsewhere.lines[0]).toContain("already installed in the user root");
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+    lock.entries[0]!.targets = [];
+    writeFileSync(lockFile, JSON.stringify(lock));
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const untargeted = await hub.call("hub_update", { name: w.name });
+    expect(untargeted.ok).toBe(false); expect(untargeted.exit).toBe(EXIT.needsHuman);
+    expect(untargeted.lines).toEqual([untargetedError]);
+  });
+
+  // D-132 (C-2): the top catch answers the bare sentence like the inner catches and the CLI,
+  // with no Error prefix; an errno code, when one exists, keeps its prefix.
+  it("answers the top-catch error without the Error prefix (D-132)", async () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "lock.json"), "{ not json");
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_search", { query: "" });
+    expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    expect(error).toMatch(/cannot read the lock/);
+    expect(error.startsWith("Error: ")).toBe(false);
+    expect(answer.lines).toEqual([error]);
+    const cliLines: string[] = [];
+    expect(await runCli(["list"], { home: w.home, projectRoot: w.projectRoot, out: (line) => cliLines.push(line) })).toBe(EXIT.needsHuman);
+    expect(cliLines.some((line) => line === error)).toBe(true);
+  });
+
+  // D-133 (C-3/C-4): MCP previews carry the grant-refused reason line the CLI prints when the
+  // door refused on a grant axis, the install preview data carries reason like remove/update,
+  // and the repair explicit-scope sentence stays the MCP-worded guard (core repair knows one
+  // scope only) - pinned here so the parity choice is explicit, not accidental.
+  it("carries the grant-refused reason in preview lines and install data (D-133)", async () => {
+    const w = world();
+    grantFor(w.home, [w.projectRoot]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "grant-source" });
+    const reasonLine = answer.lines.find((line) => line.startsWith("grant refused (user): the source"));
+    expect(reasonLine).toBeDefined();
+    const cliLines: string[] = [];
+    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => cliLines.push(line) })).toBe(EXIT.needsHuman);
+    expect(cliLines).toContain(reasonLine);
+    expect(answer.lines.at(-1)).toMatch(/^to authorise this write: /);
+  });
+
+  it("keeps the MCP-worded repair guard pinned (D-133)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const sentence = "hub_repair was asked for the project root, but " + w.name + " is installed only in: user";
+    const refused = await hub.call("hub_repair", { name: w.name, project: true });
+    expect(refused.ok).toBe(false); expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.lines).toEqual([sentence]);
+    expect(refused.data).toMatchObject({ error: sentence, name: w.name, scope: "project", foundScopes: ["user"] });
+  });
 });
