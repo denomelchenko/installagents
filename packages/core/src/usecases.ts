@@ -130,8 +130,14 @@ export function diagnose(
 ): { code: number; lines: string[] } {
   const rows = matrixRows(adapterList, surface, roots, scope);
   const lines: string[] = [];
+  // Two classes of line. A drift-class finding (a stale writer lock, a temp a killed writer left,
+  // a server command the harness cannot launch, a foreign destination) counts and drives the exit.
+  // A mode note — a file or directory wider than its limit — is printed but never counts: a mode-only
+  // pass answers `missing` with `drift 0` truthful beside it, never `drift`.
   let findings = 0;
+  let modeNotes = 0;
   const note = (line: string): void => { findings += 1; lines.push(line); };
+  const modeNote = (line: string): void => { modeNotes += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
   for (const which of scopes) {
     try { lines.push(grantWords(readScopeGrant(surface, which), which)); } catch (error) {
@@ -159,7 +165,7 @@ export function diagnose(
   const wider = (label: string, path: string, limit: number): void => {
     const mode = statSync(path, { throwIfNoEntry: false })?.mode;
     if (mode === undefined || (mode & 0o777 & 0o077) === 0) return;
-    note(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
+    modeNote(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
   };
   for (const which of scopes) {
     for (const [label, path] of [["grant", grantPath(surface, which)], ["lock", lockPath(surface, which)], ["state", statePath(surface, which)]] as const) {
@@ -204,7 +210,7 @@ export function diagnose(
   const interrupted = interruptedTemps(adapterList, surface, ["user", "project"]);
   for (const path of interrupted) lines.push(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
   const bad = rows.filter((r) => failingState(r.state));
-  if (!bad.length && !stale.length && !interrupted.length && !findings) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
+  if (!bad.length && !stale.length && !interrupted.length && !findings && !modeNotes) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
   // D-79 (ticket 03 tail): a bare repair is advised only where bare repair would actually run.
   // Origin and state alone do not prove that: a committed record keeps the row hub/drift even for
   // a directory swapped in after the install, and bare repair refuses bytes somebody else wrote.
@@ -243,6 +249,9 @@ export function diagnose(
   }
   // D-103: a pass whose only finding is a temp file answered 1 (`missing`), and nothing was missing.
   // A finding is something to act on, which is the code `drift` already means for temp and stale.
+  // R3 (D-119): that drift class is stale lock, temp, stale record, interrupted sibling, server
+  // command and foreign destination — never a wider mode, which is a note (`modeNote`) and falls
+  // through to `missing` when it is the only thing wrong.
   return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };
 }
 

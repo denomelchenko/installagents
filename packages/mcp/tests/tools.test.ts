@@ -298,10 +298,11 @@ describe("mcp tools", () => {
     expect((doctor.data as { error?: string }).error).toMatch(/lock/);
   });
 
-  // D-103: a diagnosis is the verb working. A note-only run exits 3 and is still `ok: true`, with the
-  // code in `data` for a caller that branches on it — a damaged lock above stays `ok: false`, because
-  // that one is a refusal to read something, not a finding.
-  it("answers a note-only doctor as ok, with the code in data", async () => {
+  // R3 (D-119): a wider mode never drives the drift exit. A mode-only doctor answers `missing` (1)
+  // with the mode line in `data.error`, and a diagnosis is still the verb working, so `ok` stays
+  // true as D-103 set it (tools.ts answers `ok` false only on a refusal) — a damaged lock above
+  // stays `ok: false`, because that one is a refusal to read something, not a finding.
+  it("answers a mode-only doctor as ok, with the code in data", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
@@ -309,7 +310,7 @@ describe("mcp tools", () => {
     chmodSync(join(w.home, ".installagents"), 0o755);     // a wider mode is a note, not a gap
     const doctor = await hub.call("hub_doctor", {});
     expect(doctor.ok).toBe(true);
-    expect(doctor.exit).toBe(EXIT.drift);
+    expect(doctor.exit).toBe(EXIT.missing);
     expect((doctor.data as { error?: string }).error).toMatch(/mode/);
   });
 

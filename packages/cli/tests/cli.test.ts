@@ -522,9 +522,9 @@ describe("cli", () => {
   // S1.13: the promise is 0700 for the state root and the store's own directories, 0600 for a blob
   // `repair` can still put back — and for the tree record and metadata beside it, which are store
   // files under the same promise. `doctor` named a wider service file and none of these.
-  // The row's acceptance wins over the earlier choice here: a wider mode is a finding, and a finding is
-  // `drift` (3), not `missing` (1) — D-103 moved the code after the output was seen printing
-  // `missing 0` beside exit 1.
+  // R3 (D-119): a wider mode is named but never drives the drift exit. A mode-only pass answers
+  // `missing` (1) with the mode lines printed and `drift 0` beside them, superseding the S1.13 pin
+  // that read `drift` (3). D-103's temp-only pass stays `drift`: a temp is drift-class, a mode is not.
   it("names a wider state root and a reusable blob, and fixes neither", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -537,8 +537,9 @@ describe("cli", () => {
     chmodSync(tree, 0o644);
     chmodSync(meta, 0o644);
     w.lines = [];
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
     const out = w.lines.join("\n");
+    expect(out).toContain("drift 0");
     expect(out).toContain("0755");
     expect(out).toContain(`chmod 700 ${dir}`);
     expect(out).toContain(`chmod 600 ${blob}`);
@@ -2586,13 +2587,13 @@ describe("the grant", () => {
   });
 
   // S1.4: a wider mode is named and never repaired — the person chose that file and `doctor` is a read.
-  // A finding is `drift` (3): the row's acceptance says the exit is not 0, and D-103 fixed which
-  // non-zero it is. It still fixes nothing.
-  it("doctor names a wider mode without fixing it, and exits 3", async () => {
+  // R3 (D-119): it still fixes nothing, but a mode alone exits `missing` (1), not `drift` (3) —
+  // D-103's temp-only drift stands, and a wider mode does not drive it.
+  it("doctor names a wider mode without fixing it, and exits 1", async () => {
     const w = world();
     const path = writeGrantFile(w);
     chmodSync(path, 0o644);
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
     expect(w.lines.join("\n")).toContain("0644");
     expect(w.lines.join("\n")).toContain(`chmod 600 ${path}`);
     expect(statSync(path).mode & 0o777).toBe(0o644);
