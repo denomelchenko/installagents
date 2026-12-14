@@ -396,6 +396,27 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     }
   });
 
+  // D-116: an unknown flag was silently ignored, so `install <dir> --target codex --confirm --dry-run`
+  // installed for real. A typo on a writing verb must refuse before any byte moves.
+  it("refuses an unknown flag before a writing verb runs (D-116)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--dry-run"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unknown flag: --dry-run");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("still installs when every flag is allowed (D-116 control)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses an unknown flag on a read verb too (D-116)", async () => {
+    const w = world();
+    expect(await runCli(["list", "--bogusflag"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unknown flag: --bogusflag");
+  });
+
 describe("cli", () => {
   // D-37: a killed install leaves a `.hub-*` sibling, an uncommitted intent and no lock entry, so
   // `remove` calls the bytes foreign and `doctor` reconciled nothing. The window is what separates

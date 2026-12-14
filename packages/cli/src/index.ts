@@ -68,6 +68,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.out(value ? `${verb}: ${what} comes first, before any flag` : `${verb} requires ${what}`);
     return undefined;
   };
+  /**
+   * D-116: the first `--flag` token in `rest` the verb does not allow, or null. Flags are read by
+   * exact token everywhere (`flag`/`bool`), so a `--name=value` spelling is refused here as
+   * unknown rather than silently not applying.
+   */
+  const unknownFlag = (allowed: ReadonlySet<string>): string | null => {
+    for (const tok of rest) {
+      if (!tok.startsWith("--")) continue;
+      const name = tok.split("=")[0]!;
+      if (!allowed.has(name)) return name;
+    }
+    return null;
+  };
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
   const asked = bool("--project") ? "project" : flag("--scope");
   // A value this does not know is refused, never read as "all": on a verb that deletes, a typo
@@ -165,6 +178,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   switch (cmd) {
     case "authorize": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--revoke', '--source', '--targets', '--operations', '--expires']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
         if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
@@ -241,6 +256,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "install": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--name', '--target', '--show-env', '--force']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       // A3.6/A3.6a: both use cases validate the same three things for a caller that reaches them with
@@ -294,6 +311,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "list": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--json']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       // A3.1: the rows come from the use case, so `hub_list` cannot answer differently. The grant is
       // this verb's own: only `--json` prints it, and reading it earlier cost a person their rows.
       const user = stateAt("user");
@@ -318,6 +337,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "verify": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       // A3.1: the verb's decision lives in `core/src/usecases.ts`, so an MCP tool reads it without
       // building argv. The CLI keeps what is its own — the refusal below and the printing.
       const user = stateAt("user");
@@ -335,6 +356,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "remove": {
       const name = positional("remove", "an artifact name");
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--target', '--force']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       if (!name) return EXIT.needsHuman;
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
       // (D-9, 2026-12-09). The verb answers 0 or 5, and refuses before the first delete.
@@ -344,6 +367,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "doctor": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       // A3.1: the findings are a core use case, so `hub_doctor` reads them instead of building argv.
       // What stays here is the CLI's own: refusing a damaged record and printing.
       const user = stateAt("user");
@@ -362,6 +387,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
     case "repair": {
       const name = positional("repair", "an artifact name");
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--force']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       if (!name) return EXIT.needsHuman;
       // A3.6b: the repair is a core use case, as install and remove already are (D-9); both shapes
       // live in usecases.ts, and this case parses, calls, and prints the Decision.
@@ -370,6 +397,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "prune": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       // The store keeps a version nothing names any more, and no read path will ever ask for it:
       // `repair` and `replay` resolve a digest only out of a lock. A digest one scope's lock still
       // names is reachable from the other root's readers (`meta` is read in both), so the reference
@@ -495,6 +524,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "export": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--out']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       const out = flag("--out") ?? "dist";
       const { exportSite } = await import("./site.js");
       try {
@@ -508,6 +539,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "serve": {
+      const bad = unknownFlag(new Set(['--project', '--scope', '--confirm', '--port']));
+      if (bad) { deps.out('unknown flag: ' + bad); return EXIT.needsHuman; }
       const { serveSite } = await import("./site.js");
       const port = Number(flag("--port") ?? 7317);
       try {
