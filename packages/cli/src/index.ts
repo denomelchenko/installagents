@@ -74,13 +74,21 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   /**
    * D-116/D-121: the first parse refusal in `rest` as a full line, or null. An unknown flag
    * names the flag; a value on a bool flag refuses; a value flag seen again in either spelling
-   * refuses, because taking the first in silence would act on a destination nobody chose.
+   * refuses, because taking the first in silence would act on a destination nobody chose. A
+   * positional past the verb's count refuses too (D-122): the first surplus token is named,
+   * because a second word taken in silence is a destination nobody chose either.
    */
   const valueFlags = new Set(["--name", "--target", "--scope", "--out", "--port", "--source", "--targets", "--operations", "--expires"]);
-  const parseGuard = (allowed: ReadonlySet<string>): string | null => {
+  const parseGuard = (allowed: ReadonlySet<string>, expectedPositionals: number): string | null => {
     const seen = new Set<string>();
-    for (const tok of rest) {
-      if (!tok.startsWith("--")) continue;
+    let positionals = 0;
+    for (let i = 0; i < rest.length; i++) {
+      const tok = rest[i]!;
+      if (!tok.startsWith("--")) {
+        positionals++;
+        if (positionals > expectedPositionals) return "unexpected argument: " + tok;
+        continue;
+      }
       const eq = tok.indexOf("=");
       const name = eq >= 0 ? tok.slice(0, eq) : tok;
       if (!allowed.has(name)) return "unknown flag: " + name;
@@ -88,6 +96,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (valueFlags.has(name)) {
         if (seen.has(name)) return "flag " + name + " given twice";
         seen.add(name);
+        // D-122: the token after a value flag is its value, not a positional, unless it is a flag.
+        if (eq < 0 && rest[i + 1] !== undefined && !rest[i + 1]!.startsWith("--")) i++;
       }
     }
     return null;
@@ -189,7 +199,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
   switch (cmd) {
     case "authorize": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--revoke', '--source', '--targets', '--operations', '--expires']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--revoke', '--source', '--targets', '--operations', '--expires']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const file = grantPath(deps, scope);
       if (bool("--revoke")) {
@@ -267,7 +277,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return EXIT.clean;
     }
     case "install": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--name', '--target', '--show-env', '--force']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--name', '--target', '--show-env', '--force']), 1);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const dir = rest[0];
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
@@ -322,7 +332,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "list": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--json']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--json']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       // A3.1: the rows come from the use case, so `hub_list` cannot answer differently. The grant is
       // this verb's own: only `--json` prints it, and reading it earlier cost a person their rows.
@@ -348,7 +358,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "verify": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       // A3.1: the verb's decision lives in `core/src/usecases.ts`, so an MCP tool reads it without
       // building argv. The CLI keeps what is its own — the refusal below and the printing.
@@ -367,7 +377,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     }
     case "remove": {
       const name = positional("remove", "an artifact name");
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--target', '--force']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--target', '--force']), 1);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       if (!name) return EXIT.needsHuman;
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
@@ -378,7 +388,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "doctor": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       // A3.1: the findings are a core use case, so `hub_doctor` reads them instead of building argv.
       // What stays here is the CLI's own: refusing a damaged record and printing.
@@ -398,7 +408,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
 
     case "repair": {
       const name = positional("repair", "an artifact name");
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--force']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--force']), 1);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       if (!name) return EXIT.needsHuman;
       // A3.6b: the repair is a core use case, as install and remove already are (D-9); both shapes
@@ -408,7 +418,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return answer.code;
     }
     case "prune": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       // The store keeps a version nothing names any more, and no read path will ever ask for it:
       // `repair` and `replay` resolve a digest only out of a lock. A digest one scope's lock still
@@ -535,7 +545,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "export": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const out = flag("--out") ?? "dist";
       const { exportSite } = await import("./site.js");
@@ -550,7 +560,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     case "serve": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--port']));
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--port']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const { serveSite } = await import("./site.js");
       const port = Number(flag("--port") ?? 7317);

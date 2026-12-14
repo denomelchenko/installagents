@@ -102,7 +102,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === w.name)).toBe(true);   // the entry was never dropped
     w.lines = [];
-    expect(await runCli(["verify", w.name], deps(w))).toBe(EXIT.clean);   // ownership record intact: verify calls it ours
+    expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);   // ownership record intact: verify calls it ours (D-122: verify takes no positional)
   });
 
   // D-99: the server branch's undo, reached from inside the body. The second config directory is
@@ -2918,5 +2918,36 @@ describe("the durable record", () => {
     w.lines = [];
     expect(await runCli(["list", "--scope=project"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).not.toContain(w.name);
+  });
+
+  // D-122: a surplus positional refuses before any write. Values of value flags are not
+  // positionals, so the control case fails if flag values were counted.
+  it("refuses surplus positional arguments on install (positional)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "extra"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unexpected argument: extra");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("refuses surplus positional arguments on repair and leaves the entry untouched (positional)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    w.lines = [];
+    expect(await runCli(["repair", w.name, "WRONGNAME", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unexpected argument: WRONGNAME");
+    expect(readFileSync(dest, "utf8")).toBe("# demo");
+  });
+
+  it("accepts the install shape with a flag value that looks positional (positional control)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses surplus positional arguments on list (positional)", async () => {
+    const w = world();
+    expect(await runCli(["list", "extra"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unexpected argument: extra");
   });
 });
