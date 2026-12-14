@@ -244,6 +244,40 @@ describe("mcp tools", () => {
     expect((refused.data as { needsConfirmation: boolean }).needsConfirmation).toBe(true);
     expect(existsSync(join(dest, "OWNER.md"))).toBe(true);
   });
+  // An explicitly named scope with no entry refuses instead of repairing the other root: the
+  // fallback to found[0] rewrote the user copy when a caller asked for project:true.
+  it("refuses hub_repair when the named scope holds no entry, writing nothing", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const userJournal = join(w.home, ".installagents", "journal.jsonl");
+    const readIf = (p: string) => (existsSync(p) ? readFileSync(p, "utf8") : "");
+    const userBytes = readFileSync(dest, "utf8");
+    const journalBefore = readIf(userJournal);
+    const refused = await hub.call("hub_repair", { name: w.name, project: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(refused.data)).toContain("project");
+    expect(JSON.stringify(refused.data)).toContain("user");
+    expect(readFileSync(dest, "utf8")).toBe(userBytes);
+    expect(readIf(userJournal)).toBe(journalBefore);
+    expect(existsSync(join(w.projectRoot, ".installagents", "journal.jsonl"))).toBe(false);
+  });
+
+  it("repairs a project install when the named scope holds the entry", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    projectGrantFor(w.home, w.projectRoot, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "# drifted");
+    const repaired = await hub.call("hub_repair", { name: w.name, project: true });
+    expect(repaired.ok).toBe(true);
+    expect(repaired.data).toEqual({ repaired: w.name, scope: "project" });
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toContain("# demo");
+  });
 
   // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
   // they fail, so a caller can branch on it. `hub_verify` and `hub_doctor` returned `data: {}` and

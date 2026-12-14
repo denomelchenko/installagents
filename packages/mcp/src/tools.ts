@@ -253,10 +253,17 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_repair": {
         const name = String(args["name"] ?? "");
-        const scope: Scope = args["project"] === true ? "project" : "user";
+        const explicit = args["project"] === true;
+        const scope: Scope = explicit ? "project" : "user";
         const found = foundFor(name);
         if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
-        const target = found.find((f) => f.scope === scope) ?? found[0]!;
+        const named = found.find((f) => f.scope === scope);
+        // An explicit scope with no entry refuses here: falling back to found[0] would repair the
+        // other root the caller did not name. The default call keeps the fallback.
+        if (!named && explicit) {
+          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_repair was asked for the ${scope} root, but ${name} is installed only in: ${found.map((f) => f.scope).join(", ")}`, name, scope, foundScopes: found.map((f) => f.scope) }, lines };
+        }
+        const target = named ?? found[0]!;
         // D-33: confirmed and force are never taken from the call — a wire argument is not the
         // person's confirmation. A foreign destination refuses here, and the refusal names the
         // CLI --force the person alone can give.
