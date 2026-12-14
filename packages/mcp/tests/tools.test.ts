@@ -498,6 +498,34 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
+  // D-118: destinationsFor drops unknown ids silently, so an all-unknown request previewed
+  // empty destinations and a mixed one previewed the valid harness unnamed. Core refuses by name.
+  it("refuses hub_install with an unknown harness, naming it and writing nothing", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "bogus-harness" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toContain("unknown harness: bogus-harness");
+    expect(answer.data).not.toHaveProperty("needsConfirmation");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+  });
+
+  it("refuses hub_install with a mixed valid and unknown target, naming the unknown and writing nothing", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex,bogus-harness" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toContain("unknown harness: bogus-harness");
+    expect(answer.data).not.toHaveProperty("needsConfirmation");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+  });
+
   // S1.12: an update of an entry that names no harness drove `install --target ""`, and the CLI's own
   // refusal was the only thing between it and a guess about where the bytes belong.
   it("refuses to update an entry that names no harness, and names the harnesses", async () => {

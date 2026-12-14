@@ -169,6 +169,11 @@ export function createHubTools(deps: HubDeps) {
         if (!ids.length) {
           return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}` }, lines };
         }
+        const unknown = ids.filter((id) => !adapterById(id));
+        if (unknown.length) {
+          const error = unknown.map((id) => `unknown harness: ${id}`).join(", ");
+          return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+        }
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
