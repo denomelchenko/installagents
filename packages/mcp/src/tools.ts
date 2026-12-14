@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
 import { readScopeGrant, type Surface } from "../../core/src/state.js";
-import { askDoor, authorizeCommand, previewLaunch, previewTree, writeAllowed, type Allowed } from "../../core/src/authorise.js";
+import { askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, writeAllowed, type Allowed, type WriteRequest } from "../../core/src/authorise.js";
 import { canonical } from "../../core/src/grant.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -144,6 +144,15 @@ export function createHubTools(deps: HubDeps) {
     }
   }
 
+  // D-130 (F6): a no-grant preview refusal speaks in lines like the CLI does - the preview
+  // head naming the destinations, then the authorize tail - instead of an empty channel
+  // with the payload only in data. The dialect stays in core (previewLines); the sentence
+  // after the head is the refusalLinesFor tail a tool surface keeps, minus rerun-with-confirm.
+  const previewRefusalLines = (preview: WriteRequest, authorize: string | null): string[] => [
+    previewLines(preview)[0]!,
+    ...(authorize ? ['to authorise this write: ' + authorize] : []),
+  ];
+
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
     // D-33: refusal is the floor and a grant is the only authority. The caller is the agent, so an
@@ -158,7 +167,7 @@ export function createHubTools(deps: HubDeps) {
         const entry = entries().find((e) => e.name === args["name"]);
         return entry
           ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, surface, readRoots(surface), "all").data.filter((r) => r.name === entry.name) }, lines }
-          : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines };
+          : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines: [`no such artifact: ${String(args["name"])}`] };
       }
       case "hub_install": {
         const dir = String(args["path"] ?? "");
@@ -207,7 +216,7 @@ export function createHubTools(deps: HubDeps) {
           // The CLI writes this line inside the use case's own door; a tool that stops at its outer
           // door writes it here, or the trail would say the hub is never refused over MCP.
           appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines };
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, preview: { path: dir, target: targets, ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer.preview, authorize) };
         }
         // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
         // and the undo of a failed write live inside them, and each one's own door re-asks with the
@@ -244,7 +253,7 @@ export function createHubTools(deps: HubDeps) {
             // `remove` names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
             appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door.preview, authorize) };
           }
           answers.set(scope, door);
         }
@@ -268,7 +277,8 @@ export function createHubTools(deps: HubDeps) {
         // An explicit scope with no entry refuses here: falling back to found[0] would repair the
         // other root the caller did not name. The default call keeps the fallback.
         if (!named && explicit) {
-          return { ok: false, exit: EXIT.needsHuman, data: { error: `hub_repair was asked for the ${scope} root, but ${name} is installed only in: ${found.map((f) => f.scope).join(", ")}`, name, scope, foundScopes: found.map((f) => f.scope) }, lines };
+          const error = `hub_repair was asked for the ${scope} root, but ${name} is installed only in: ${found.map((f) => f.scope).join(", ")}`;
+          return { ok: false, exit: EXIT.needsHuman, data: { error, name, scope, foundScopes: found.map((f) => f.scope) }, lines: [error] };
         }
         const target = named ?? found[0]!;
         // D-33: confirmed and force are never taken from the call — a wire argument is not the
@@ -329,7 +339,7 @@ export function createHubTools(deps: HubDeps) {
             // destinations, plus the digests this move takes the entry from and to.
             const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
             appendEvent(surface, p.scope, { verb: "refusal", name, targets: p.entry.targets });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door.preview, authorize) };
           }
           doors.push(door);
         }
@@ -413,7 +423,8 @@ export function createHubTools(deps: HubDeps) {
       return await run(name, args);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
-      return { ok: false, exit: EXIT.needsHuman, data: { error: code ? `${code}: ${(error as Error).message}` : String(error) }, lines: [] };
+      const errorText = code ? `${code}: ${(error as Error).message}` : String(error);
+      return { ok: false, exit: EXIT.needsHuman, data: { error: errorText }, lines: [errorText] };
     }
   }
   return { tools: TOOLS, call };

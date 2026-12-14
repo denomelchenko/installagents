@@ -261,6 +261,8 @@ describe("mcp tools", () => {
     expect(refused.exit).toBe(EXIT.needsHuman);
     expect(JSON.stringify(refused.data)).toContain("project");
     expect(JSON.stringify(refused.data)).toContain("user");
+    // D-127 (F2): the refusal sentence travels in lines like every sibling refusal, not data only.
+    expect(refused.lines).toEqual([(refused.data as { error: string }).error]);
     expect(readFileSync(dest, "utf8")).toBe(userBytes);
     expect(readIf(userJournal)).toBe(journalBefore);
     expect(existsSync(join(w.projectRoot, ".installagents", "journal.jsonl"))).toBe(false);
@@ -563,6 +565,12 @@ describe("mcp tools", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
     expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    // D-130 (F6): the no-grant preview speaks in lines like the CLI does - the would-install
+    // head and the authorize tail, never an empty channel with the payload only in data.
+    expect(answer.lines).toEqual([
+      `would install ${w.name} into ${join(w.home, ".agents", "skills", w.name)}`,
+      `to authorise this write: ${command}`,
+    ]);
     // A grant that covers the install but not the operation is a refusal with a different reason, and
     // the command is the one that adds that operation — the values the refusal holds, source included.
     grantFor(w.home, [w.skill], []);
@@ -976,5 +984,62 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect((answer.data as { error: string }).error).toBe("not ours: never-installed");
     expect(answer.lines).toEqual(["not ours: never-installed"]);
+  });
+
+  // D-128 (F3): an unknown inspect answers the sentence in lines as well as data.error, keeping
+  // the missing exit - the refusal channel must not be empty for a plain lookup miss.
+  it("answers hub_inspect for an unknown name with the sentence in lines (D-128)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const answer = await hub.call("hub_inspect", { name: "never-installed" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.missing);
+    expect((answer.data as { error: string }).error).toBe("no such artifact: never-installed");
+    expect(answer.lines).toEqual(["no such artifact: never-installed"]);
+  });
+
+  // D-129 (F4 latent): an uncaught throw reaches the client in data.error only. A damaged lock
+  // read inside hub_search throws out of run() into the top catch; the sentence must travel in
+  // lines too, message-only, with nothing fabricated around it.
+  it("answers a damaged lock in lines from the top catch, message-only (D-129)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "lock.json"), "{ not json");
+    const answer = await hub.call("hub_search", { query: "" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const error = (answer.data as { error: string }).error;
+    expect(error).toMatch(/cannot read the lock/);
+    expect(answer.lines).toEqual([error]);
+  });
+
+  // D-130 (F6): the remove and update preview refusals share the install shape - head plus
+  // authorize tail in lines. Both write with a grant, then lose it, so the door refuses again.
+  it("answers no-grant remove and update previews in lines (D-130)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const removed = await hub.call("hub_remove", { name: w.name });
+    const removeAuth = (removed.data as { authorize: string }).authorize;
+    expect(removed.ok).toBe(false);
+    expect(removed.exit).toBe(EXIT.needsHuman);
+    expect(removeAuth).toBeDefined();
+    expect(removed.lines).toEqual([
+      'would remove ' + w.name + ' from ' + join(w.home, ".agents", "skills", w.name),
+      'to authorise this write: ' + removeAuth,
+    ]);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const updated = await hub.call("hub_update", { name: w.name });
+    const updateAuth = (updated.data as { authorize: string }).authorize;
+    expect(updated.ok).toBe(false);
+    expect(updated.exit).toBe(EXIT.needsHuman);
+    expect(updateAuth).toBeDefined();
+    expect(updated.lines).toEqual([
+      'would update ' + w.name + ' into ' + join(w.home, ".agents", "skills", w.name),
+      'to authorise this write: ' + updateAuth,
+    ]);
   });
 });
