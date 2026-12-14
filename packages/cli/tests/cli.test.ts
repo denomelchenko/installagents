@@ -1524,6 +1524,23 @@ describe("cli", () => {
     }
   });
 
+  // D-126 (F5): a bare export wrote 15 files into ./dist and answered clean. The site is
+  // written where --out names, never into an inferred dist by surprise; nothing is written.
+  it("refuses a bare export without --out, writing nothing (D-126)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    const cwd = process.cwd();
+    process.chdir(w.projectRoot);
+    try {
+      expect(await runCli(["export"], deps(w))).toBe(EXIT.needsHuman);
+    } finally {
+      process.chdir(cwd);
+    }
+    expect(w.lines).toEqual(["export needs --out <dir>: the site is written there, never ./dist by surprise"]);
+    expect(existsSync(join(w.projectRoot, "dist"))).toBe(false);
+  });
+
   // Control for D-123: narrowing the two failures above must not change a valid export.
   it("still exports a valid site cleanly (D-123 control)", async () => {
     const w = world();

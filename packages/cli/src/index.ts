@@ -547,7 +547,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "export": {
       const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
-      const out = flag("--out") ?? "dist";
+      const out = flag("--out");
+      // D-126 (F5): no inferred ./dist - the site is written where --out names or not at all.
+      if (!out) { deps.out("export needs --out <dir>: the site is written there, never ./dist by surprise"); return EXIT.needsHuman; }
       const { exportSite } = await import("./site.js");
       try {
         const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out, readScope);
