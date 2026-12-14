@@ -38,7 +38,7 @@ try {
   await client.connect(transport);
 
   const { tools } = await client.listTools();
-  check("agent lists the hub tools", tools.length === 8, `${tools.length} tools: ${tools.map((t) => t.name).join(", ")}`);
+  check("agent lists the hub tools", tools.length === 9, `${tools.length} tools: ${tools.map((t) => t.name).join(", ")}`);
 
   const asJson = (result) => {
     const text = result.content?.[0]?.text ?? "";

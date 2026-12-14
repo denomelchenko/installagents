@@ -12,11 +12,11 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEvent } from "../../core/src/journal.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
-  | "hub_update" | "hub_verify" | "hub_list" | "hub_doctor";
+  | "hub_update" | "hub_verify" | "hub_list" | "hub_doctor" | "hub_repair";
 
 export interface ToolSpec { name: ToolName; description: string }
 export interface ToolResult { ok: boolean; exit: number; data: unknown; lines: string[] }
@@ -39,6 +39,7 @@ export const TOOLS: ToolSpec[] = [
   { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files." },
   { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted." },
   { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply." },
+  { name: "hub_repair", description: "Call this when verify or doctor reported drift or missing files you want put back: it rebuilds the installed copy from the hub's record. It refuses a destination holding files the hub never wrote; that replacement needs the CLI --force, which a tool call cannot give." },
 ];
 
 export function createHubTools(deps: HubDeps) {
@@ -249,6 +250,21 @@ export function createHubTools(deps: HubDeps) {
           if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: `remove exited ${answer.code}`, name, scope }, lines };
         }
         return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
+      }
+      case "hub_repair": {
+        const name = String(args["name"] ?? "");
+        const scope: Scope = args["project"] === true ? "project" : "user";
+        const found = foundFor(name);
+        if (!found.length) return { ok: false, exit: EXIT.missing, data: { error: "not installed", name }, lines };
+        const target = found.find((f) => f.scope === scope) ?? found[0]!;
+        // D-33: confirmed and force are never taken from the call — a wire argument is not the
+        // person's confirmation. A foreign destination refuses here, and the refusal names the
+        // CLI --force the person alone can give.
+        const decision = await repair(adapters, surface, target.scope, { name, confirmed: false, force: false });
+        lines.push(...decision.lines);
+        return decision.code === EXIT.clean
+          ? { ok: true, exit: decision.code, data: { repaired: name, scope: target.scope }, lines }
+          : { ok: false, exit: decision.code, data: { error: `repair exited ${decision.code}: ${decision.lines.join("; ")}`, needsConfirmation: decision.code === EXIT.needsHuman, name, scope: target.scope }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");

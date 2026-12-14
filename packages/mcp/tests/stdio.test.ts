@@ -45,7 +45,7 @@ async function listToolsOf(server: ReturnType<typeof createMcpServer>) {
 }
 
 describe("mcp stdio server", () => {
-  it("lists eight tools and installs through a real client connection", async () => {
+  it("lists nine tools and installs through a real client connection", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
@@ -60,7 +60,7 @@ describe("mcp stdio server", () => {
 
     const listed = await client.listTools();
     expect(listed.tools.map((t) => t.name)).toContain("hub_install");
-    expect(listed.tools).toHaveLength(8);
+    expect(listed.tools).toHaveLength(9);
     expect(listed.tools.every((t) => t.description?.startsWith("Call this"))).toBe(true);
 
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });

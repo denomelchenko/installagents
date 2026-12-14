@@ -17,15 +17,17 @@ const SCHEMAS = {
   hub_install: { path: z.string(), target: z.string().optional(), project: z.boolean().optional() },
   hub_remove: { name: z.string(), targets: z.array(z.string()).optional() },
   hub_update: { name: z.string() },
+  hub_repair: { name: z.string(), project: z.boolean().optional() },
   hub_verify: {}, hub_list: {}, hub_doctor: {},
 } as const;
 const ANNOTATIONS = {
   hub_search: { readOnlyHint: true }, hub_inspect: { readOnlyHint: true }, hub_list: { readOnlyHint: true },
   hub_verify: { readOnlyHint: true }, hub_doctor: { readOnlyHint: true },
   hub_install: { destructiveHint: true }, hub_remove: { destructiveHint: true }, hub_update: { destructiveHint: true },
+  hub_repair: { destructiveHint: true },
 } as const;
 
-/** One server, eight tools, stdio transport. Logic lives in tools.ts (tested). */
+/** One server, nine tools, stdio transport. Logic lives in tools.ts (tested). */
 export function createMcpServer(deps: McpDeps): McpServer {
   const hub = createHubTools(deps);
   const server = new McpServer({ name: "installagents", version: "0.1.0" });

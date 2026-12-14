@@ -19,7 +19,7 @@ function world() {
 // D-33: the caller is the agent, so a write needs a grant a person wrote. Tests that write say
 // which of their own paths a grant covers, and every test that must be refused simply grants none.
 const ALL_TARGETS = ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"];
-function grantFor(home: string, sources: string[], operations: ("install" | "remove" | "update")[] = ["install", "remove", "update"]) {
+function grantFor(home: string, sources: string[], operations: ("install" | "remove" | "update" | "repair")[] = ["install", "remove", "update", "repair"]) {
   const dir = join(home, ".installagents");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "grant.json"), JSON.stringify({
@@ -30,7 +30,7 @@ function grantFor(home: string, sources: string[], operations: ("install" | "rem
 
 // S1.1: a project grant is the user root's record, one file per canonical project path, and it names
 // the project it was granted for.
-function projectGrantFor(home: string, projectRoot: string, sources: string[], operations: ("install" | "remove" | "update")[] = ["install", "remove", "update"]) {
+function projectGrantFor(home: string, projectRoot: string, sources: string[], operations: ("install" | "remove" | "update" | "repair")[] = ["install", "remove", "update", "repair"]) {
   const dir = join(home, ".installagents", "projects");
   mkdirSync(dir, { recursive: true });
   const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
@@ -51,8 +51,8 @@ function mcpFixture() {
 }
 
 describe("mcp tools", () => {
-  it("exposes eight router-style tools", () => {
-    expect(TOOLS).toHaveLength(8);
+  it("exposes nine router-style tools", () => {
+    expect(TOOLS).toHaveLength(9);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
   // S1.1: a repository that ships `.installagents/grant.json` carried the permission for its own
@@ -208,6 +208,41 @@ describe("mcp tools", () => {
     expect((removed.data as { scopes: string[] }).scopes).toEqual(["user", "project"]);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+  });
+
+  it("lists nine tools and describes hub_repair", () => {
+    expect(TOOLS).toHaveLength(9);
+    expect(TOOLS.find((t) => t.name === "hub_repair")!.description.startsWith("Call this")).toBe(true);
+  });
+
+  it("repairs a healthy install over MCP", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const repaired = await hub.call("hub_repair", { name: w.name });
+    expect(repaired.ok).toBe(true);
+    expect(repaired.lines).toContain(`repaired ${w.name}`);
+    expect(repaired.data).toEqual({ repaired: w.name, scope: "user" });
+  });
+
+  // D-79/D-33: a destination the hub never wrote refuses with exit 5 and names the CLI --force; a
+  // force flag sent on the wire is ignored, because it is never the person's confirmation.
+  it("refuses a foreign destination and names the CLI force, ignoring a wire force", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    rmSync(dest, { recursive: true, force: true });
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "OWNER.md"), "mine");
+    const refused = await hub.call("hub_repair", { name: w.name, force: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(JSON.stringify(refused.data)).toContain("--force");
+    expect((refused.data as { needsConfirmation: boolean }).needsConfirmation).toBe(true);
+    expect(existsSync(join(dest, "OWNER.md"))).toBe(true);
   });
 
   // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
