@@ -95,6 +95,7 @@ it("keeps the mode of the file it replaces", () => {
     expect(thrown, "readTree must refuse the fifo, not read it").toBeInstanceOf(StoreError);
     expect((thrown as Error).message).toContain(fifo);
     expect((thrown as Error).message).toContain("fifo");
+    expect((thrown as Error).message).toContain("tree entry");
   });
 
   it("reports an unreadable tree record as unreadable, not as absent", () => {
@@ -408,3 +409,53 @@ describe("canReplaceWithoutForce", () => {
   });
 });
 
+describe("FIFO at a blob path (D-78)", () => {
+  // D-78: readTree has refused a FIFO since S1.10, but readBlobAt and Store.put read a named blob
+  // path with no isFile test, so a FIFO at blobs/<digest> blocks them the same way. The writer is
+  // held open for a second, so a bare read waits inside the case instead of hanging the suite.
+  it("readBlobAt refuses a fifo at the blob path instead of waiting on it", { timeout: 15_000 }, () => {
+    const root = mkdtempSync(join(tmpdir(), "blob-"));
+    mkdirSync(join(root, "blobs"), { recursive: true });
+    const digest = "a".repeat(64);
+    const path = join(root, "blobs", digest);
+    const made = spawnSync("mkfifo", [path]);
+    expect(made.status, "mkfifo is part of the POSIX platform this product targets").toBe(0);
+    const writer = spawn("sh", ["-c", 'sleep 1 > "$1"', "sh", path], { stdio: "ignore" });
+    let thrown: unknown = null;
+    try {
+      readBlobAt(root, digest);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      writer.kill();
+    }
+    expect(thrown, "readBlobAt must refuse the fifo, not read it").toBeInstanceOf(StoreError);
+    expect((thrown as Error).message).toContain(path);
+    expect((thrown as Error).message).toContain("fifo");
+    expect((thrown as Error).message).toContain("only a regular file is a blob");
+  });
+
+  it("Store.put refuses a fifo at the blob path and writes nothing", { timeout: 15_000 }, () => {
+    const s = mk();
+    const data = bytes("# demo\n");
+    const digest = mk().put(data);
+    const path = join(s.root, "blobs", digest);
+    const made = spawnSync("mkfifo", [path]);
+    expect(made.status, "mkfifo is part of the POSIX platform this product targets").toBe(0);
+    const writer = spawn("sh", ["-c", 'sleep 1 > "$1"', "sh", path], { stdio: "ignore" });
+    let thrown: unknown = null;
+    try {
+      s.put(data);
+    } catch (error) {
+      thrown = error;
+    } finally {
+      writer.kill();
+    }
+    expect(thrown, "Store.put must refuse the fifo, not read it").toBeInstanceOf(StoreError);
+    expect((thrown as Error).message).toContain(path);
+    expect((thrown as Error).message).toContain("fifo");
+    expect((thrown as Error).message).toContain("only a regular file is a blob");
+    expect(lstatSync(path).isFIFO()).toBe(true);   // nothing was written over the fifo
+    expect(lstatSync(path).size).toBe(0);
+  });
+});

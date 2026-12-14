@@ -40,6 +40,15 @@ export function specialKind(stats: Stats): string {
 }
 
 /**
+ * Refuse to read a path that is not a regular file. A FIFO read waits for a writer that may never come,
+ * so the kind is named before any `readFileSync` runs (D-78). `noun` is what the path claimed to be.
+ */
+export function assertRegularFile(path: string, noun = "blob"): void {
+  const stats = statSync(path);
+  if (!stats.isFile()) throw new StoreError(`cannot read ${path}: it is a ${specialKind(stats)}, and only a regular file is a ${noun}`);
+}
+
+/**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
  */
@@ -68,7 +77,7 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
         try { stats = statSync(p); } catch (error) { fail(path, error); return; }
         // A FIFO, a socket and a device are not tree entries, and `readFileSync` on a FIFO waits for a
         // writer that may never come — the size the ceiling reads is 0 (S1.10).
-        if (!stats.isFile()) throw new StoreError(`cannot read ${p} in the tree at ${dir}: it is a ${specialKind(stats)}, and only a regular file or a link is a tree entry`);
+        assertRegularFile(p, "tree entry");
         const size = stats.size;
         if (total + size > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         let content: Uint8Array;
@@ -253,6 +262,7 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
   const path = join(root, "blobs", digest);
   if (!existsSync(path)) return null;
+  assertRegularFile(path);
   try {
     return new Uint8Array(readFileSync(path));
   } catch (error) {
@@ -384,6 +394,7 @@ export class Store {
     const d = sha256(bytes);
     const path = this.blobPath(d);
     assertNoLink(path);
+    if (existsSync(path)) assertRegularFile(path);
     const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
     if (held === null || sha256(held) !== d) { writeAtomic(path, bytes); privateFile(path); }
     return d;
