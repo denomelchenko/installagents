@@ -73,7 +73,8 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
   if (!manifest) return { kind: "skill", server: null };
   const body = new TextDecoder().decode(manifest.content);
   let raw: unknown;
-  try { raw = JSON.parse(body); } catch { return { kind: "skill", server: null }; }
+  // D-143: a manifest that exists but is not JSON is a refusal naming it, never a silent skill.
+  try { raw = JSON.parse(body); } catch { throw new ManifestError("manifest.json is not valid JSON"); }
   if (!raw || typeof raw !== "object" || (raw as { kind?: unknown }).kind !== "mcp_server") {
     try { return { kind: parseManifest(body).kind, server: null }; } catch { return { kind: "skill", server: null }; }
   }

@@ -1227,4 +1227,37 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect((answer.data as { error: string }).error).toBe(answer.lines.join("; "));
   });
 
+
+  // D-142 (C1): duplicate install targets install once cleanly - no phantom lock entry.
+  it("installs duplicate targets once cleanly (D-142)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
+    expect(installed.ok).toBe(true); expect(installed.exit).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    const verified = await hub.call("hub_verify");
+    expect(verified.ok).toBe(true); expect(verified.exit).toBe(EXIT.clean);
+  });
+
+  // D-143 (C2): a broken-JSON manifest refuses install and update naming manifest.json.
+  it("refuses a broken-JSON manifest on install and update (D-143)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    writeFileSync(join(w.skill, "manifest.json"), "{");
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(installed.ok).toBe(false); expect(installed.exit).toBe(EXIT.needsHuman);
+    expect(installed.lines.join("\n")).toContain("manifest.json");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    rmSync(join(w.skill, "manifest.json"));
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    writeFileSync(join(w.skill, "manifest.json"), "{");
+    const updated = await hub.call("hub_update", { name: w.name });
+    expect(updated.ok).toBe(false); expect(updated.exit).toBe(EXIT.needsHuman);
+    expect(updated.lines.join("\n")).toContain("manifest.json");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
 });

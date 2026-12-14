@@ -700,7 +700,8 @@ export async function installArtifact(
   request: InstallRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { dir, name, targets, confirmed, force, verb = "install" } = request;
+  const { dir, name, confirmed, force, verb = "install" } = request;
+  const targets = [...new Set(request.targets)];  // D-142: a duplicate id installs once, never twice into one dest
   // A3.6: this is the surface a second caller reaches without argv, so the guards the CLI case
   // carried live here now — `remove` validates itself for the same reason. A name the CLI would
   // refuse must not become a path outside every harness root because a caller skipped `runCli`.
@@ -929,7 +930,8 @@ export async function installServer(
   request: InstallServerRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { name, dir, server, targets, confirmed, verb = "install" } = request;
+  const { name, dir, server, confirmed, verb = "install" } = request;
+  const targets = [...new Set(request.targets)];  // D-142: dedupe like installArtifact
   // A3.6a: this is the surface a second caller reaches without argv, so the three guards the CLI's
   // `install` case carries live here too — `installArtifact` takes the same ones for the same reason.
   // A name the CLI would refuse must not become a config key because a caller skipped `runCli`.
