@@ -385,4 +385,11 @@ describe("focus and motion in the stylesheet", () => {
     expect(css + rules).not.toMatch(/scrollbar-width:\s*none/);
     expect(css + rules).not.toMatch(/::-webkit-scrollbar\s*\{[^}]*display:\s*none/);
   });
+
+  // D-120: the scroll region is capped at the layout width and the table sizes to its content, so at
+  // phone width the region — not the document — carries the overflow and every column is reachable.
+  it("caps the scroll region and sizes every table to its content (D-120)", () => {
+    expect(rules).toMatch(/\.scroll \{[^}]*max-width: 100%;/);
+    expect(rules).toMatch(/\.scroll table \{[^}]*min-width: min\(var\(--table-min-width\), 100%\);/);
+  });
 });

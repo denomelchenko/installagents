@@ -923,6 +923,7 @@ main {
 /* --- tables -------------------------------------------------------------- */
 
 .scroll {
+  max-width: 100%;
   overflow-x: auto;
   border: var(--table-border-width) solid var(--table-scroll-border);
   border-radius: var(--table-scroll-radius);
@@ -931,7 +932,7 @@ main {
 /* A data table is the case WCAG 2.2 AA 1.4.10 exempts from reflow: below this floor the scroll
    region carries the overflow, which is what docs/DESIGN.md section 8.2 promises. */
 .scroll table {
-  min-width: var(--table-min-width);
+  min-width: min(var(--table-min-width), 100%);
 }
 
 table {
@@ -970,6 +971,7 @@ td {
 /* The artifact name is prose at step 0, and the state word is a step 0 word: the two roles
    docs/DESIGN.md section 5.2 names for 16px. Every other cell is data at step -1. */
 td.cell-name {
+  overflow-wrap: var(--digest-wrap);
   color: var(--text-primary);
   font-size: var(--font-size-body);
   line-height: var(--line-height-body);
