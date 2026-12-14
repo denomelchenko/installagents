@@ -316,20 +316,21 @@ describe("mcp tools", () => {
     expect((doctor.data as { error?: string }).error).toMatch(/lock/);
   });
 
-  // R3 (D-119): a wider mode never drives the drift exit. A mode-only doctor answers `missing` (1)
-  // with the mode line in `data.error`, and a diagnosis is still the verb working, so `ok` stays
-  // true as D-103 set it (tools.ts answers `ok` false only on a refusal) — a damaged lock above
-  // stays `ok: false`, because that one is a refusal to read something, not a finding.
-  it("answers a mode-only doctor as ok, with the code in data", async () => {
+  // D-125 (F1): `hub_doctor` answered `ok: true` on `missing` (1) and `drift` (3), so an agent
+  // keying on `ok` skipped repair while `hub_verify` answered false on the same state. `ok` now
+  // mirrors `hub_verify`: true only on a clean diagnosis. This supersedes the R3 (D-119) pin,
+  // which held `ok` true for a mode-only finding (defect-as-policy).
+  it("answers a mode-only doctor as not ok, with the code in data (D-125)", async () => {
     const w = world();
     grantFor(w.home, [w.skill]);
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     chmodSync(join(w.home, ".installagents"), 0o755);     // a wider mode is a note, not a gap
     const doctor = await hub.call("hub_doctor", {});
-    expect(doctor.ok).toBe(true);
+    expect(doctor.ok).toBe(false);
     expect(doctor.exit).toBe(EXIT.missing);
     expect((doctor.data as { error?: string }).error).toMatch(/mode/);
+    expect(doctor.lines.length).toBeGreaterThan(0);
   });
 
   // `hub_install` hard-coded the user root, so no MCP tool could create the project-scope artifact

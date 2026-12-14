@@ -394,10 +394,10 @@ export function createHubTools(deps: HubDeps) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
         }
-        // A diagnosis is not a tool failure: `doctor` printing a note is the verb working (D-103 made
-        // note-only runs exit 3). `ok` answers "did the tool do its job", so only a refusal is false,
-        // and the code travels in `data` for a caller that wants to branch on it.
-        return { ok: answer.code !== EXIT.needsHuman, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
+        // D-125 (F1): ok mirrors hub_verify - true only on a clean diagnosis, so the two health
+        // tools cannot disagree and an agent keying on ok/isError does not skip repair on
+        // missing (1) or drift (3). The finding lines still travel in lines and data.error.
+        return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
       }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines };
     }
