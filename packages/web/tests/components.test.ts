@@ -167,6 +167,13 @@ describe("components", () => {
   // between the page and the CLI that the command truth rule exists to prevent (DESIGN 8.4).
   it("prints the install command with the confirmation flag the CLI requires", () => {
     expect(installCommand(["codex"])).toBe("node dist/cli/src/bin.js install <path/to/artifact> --target codex --confirm");
+    expect(installCommand(["claude-code", "codex"])).toContain("--target claude-code,codex");
+  });
+
+  // D-77: no named harness means no command. A guessed harness prints a runnable-looking line for a
+  // harness the reader never chose, the last silent default after S1.12 made the verbs refuse.
+  it("prints no command without a named harness (D-77)", () => {
+    expect(installCommand([])).toBe("");
   });
 
   // The two call sites the depth refactor touched: both take a depth, and both must honour it.

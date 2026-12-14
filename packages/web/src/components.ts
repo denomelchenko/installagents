@@ -111,8 +111,10 @@ export const COMMANDS = {
  * part of the command, not an instruction beside it.
  */
 export function installCommand(targets: readonly string[]): string {
-  const target = targets.length ? targets.join(",") : "codex";
-  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${target} --confirm`;
+  // D-77: a guessed harness is a command for a harness the reader never chose; the same refusal
+  // S1.12 made on the writing verbs. Callers pass "" to commandBlock, which renders MCP alone.
+  if (!targets.length) return "";
+  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${targets.join(",")} --confirm`;
 }
 
 /**
