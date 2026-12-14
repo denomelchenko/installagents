@@ -606,6 +606,7 @@ export async function remove(
       // half-removal pretending the whole removal failed cleanly.
       const undone: Array<() => Promise<void>> = [];
       const lost: string[] = [];
+      let failedDest = "";
       try {
         for (const { adapter, target, dest } of destinations) {
           if (existsSync(dest)) {
@@ -621,6 +622,7 @@ export async function remove(
               recordIntent(sp, dest, entry.digest);
               commitIntent(sp, dest, entry.digest);
             });
+            failedDest = dest;
             await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
           }
           forgetTarget(statePath(surface, scope), dest);
@@ -631,6 +633,7 @@ export async function remove(
           });
         }
         for (const path of stale) {
+          failedDest = path;
           rmSync(path, { recursive: true, force: true });
           forgetTarget(statePath(surface, scope), path);
           undone.push(async () => {
@@ -642,10 +645,14 @@ export async function remove(
         }
       } catch (error) {
         for (const undo of undone.reverse()) { try { await undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-        if (lost.length) lines.push("could not restore: " + lost.join(", "));
         // A raw fs error (EACCES from rm) is not a named refusal, so the catch below would rethrow
         // it as a defect stack; the removal already failed and the undo already ran, so phrase it.
-        if (exitFor(error) === null && error instanceof Error) throw new StoreError(error.message + (lost.length ? "; could not restore: " + lost.join(", ") : ""));
+        // D-117: error.message embeds the path twice, so name the destination from lost (or the one
+        // that failed) + code; with neither, today's message stands.
+        if (exitFor(error) === null && error instanceof Error) {
+          const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+          throw new StoreError(lost.length ? `cannot undo the removal (${code}): could not restore: ${lost.join(", ")}` : failedDest ? `cannot undo the removal (${code}): ${failedDest}` : error.message);
+        }
         throw error;
       }
       // C2.2: the entries are read again under the lock.
@@ -1104,17 +1111,19 @@ async function removeServer(
   // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names it
   // is a state that disagrees with itself. Each removal hands back its undo.
   const undone: Array<() => void> = [];
+  let currentFile = "";
   await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
     openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
     try {
-      for (const { site } of scoped) undone.push(removeConfigEntry(site, name).undo);
+      for (const { site } of scoped) { currentFile = site.file; undone.push(removeConfigEntry(site, name).undo); }
       const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
       writeLock(lockFile, { version: 1, entries: partial ? current.entries.map((e) => e.name === name ? { ...e, targets: narrowed } : e) : current.entries.filter((e) => e.name !== name) });
     } catch (error) {
       for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
       // A raw fs failure (EACCES on a read-only config directory) is not a named refusal, so it would
       // climb as a stack; the undo has run, so the sentence is one a person can act on (D-99).
-      if (error instanceof Error && exitFor(error) === null) throw new ConfigError(`cannot write the config for ${name}: ${error.message}`);
+      // D-117: error.message embeds the file path twice, so name the failed file once, with the code.
+      if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? `cannot write the config for ${name} at ${currentFile} (${(error as NodeJS.ErrnoException).code ?? "unknown"})` : `cannot write the config for ${name}: ${error.message}`);
       throw error;
     }
     appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: narrowed });

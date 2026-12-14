@@ -101,6 +101,10 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);    // the thrower never lost its copy
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === w.name)).toBe(true);   // the entry was never dropped
+    const refused = w.lines.join("\n");
+    expect(refused.split(codexDest).length - 1).toBe(1);   // D-117: the lost destination is named once, not twice
+    expect(refused).toContain("EACCES");
+    expect(refused).not.toContain("Permission denied");
     w.lines = [];
     expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);   // ownership record intact: verify calls it ours (D-122: verify takes no positional)
   });
@@ -135,6 +139,11 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(readFileSync(first, "utf8")).toBe(before);   // the undo put the first entry back, byte for byte
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === name)).toBe(true);   // the entry was never dropped
+    const refused = w.lines.join("\n");
+    const cursorDest = join(w.home, ".cursor", "mcp.json");
+    expect(refused.split(cursorDest).length - 1).toBe(1);   // D-117: the failed config is named once, not twice
+    expect(refused).toContain("EACCES");
+    expect(refused).not.toContain("Permission denied");
   });
 
   it("remove --target refuses a harness the lock does not name (D-100)", async () => {
