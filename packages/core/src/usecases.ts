@@ -1068,13 +1068,7 @@ export function configSites(adapterList: readonly Adapter[], entry: LockEntry, s
 
 /** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
 export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): { site: ConfigTarget; value: Record<string, unknown> }[] | null {
-  let server;
-  try {
-    server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);
-  } catch (error) {
-    if (!(error instanceof StoreError)) throw error;
-    server = null;
-  }
+  const server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);
   if (!server) return null;
   return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server) }));
 }
@@ -1168,6 +1162,9 @@ async function repairServer(
   const lines: string[] = [];
   const expected = expectedEntries(adapterList, entry, scope, surface);
   if (!expected) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}; reinstall from a source`] };
+  if (!expected.length) {
+    return { code: EXIT.needsHuman, lines: [`repair cannot write ${name}: the lock names ${entry.targets.join(", ")}, and none of those harnesses declares an MCP config file in this scope`] };
+  }
   let grant: Grant | null | undefined;
   try {
     grant = readScopeGrant(surface, scope);
@@ -1255,6 +1252,10 @@ export async function repair(
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
   // S1.12 as in update: an entry that names no harness has nothing to repair into (D-159).
   if (entry.targets.length === 0) return { code: EXIT.needsHuman, lines: [`repair needs the harnesses ${name} was installed for, and the lock names none; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  const known = entry.targets.filter((id) => byId(id) !== undefined);
+  if (known.length === 0) {
+    return { code: EXIT.needsHuman, lines: [`repair cannot use ${name}: the lock names unknown harness ${entry.targets.join(", ")}; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  }
 
   if (entry.kind === "mcp_server") {
     try { return await repairServer(adapterList, surface, scope, name, entry, confirmed); }
@@ -1266,9 +1267,10 @@ export async function repair(
   }
   // The store is opened only once the name and the entry are known: a refused verb still leaves
   // no directory behind (D-10).
-  const store = new Store(join(stateRoot(surface, scope), "store"));
+  let store: Store;
   let record: ReturnType<Store["readTreeRecord"]>;
   try {
+    store = new Store(join(stateRoot(surface, scope), "store"));
     record = store.readTreeRecord(entry.digest);
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;

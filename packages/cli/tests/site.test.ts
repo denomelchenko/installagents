@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createServer, request as httpRequest } from "node:http";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendEvent } from "../../core/src/journal.js";
@@ -103,6 +103,25 @@ describe("site", () => {
     expect(res.status).toBe(500);
     expect(await res.text()).toContain("The hub could not read its state");
     await close();
+  });
+
+  it("names the unreadable metadata record on the served failure page (D-163)", async () => {
+    const w = await seeded();
+    const meta = join(w.home, ".installagents", "store", "meta");
+    chmodSync(meta, 0o000);
+    const { url, close } = await serveSite(w, 0);
+    try {
+      const res = await fetch(new URL("/catalog.html", url));
+      expect(res.status).toBe(500);
+      const html = await res.text();
+      expect(html).toContain("The hub could not read its state");
+      expect(html).toContain("cannot read the metadata record at");
+      expect(html).toContain("EACCES");
+      expect(html).not.toContain("metadata unavailable");
+    } finally {
+      chmodSync(meta, 0o755);
+      await close();
+    }
   });
 
   it("exports a static site with llms.txt and per-artifact pages", async () => {

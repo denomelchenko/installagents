@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, installServer, matrixRows, readRoots, remove } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, matrixRows, readRoots, remove, repair } from "../src/usecases.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -203,5 +203,87 @@ describe("diagnose", () => {
     expect(out).toMatch(/directory|regular file/);
     expect(out).not.toContain(`chmod 600 ${blob}`);
     expect(out).not.toMatch(/blob \(user\): mode/);
+  });
+
+  // D-160: an unreadable trees directory is a named store failure, never reinstall advice or drift.
+  it("names an unreadable tree store in repair and matrix reads (D-160)", async () => {
+    const w = world();
+    const { surface } = await serverBlob(w);
+    const trees = join(w.home, ".installagents", "store", "trees");
+    chmodSync(trees, 0o000);
+    try {
+      const answer = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+      expect(answer.code).toBe(EXIT.needsHuman);
+      const out = answer.lines.join("\n");
+      expect(out).toMatch(/cannot read the tree record/);
+      expect(out).toMatch(/EACCES/);
+      expect(out).not.toMatch(/reinstall/);
+      expect(() => diagnose(adapters, surface, readRoots(surface), "user")).toThrow(/cannot read the tree record/);
+    } finally { chmodSync(trees, 0o700); }
+  });
+
+  // D-162: an unreadable store root reaches repair as one named sentence, not a raw lstat throw.
+  it("names an unreadable store root in repair (D-162)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    chmodSync(store, 0o000);
+    try {
+      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+      expect(answer.code).toBe(EXIT.needsHuman);
+      const out = answer.lines.join("\n");
+      expect(out).toMatch(/cannot check/);
+      expect(out).toMatch(/EACCES/);
+      expect(out).not.toMatch(/EACCES: EACCES/);
+    } finally { chmodSync(store, 0o700); }
+  });
+
+  // D-164: repair refuses unknown-only targets and config-less server targets before any preview or write.
+  it("refuses repair targets no known adapter resolves (D-164)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const original = readFileSync(lockPath, "utf8");
+    const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    for (const confirmed of [false, true]) {
+      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed, force: false });
+      const out = answer.lines.join("\n");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/unknown harness/);
+      expect(out).toContain("bogus");
+      expect(out).not.toMatch(/would repair|repaired demo/);
+      expect(answer.needsConfirmation).not.toBe(true);
+    }
+    writeFileSync(lockPath, original);
+    expect((await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false })).lines).toContain("repaired demo");
+  });
+
+  it("refuses a server repair whose known harness has no MCP config (D-164)", async () => {
+    const w = world();
+    const { surface } = await serverBlob(w);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const original = readFileSync(lockPath, "utf8");
+    const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const unknown = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    expect(unknown.code).toBe(EXIT.needsHuman);
+    expect(unknown.lines.join("\n")).toMatch(/unknown harness/);
+    expect(unknown.needsConfirmation).not.toBe(true);
+    lock.entries[0]!.targets = ["dsh"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const noConfig = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const out = noConfig.lines.join("\n");
+    expect(noConfig.code).toBe(EXIT.needsHuman);
+    expect(out).toMatch(/MCP config file/);
+    expect(out).toContain("dsh");
+    expect(out).not.toMatch(/would repair|repaired srv/);
+    expect(noConfig.needsConfirmation).not.toBe(true);
+    writeFileSync(lockPath, original);
+    expect((await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false })).lines).toContain("repaired srv");
   });
 });

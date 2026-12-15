@@ -341,10 +341,10 @@ export function serveSite(deps: SiteDeps, port = 7317, scope: Scope | "all" = "a
     let response: Response;
     try {
       response = respond(deps, new URL(req.url ?? "/", "http://127.0.0.1"), scope);
-    } catch {
-      // A failure to read the state is never rendered as an empty page, and the sentence is fixed
-      // rather than the exception text (docs/DESIGN.md 10.3.1).
-      response = { status: 500, type: HTML, body: stateErrorPage("the hub could not read its state", "served") };
+    } catch (error) {
+      // A failure to read the state is never rendered as an empty page; the message is verbatim and
+      // escaped, with no stack trace (docs/DESIGN.md 10.3.2).
+      response = { status: 500, type: HTML, body: stateErrorPage(error instanceof Error ? error.message : String(error), "served") };
     }
     res.writeHead(response.status, { ...HEADERS, "content-type": response.type });
     res.end(response.body);

@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, treeDigest, writeAtomic } from "../src/store.js";
+import { Store, assertNoLink, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, treeDigest, writeAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
 // factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
@@ -317,6 +317,54 @@ it("keeps the mode of the file it replaces", () => {
     expect(() => readMeta(root, "abc")).toThrow(StoreError);
     expect(() => readMeta(root, "abc")).toThrow(/EACCES/);
     chmodSync(path, 0o600);                       // leave the fixture removable
+  });
+
+  // D-160/D-163: an unreadable parent directory is a named read failure, not an absent record.
+  it("names an unreadable trees or meta directory instead of answering absent (D-160, D-163)", () => {
+    const root = mkdtempSync(join(tmpdir(), "unreadable-parent-"));
+    const digest = "a".repeat(64);
+    mkdirSync(join(root, "trees"), { recursive: true });
+    mkdirSync(join(root, "meta"), { recursive: true });
+    writeFileSync(join(root, "trees", digest), "[]");
+    writeFileSync(join(root, "meta", `${digest}.json`), "{}");
+    chmodSync(join(root, "trees"), 0o000);
+    try {
+      expect(() => readTreeRecordAt(root, digest)).toThrow(StoreError);
+      expect(() => readTreeRecordAt(root, digest)).toThrow(/cannot read the tree record/);
+      expect(() => readTreeRecordAt(root, digest)).toThrow(/EACCES/);
+    } finally { chmodSync(join(root, "trees"), 0o700); }
+    chmodSync(join(root, "meta"), 0o000);
+    try {
+      expect(() => readMeta(root, digest)).toThrow(StoreError);
+      expect(() => readMeta(root, digest)).toThrow(/cannot read the metadata record/);
+      expect(() => readMeta(root, digest)).toThrow(/EACCES/);
+    } finally { chmodSync(join(root, "meta"), 0o700); }
+  });
+
+  // D-161: listStore must not hide an unreadable subdirectory as an empty one or throw a raw EACCES.
+  it("names an unreadable store subdirectory instead of listing it as empty (D-161)", () => {
+    const root = mkdtempSync(join(tmpdir(), "list-unreadable-"));
+    mkdirSync(join(root, "blobs"), { recursive: true });
+    chmodSync(join(root, "blobs"), 0o000);
+    try {
+      expect(() => listStore(root)).toThrow(StoreError);
+      expect(() => listStore(root)).toThrow(/cannot read the store directory/);
+      expect(() => listStore(root)).toThrow(/EACCES/);
+    } finally { chmodSync(join(root, "blobs"), 0o700); }
+  });
+
+  // D-162: lstat on a child below an unreadable ancestor is a named store error, not raw EACCES.
+  it("names an unreadable ancestor when checking a service path for links (D-162)", () => {
+    const root = mkdtempSync(join(tmpdir(), "no-link-"));
+    const store = join(root, ".installagents", "store");
+    mkdirSync(join(store, "blobs"), { recursive: true });
+    const path = join(store, "blobs", "digest");
+    chmodSync(store, 0o000);
+    try {
+      expect(() => assertNoLink(path)).toThrow(StoreError);
+      expect(() => assertNoLink(path)).toThrow(/cannot check/);
+      expect(() => assertNoLink(path)).toThrow(/EACCES/);
+    } finally { chmodSync(store, 0o700); }
   });
 });
 

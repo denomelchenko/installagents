@@ -1396,4 +1396,97 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(doctor.lines.join("\n")).toContain("reinstall");
   });
 
+  // D-160: the MCP read tools and hub_repair answer an unreadable store/trees directory with one
+  // named EACCES sentence at exit 5, never drift, reinstall advice or a stack.
+  it("names an unreadable store or trees directory across hub_list, hub_verify, hub_doctor and hub_repair (D-160)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install", "repair"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const store = join(home, ".installagents", "store");
+    for (const victim of [join(store, "trees"), store]) {
+      chmodSync(victim, 0o000);
+      try {
+        for (const [tool, args] of [["hub_list", {}], ["hub_verify", {}], ["hub_doctor", {}], ["hub_repair", { name }]] as const) {
+          const answer = await hub.call(tool, args);
+          const out = answer.lines.join("\n");
+          expect(answer.ok).toBe(false);
+          expect(answer.exit).toBe(EXIT.needsHuman);
+          expect(out).toMatch(/cannot read the tree record/);
+          expect(out).toMatch(/EACCES/);
+          expect(out).not.toMatch(/reinstall|drift:/);
+        }
+      } finally { chmodSync(victim, 0o700); }
+    }
+  });
+
+  // D-162: an unreadable store root answers hub_repair with the same named sentence as the CLI.
+  it("names an unreadable store root in hub_repair without a double prefix (D-162)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    chmodSync(store, 0o000);
+    try {
+      const answer = await hub.call("hub_repair", { name: w.name });
+      const out = answer.lines.join("\n");
+      expect(answer.ok).toBe(false);
+      expect(answer.exit).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/cannot check/);
+      expect(out).toMatch(/EACCES/);
+      expect(out).not.toMatch(/EACCES: EACCES/);
+    } finally { chmodSync(store, 0o700); }
+  });
+
+  // D-163: hub_inspect refuses an unreadable metadata directory instead of answering metadata unavailable.
+  it("names an unreadable metadata directory in hub_inspect (D-163)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const meta = join(w.home, ".installagents", "store", "meta");
+    chmodSync(meta, 0o000);
+    try {
+      const answer = await hub.call("hub_inspect", { name: w.name });
+      const out = answer.lines.join("\n");
+      expect(answer.ok).toBe(false);
+      expect(answer.exit).toBe(EXIT.needsHuman);
+      expect(out).toMatch(/cannot read the metadata record/);
+      expect(out).toMatch(/EACCES/);
+      expect(JSON.stringify(answer.data)).not.toContain("metadata unavailable");
+    } finally { chmodSync(meta, 0o700); }
+  });
+
+  // D-164: hub_repair refuses unknown-only targets and config-less server targets before confirmation.
+  it("refuses unknown-only and config-less repair targets over MCP (D-164)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install", "repair"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const lockPath = join(home, ".installagents", "lock.json");
+    const original = readFileSync(lockPath, "utf8");
+    const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const unknown = await hub.call("hub_repair", { name });
+    expect(unknown.ok).toBe(false);
+    expect(unknown.exit).toBe(EXIT.needsHuman);
+    expect(unknown.lines.join("\n")).toMatch(/unknown harness/);
+    expect((unknown.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    lock.entries[0]!.targets = ["dsh"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const noConfig = await hub.call("hub_repair", { name });
+    const out = noConfig.lines.join("\n");
+    expect(noConfig.ok).toBe(false);
+    expect(noConfig.exit).toBe(EXIT.needsHuman);
+    expect(out).toMatch(/MCP config file/);
+    expect(out).not.toMatch(/would repair|repaired /);
+    expect((noConfig.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    writeFileSync(lockPath, original);
+    const restored = await hub.call("hub_repair", { name });
+    expect(restored.ok).toBe(true);
+    expect(restored.lines).toContain(`repaired ${name}`);
+  });
+
 });

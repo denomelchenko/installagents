@@ -3021,4 +3021,89 @@ describe("the durable record", () => {
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.some((line) => /could not write the journal/.test(line))).toBe(true);
   });
+
+  // D-160: with the store or its trees directory unreadable, every read verb and repair answer exit 5
+  // with the named EACCES sentence, never drift, reinstall advice or a stack.
+  it("answers an unreadable store or trees directory across list, verify, doctor and repair (D-160)", async () => {
+    const w = world();
+    const artifact = mkdtempSync(join(tmpdir(), "ia-d160-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: artifact },
+      server: { command: "node", args: ["server.js"] },
+    }));
+    const name = artifact.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    for (const victim of [join(store, "trees"), store]) {
+      chmodSync(victim, 0o000);
+      try {
+        for (const argv of [["list"], ["verify"], ["doctor"], ["repair", name, "--confirm"]]) {
+          w.lines = [];
+          expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+          const out = w.lines.join("\n");
+          expect(out).toMatch(/cannot read the tree record/);
+          expect(out).toMatch(/EACCES/);
+          expect(out).not.toMatch(/\n\s+at /);
+          expect(out).not.toMatch(/reinstall|drift:/);
+        }
+      } finally { chmodSync(victim, 0o700); }
+    }
+  });
+
+  // D-161: prune over an unreadable store or subdirectory names the directory and exits 5, never an
+  // empty-store preview and never a raw stack.
+  it("names an unreadable store directory in prune (D-161)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    for (const victim of [store, join(store, "blobs"), join(store, "trees"), join(store, "meta")]) {
+      chmodSync(victim, 0o000);
+      try {
+        w.lines = [];
+        expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+        const out = w.lines.join("\n");
+        expect(out).toMatch(/cannot read the store directory/);
+        expect(out).toMatch(/EACCES/);
+        expect(out).not.toContain("would delete 0 files");
+        expect(out).not.toMatch(/\n\s+at /);
+      } finally { chmodSync(victim, 0o700); }
+    }
+  });
+
+  // D-163: export with unreadable metadata exits 5 naming the record and writes no files.
+  it("answers an unreadable metadata directory in export without writing files (D-163)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const meta = join(w.home, ".installagents", "store", "meta");
+    const out = join(w.home, "export-d163");
+    chmodSync(meta, 0o000);
+    try {
+      w.lines = [];
+      expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.needsHuman);
+      const text = w.lines.join("\n");
+      expect(text).toMatch(/cannot read the metadata record/);
+      expect(text).toMatch(/EACCES/);
+      expect(existsSync(out)).toBe(false);
+    } finally { chmodSync(meta, 0o700); }
+  });
+
+  // D-164: a hand-edited lock naming only unknown harnesses refuses repair before any preview.
+  it("refuses repair of unknown-only lock targets on the CLI (D-164)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    for (const confirmed of [false, true]) {
+      w.lines = [];
+      const argv = confirmed ? ["repair", w.name, "--confirm"] : ["repair", w.name];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      const out = w.lines.join("\n");
+      expect(out).toMatch(/unknown harness/);
+      expect(out).toContain("bogus");
+      expect(out).not.toMatch(/would repair|repaired /);
+    }
+  });
 });

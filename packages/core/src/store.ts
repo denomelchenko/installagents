@@ -151,11 +151,11 @@ export function treeDigest(files: TreeFile[]): Digest {
  */
 export function readMeta(root: string, digest: Digest): Metadata | null {
   const path = join(root, "meta", `${digest}.json`);
-  if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as Metadata;
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    if (cause === "ENOENT") return null;
     throw new StoreError(`cannot read the metadata record at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
 }
@@ -184,7 +184,6 @@ function brokenRule(entry: TreeRecord[number], index: number): string | null {
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
 export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
   const path = join(root, "trees", digest);
-  if (!existsSync(path)) return null;
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
@@ -225,7 +224,13 @@ export type StoreContents = { trees: Digest[]; blobs: Digest[]; meta: Digest[] }
 export function listStore(root: string): StoreContents {
   const names = (sub: string): string[] => {
     const dir = join(root, sub);
-    return existsSync(dir) ? readdirSync(dir).sort() : [];
+    try {
+      return readdirSync(dir).sort();
+    } catch (error) {
+      const cause = (error as NodeJS.ErrnoException).code;
+      if (cause === "ENOENT") return [];
+      throw new StoreError(`cannot read the store directory at ${dir}: ${cause ?? "the listing failed"}`);
+    }
   };
   // Only `meta/<digest>.json` is a record: a directory a person opened holds their own files too,
   // and this listing feeds a deletion, so anything else is left out rather than guessed at.
@@ -262,7 +267,16 @@ export function assertNoLink(path: string, what = "a service file the hub writes
     if (at === root || dirname(at) === at) break;
   }
   for (const p of chain) {
-    if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) {
+    let found;
+    try {
+      found = lstatSync(p, { throwIfNoEntry: false });
+    } catch (error) {
+      const cause = (error as NodeJS.ErrnoException).code;
+      // A path below a regular file is an unnamed defect, not a store refusal (install policy).
+      if (cause === "ENOTDIR") throw error;
+      throw new StoreError(`cannot check ${p}: ${cause ?? "the check failed"}`);
+    }
+    if (found?.isSymbolicLink()) {
       throw new StoreError(`refused: ${p} is a symlink, and ${basename(path)} is ${what}`);
     }
   }
