@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { StoreError, readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
 
 export type Kind = "skill" | "mcp_server" | "plugin";
@@ -91,14 +92,23 @@ export function readStoredServer(storeRoot: string, digest: string): McpServer |
   const record = readTreeRecordAt(storeRoot, digest);
   const manifest = record?.find((f) => f.path === "manifest.json" && f.mode === "file");
   let bytes: Uint8Array | null = null;
+  let blobPath = "";
   if (manifest?.digest) {
+    blobPath = join(storeRoot, "blobs", manifest.digest);
     try { bytes = readBlobAt(storeRoot, manifest.digest); } catch (error) {
       if (error instanceof StoreError) throw new UnreadableBlobError(error.message);
       throw error;
     }
   }
   if (!bytes) return null;
-  try { return parseManifest(new TextDecoder().decode(bytes)).server ?? null; } catch { return null; }
+  try {
+    const parsed = parseManifest(new TextDecoder().decode(bytes));
+    if (!parsed.server) throw new ManifestError("manifest requires server.command");
+    return parsed.server;
+  } catch (error) {
+    if (!(error instanceof ManifestError)) throw error;
+    throw new UnreadableBlobError(`cannot read the stored manifest at ${blobPath}: ${error.message}`);
+  }
 }
 
 export type MetadataFormat = "parsed" | "absent" | "failed";

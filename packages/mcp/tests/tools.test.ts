@@ -1489,4 +1489,57 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(restored.lines).toContain(`repaired ${name}`);
   });
 
+  // D-165: a mixed lock is judged by the harnesses repair actually resolves, not by phantom targets.
+  it("repairs a mixed lock without naming phantom targets (D-165)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install", "repair"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const lockPath = join(home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["cursor", "bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const repaired = await hub.call("hub_repair", { name });
+    const out = repaired.lines.join("\n");
+    expect(repaired.ok).toBe(true);
+    expect(repaired.exit).toBe(EXIT.clean);
+    expect((repaired.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    expect(out).toContain(`repaired ${name}`);
+    expect(out).not.toContain("bogus");
+    const journal = readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n");
+    expect(JSON.parse(journal.at(-1)!) as unknown).toMatchObject({ verb: "repair", targets: ["cursor"] });
+  });
+
+  // D-166: a corrupt stored manifest is an unreadable row, not a drifted config; list, verify, doctor and repair agree.
+  it("reports an unparseable stored server manifest as unreadable across MCP tools (D-166)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install", "repair"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(home, ".installagents", "store", "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    chmodSync(blob, 0o600);
+    writeFileSync(blob, "{ broken");
+    const listed = await hub.call("hub_list");
+    const row = (listed.data as { name: string; harness: string; state: string; reason?: string }[]).find((r) => r.name === name && r.harness === "cursor");
+    expect(row?.state).toBe("unreadable");
+    expect(row?.reason).toContain(blob);
+    expect(row?.reason).toMatch(/not valid JSON/);
+    const checked = await hub.call("hub_verify");
+    expect(checked.ok).toBe(false);
+    expect(checked.exit).toBe(EXIT.missing);
+    expect(checked.lines.join("\n")).toContain(`unreadable: ${name} @ cursor`);
+    expect(checked.lines.join("\n")).not.toMatch(/^drift:/m);
+    const doctor = await hub.call("hub_doctor");
+    expect(doctor.ok).toBe(false);
+    expect(doctor.lines.join("\n")).toContain("reinstall");
+    expect(doctor.lines.join("\n")).not.toContain(`run repair ${name}`);
+    const refused = await hub.call("hub_repair", { name });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("cannot replay");
+    expect((refused.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+  });
+
 });

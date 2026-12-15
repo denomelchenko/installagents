@@ -1068,7 +1068,11 @@ export function configSites(adapterList: readonly Adapter[], entry: LockEntry, s
 
 /** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
 export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): { site: ConfigTarget; value: Record<string, unknown> }[] | null {
-  const server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);
+  let server: ReturnType<typeof readStoredServer>;
+  try { server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest); } catch (error) {
+    if (error instanceof UnreadableBlobError) return null;
+    throw error;
+  }
   if (!server) return null;
   return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server) }));
 }
@@ -1173,9 +1177,10 @@ async function repairServer(
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
   const lockFile = lockPath(surface, scope);
-  const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: entry.targets }, { confirmed, grant });
+  const resolved = [...new Set(entry.targets.filter((id) => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }))))];
+  const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: resolved }, { confirmed, grant });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
+    appendEvent(surface, scope, { verb: "refusal", name, targets: resolved });
     return {
       code: EXIT.needsHuman,
       needsConfirmation: true,
@@ -1204,7 +1209,7 @@ async function repairServer(
       }
       // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was
       // rolled back appends nothing and a journal failure leaves the configs committed.
-      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
+      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved });
     }));
   } catch (error) {
     const code = exitFor(error);
@@ -1340,10 +1345,11 @@ export async function repair(
     return { code: EXIT.needsHuman, lines: [...lines, error.message] };
   }
   const lockFile = lockPath(surface, scope);
+  const resolved = [...new Set(destinations.map((d) => d.adapter.id))];
   // Same floor as install: the destinations are named, nothing is replaced until the call says so.
-  const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: entry.targets }, { confirmed, grant });
+  const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: resolved }, { confirmed, grant });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
+    appendEvent(surface, scope, { verb: "refusal", name, targets: resolved });
     return {
       code: EXIT.needsHuman,
       needsConfirmation: true,
@@ -1366,7 +1372,7 @@ export async function repair(
         renameSync(tmp, dest);
       }
       // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
-      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: entry.targets });
+      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved });
     }));
   } catch (error) {
     const code = exitFor(error);
