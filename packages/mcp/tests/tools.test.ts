@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
 import { adapters } from "../../adapters/src/registry.js";
 import { canonical } from "../../core/src/grant.js";
@@ -1786,5 +1786,35 @@ describe("skill remove preflight parity", () => {
     expect(removed.lines.join("\n")).toContain("removed " + w.name + " from: " + w.dest);
     expect(existsSync(w.dest)).toBe(false);
     expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+  });
+
+  it("refuses a stale symlink before the MCP remove door (D-180)", async () => {
+    const w = await installDemo();
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const legacy = join(w.home, ".legacy", "skills", w.name);
+    mkdirSync(dirname(legacy), { recursive: true });
+    symlinkSync(w.dest, legacy);
+    const statePath = join(w.home, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[] };
+    const record = state.records.find((r) => r.target === w.dest)!;
+    state.records.push({ ...record, target: legacy });
+    writeFileSync(statePath, JSON.stringify(state));
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const stateBefore = readFileSync(statePath, "utf8");
+    const before = journalEvents(w.home).length;
+    const answer = await w.hub.call("hub_remove", { name: w.name });
+    const data = answer.data as { needsConfirmation?: boolean; authorize?: string };
+    const out = answer.lines.join("\n");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(data.needsConfirmation).not.toBe(true);
+    expect(data.authorize).toBeUndefined();
+    expect(out).toContain("refused: " + legacy + " is a symbolic link");
+    expect(out).not.toContain("would remove");
+    expect(lstatSync(legacy).isSymbolicLink()).toBe(true);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(statePath, "utf8")).toBe(stateBefore);
+    expect(journalEvents(w.home).length).toBe(before);
   });
 });

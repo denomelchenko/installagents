@@ -242,13 +242,32 @@ export function diagnose(
     note(`foreign: ${path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
   }
   const seen = new Set(rows.map((r) => r.path));
-  const stale: string[] = [];
+  const stale: { name: string; target: string; force: boolean }[] = [];
+  const staleSeen = new Set<string>();
   for (const which of ["user", "project"] as const) {
+    const lock = roots.locks[which];
     for (const record of roots.states[which]?.records ?? []) {
-      if (record.state === "committed" && !seen.has(record.target) && existsSync(record.target)) stale.push(record.target);
+      if (record.state !== "committed" || seen.has(record.target) || staleSeen.has(record.target)) continue;
+      const name = basename(record.target);
+      const entry = lock?.entries.find((e) => e.kind === "skill" && e.name === name && e.digest === record.digest);
+      if (!entry) continue;
+      staleSeen.add(record.target);
+      let provable = false;
+      try {
+        const recordTree = readTreeRecordAt(join(stateRoot(surface, which), "store"), entry.digest);
+        const removingByDigest = new Set((recordTree ?? []).map((f) => f.path));
+        provable = canReplaceWithoutForce(record.digest, record.target, entry.digest, false, removingByDigest).ok;
+      } catch {
+        provable = false;
+      }
+      stale.push({ name: entry.name, target: record.target, force: !provable });
     }
   }
-  for (const path of stale) lines.push(`stale: ${path} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
+  for (const { name, target, force } of stale) {
+    lines.push(force
+      ? `stale: ${target} - no adapter lists this root any more; remove ${name} --confirm --force`
+      : `stale: ${target} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
+  }
   // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so nothing
   // else in this verb can reach it: `ownership` calls those bytes foreign.
   const interrupted = interruptedTemps(adapterList, surface, ["user", "project"]);
@@ -1168,20 +1187,16 @@ export function resolveRemoveTargets(
   // and this remove must not take it back - the lock entry keeps that harness.
   const listed = new Set(destinations.map((d) => d.dest));
   const kept = new Set(entry.targets.filter((id) => !effective.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
-  const unreadable: string[] = [];
-  const stale = (state?.records ?? [])
-    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target))
-    .filter((r) => {
-      if (!pathPresent(r.target)) return false;
-      try {
-        return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
-      } catch {
-        unreadable.push(r.target);
-        return false;
-      }
-    })
-    .map((r) => r.target);
-  for (const path of unreadable) lines.push(`skipped ${path}: it could not be read to prove it is the hub's`);
+  const stale: string[] = [];
+  const staleRecords = (state?.records ?? [])
+    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target));
+  for (const record of staleRecords) {
+    if (stale.includes(record.target)) continue;
+    const verdict = canReplaceWithoutForce(record.digest, record.target, entry.digest, force, removingByDigest);
+    lines.push(...verdict.lines);
+    if (!verdict.ok) return { ok: false, lines };
+    stale.push(record.target);
+  }
   return {
     ok: true,
     wanted,

@@ -730,4 +730,117 @@ describe("D-177, D-178 and D-179 regressions", () => {
     expect(journalOf(w.home).filter((e) => e.verb === "repair").length).toBe(1);
   });
 });
+describe("stale record remove and doctor parity", () => {
+  const setup = async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    const statePath = join(w.home, ".installagents", "state.json");
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const addRecord = (target: string) => {
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[] };
+      const record = state.records.find((r) => r.target === dest)!;
+      state.records.push({ ...record, target });
+      writeFileSync(statePath, JSON.stringify(state));
+    };
+    return { ...w, surface, dest, statePath, lockPath, addRecord };
+  };
+
+  it("refuses a stale symlink without --force and --force removes only the link (D-180)", async () => {
+    const w = await setup();
+    const external = join(w.home, "external-demo");
+    mkdirSync(external, { recursive: true });
+    writeFileSync(join(external, "SKILL.md"), "# demo");
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    mkdirSync(dirname(legacy), { recursive: true });
+    symlinkSync(external, legacy);
+    w.addRecord(legacy);
+    const stateBefore = readFileSync(w.statePath, "utf8");
+    const lockBefore = readFileSync(w.lockPath, "utf8");
+    const journalBefore = journalOf(w.home).length;
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
+    expect(doctor.lines.join("\n")).toContain("remove demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("symbolic link");
+    expect(lstatSync(legacy).isSymbolicLink()).toBe(true);
+    expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
+    expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
+    expect(journalOf(w.home).length).toBe(journalBefore);
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    expect(forced.code).toBe(EXIT.clean);
+    expect(forced.lines.join("\n")).toContain("symbolic link");
+    expect(() => lstatSync(legacy)).toThrow();
+    expect(readFileSync(join(external, "SKILL.md"), "utf8")).toBe("# demo");
+    expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
+    expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
+  });
+
+  it("shows a dangling stale symlink and refuses remove without --force (D-181)", async () => {
+    const w = await setup();
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    mkdirSync(dirname(legacy), { recursive: true });
+    symlinkSync(join(w.home, "missing-target"), legacy);
+    w.addRecord(legacy);
+    const stateBefore = readFileSync(w.statePath, "utf8");
+    const lockBefore = readFileSync(w.lockPath, "utf8");
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    expect(doctor.code).not.toBe(EXIT.clean);
+    expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
+    expect(doctor.lines.join("\n")).toContain("remove demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(lstatSync(legacy).isSymbolicLink()).toBe(true);
+    expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
+    expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    expect(forced.code).toBe(EXIT.clean);
+    expect(() => lstatSync(legacy)).toThrow();
+    expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
+    expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
+    expect(diagnose(adapters, w.surface, readRoots(w.surface), "user").lines.join("\n")).toContain("nothing to repair");
+  });
+
+  it("refuses a stale dir holding foreign files, keeps the lock, and --force takes it (D-181)", async () => {
+    const w = await setup();
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    mkdirSync(legacy, { recursive: true });
+    writeFileSync(join(legacy, "SKILL.md"), "# demo");
+    writeFileSync(join(legacy, "keep.txt"), "mine");
+    w.addRecord(legacy);
+    const stateBefore = readFileSync(w.statePath, "utf8");
+    const lockBefore = readFileSync(w.lockPath, "utf8");
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    const out = doctor.lines.join("\n");
+    expect(out).toContain("stale: " + legacy);
+    expect(out).toContain("remove demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("holds files the hub never wrote");
+    expect(readFileSync(join(legacy, "keep.txt"), "utf8")).toBe("mine");
+    expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
+    expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    expect(forced.code).toBe(EXIT.clean);
+    expect(forced.lines.join("\n")).toContain("replacing " + legacy);
+    expect(() => lstatSync(legacy)).toThrow();
+    expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
+    expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
+  });
+
+  it("cleans a stale record whose path is already gone (D-181)", async () => {
+    const w = await setup();
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    w.addRecord(legacy);
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
+    const cleaned = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(cleaned.code).toBe(EXIT.clean);
+    expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
+    expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
+    expect(diagnose(adapters, w.surface, readRoots(w.surface), "user").lines.join("\n")).toContain("nothing to repair");
+  });
+});
 
