@@ -275,7 +275,7 @@ export function createHubTools(deps: HubDeps) {
             // remove names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
             appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) }) };
+            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: [...plan.lines, ...previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) })] };
           }
           answers.set(scope, door);
         }

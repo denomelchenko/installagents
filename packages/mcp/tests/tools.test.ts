@@ -1686,3 +1686,105 @@ describe("remove and write error parity", () => {
     }
   });
 });
+
+describe("skill remove preflight parity", () => {
+  const journalEvents = (home: string) => readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string; targets?: string[] });
+  const writeGrant = (home: string, sources: string[], targets: string[], operations: string[]) => {
+    const dir = join(home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "grant.json"), JSON.stringify({
+      version: 1, sources, targets, operations, expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }, null, 2));
+  };
+  const installDemo = async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    return { ...w, hub, dest: join(w.home, ".agents", "skills", w.name) };
+  };
+
+  it("refuses a foreign skill destination before the MCP remove door and journals nothing (D-174)", async () => {
+    const w = await installDemo();
+    writeFileSync(join(w.dest, "foreign.txt"), "not the hub's\n");
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const before = journalEvents(w.home).length;
+    const answer = await w.hub.call("hub_remove", { name: w.name });
+    const data = answer.data as { needsConfirmation?: boolean; authorize?: string };
+    const out = answer.lines.join("\n");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(data.needsConfirmation).not.toBe(true);
+    expect(data.authorize).toBeUndefined();
+    expect(out).toContain("refused: " + w.dest + " holds files the hub never wrote; pass --force to replace it, or move it aside");
+    expect(out).not.toContain("would remove");
+    expect(journalEvents(w.home).length).toBe(before);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(w.dest, "foreign.txt"), "utf8")).toBe("not the hub's\n");
+    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
+    const granted = await w.hub.call("hub_remove", { name: w.name });
+    expect(granted.ok).toBe(false);
+    expect(granted.exit).toBe(EXIT.needsHuman);
+    expect((granted.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    expect(granted.lines.join("\n")).toContain("refused: " + w.dest + " holds files the hub never wrote");
+    expect(journalEvents(w.home).length).toBe(before);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(w.dest, "foreign.txt"), "utf8")).toBe("not the hub's\n");
+  });
+
+  it("refuses an unreadable unrecorded skill destination before the MCP remove door (D-174)", async () => {
+    const w = await installDemo();
+    rmSync(join(w.home, ".installagents", "state.json"));
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const before = journalEvents(w.home).length;
+    chmodSync(w.dest, 0o000);
+    try {
+      const answer = await w.hub.call("hub_remove", { name: w.name });
+      const data = answer.data as { needsConfirmation?: boolean; authorize?: string };
+      const out = answer.lines.join("\n");
+      expect(answer.ok).toBe(false);
+      expect(answer.exit).toBe(EXIT.needsHuman);
+      expect(data.needsConfirmation).not.toBe(true);
+      expect(data.authorize).toBeUndefined();
+      expect(out).toContain("not ours: " + w.dest + " is not a destination the hub recorded");
+      expect(out).toContain("EACCES");
+      expect(out).not.toContain("would remove");
+      expect(journalEvents(w.home).length).toBe(before);
+      expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    } finally {
+      chmodSync(w.dest, 0o700);
+    }
+  });
+
+  it("warns about an edited owned skill before the MCP no-grant remove preview (D-174)", async () => {
+    const w = await installDemo();
+    writeFileSync(join(w.dest, "SKILL.md"), "# edited by the person\n");
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const before = journalEvents(w.home).length;
+    const warning = "replacing " + w.dest + ": 1 file(s) that differ from the copy this write makes";
+    const preview = await w.hub.call("hub_remove", { name: w.name });
+    const data = preview.data as { needsConfirmation?: boolean; authorize?: string; preview?: { destinations?: string[] } };
+    expect(preview.ok).toBe(false);
+    expect(preview.exit).toBe(EXIT.needsHuman);
+    expect(data.needsConfirmation).toBe(true);
+    expect(data.authorize).toBeDefined();
+    expect(data.preview?.destinations).toEqual([w.dest]);
+    expect(preview.lines[0]).toBe(warning);
+    expect(preview.lines[1]).toBe("would remove " + w.name + " from " + w.dest);
+    expect(preview.lines[2]).toContain("to authorise this write: ");
+    expect(journalEvents(w.home).length).toBe(before + 1);
+    expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
+    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
+    const removed = await w.hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect(removed.lines[0]).toBe(warning);
+    expect(removed.lines.join("\n")).toContain("removed " + w.name + " from: " + w.dest);
+    expect(existsSync(w.dest)).toBe(false);
+    expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+  });
+});

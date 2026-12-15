@@ -509,95 +509,13 @@ export async function remove(
     }
   }
 
-  let state: UserState | null;
-  try {
-    state = readState(statePath(surface, scope));
-  } catch (error) {
-    if (!(error instanceof RecordError)) throw error;   // a record the store cannot read is a sentence, not a defect
-    return { code: EXIT.needsHuman, lines: [error.message] };
-  }
-  // D-100: a named --target narrows the removal to that intersection; an empty one refuses and
-  // names what the lock actually has, so a typo cannot silently widen into every harness.
-  const wanted = targets && targets.length ? [...new Set(targets)] : entry.targets;
-  const narrowed = entry.targets.filter((id) => wanted.includes(id));
-  if (!narrowed.length) {
-    return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")] };
-  }
-  // Every destination is validated before the first delete, so a refused name cannot leave a
-  // half-removal behind.
-  const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
-  for (const id of narrowed) {
-    const adapter = byId(id);
-    if (!adapter) continue;
-    for (const target of adapter.targets(scope, opts)) {
-      const dest = join(target.base, name);
-      try {
-        assertDirectChild(target.base, dest);
-      } catch (error) {
-        if (!(error instanceof LockError)) throw error;
-        return { code: EXIT.needsHuman, lines: [error.message] };
-      }
-      // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
-      // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
-      // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
-      const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
-      let recordDigest = committed?.digest ?? null;
-      let unreadableCause: string | null = null;
-      if (!committed && existsSync(dest)) {
-        try {
-          recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
-        } catch (error) {
-          if (!(error instanceof StoreError)) throw error;
-          unreadableCause = error.message;
-        }
-      }
-      if (existsSync(dest) && recordDigest === null) {
-        const line = `not ours: ${dest} is not a destination the hub recorded`;
-        return { code: EXIT.needsHuman, lines: unreadableCause ? [`${line}: ${unreadableCause}`] : [line] };
-      }
-      destinations.push({ adapter, target, dest, recordDigest });
-    }
-  }
-  // D-169: the lock can name harnesses that never resolved to a destination (removed adapter, typo,
-  // config-less server harness). Only what this removal actually takes back reaches the door, grant
-  // lines, journal and lock write; a request resolving to nothing refuses before any of them.
-  const effective = [...new Set(destinations.map((d) => d.adapter.id))];
-  if (!effective.length) {
-    return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
-  }
-  // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact never
-  // named is the person's now, and deleting it would take their work with no undo.
-  const removingByDigest = (() => {
-    try {
-      return new Set((new Store(join(stateRoot(surface, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
-    } catch {
-      return new Set<string>();
-    }
-  })();
-  for (const { dest, recordDigest } of destinations) {
-    const verdict = canReplaceWithoutForce(recordDigest, dest, entry.digest, force, removingByDigest);
-    lines.push(...verdict.lines);
-    if (!verdict.ok) return { code: EXIT.needsHuman, lines };
-  }
-  // A destination the adapters no longer list keeps its record and still reads as ours. A partial
-  // (D-100) removal is not that case: a copy still owned by a harness the lock names is not stale,
-  // and this remove must not take it back - the lock entry keeps that harness.
-  const listed = new Set(destinations.map((d) => d.dest));
-  const kept = new Set(entry.targets.filter((id) => !effective.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
-  const unreadable: string[] = [];
-  const stale = (state?.records ?? [])
-    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target))
-    .filter((r) => {
-      if (!existsSync(r.target)) return false;
-      try {
-        return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
-      } catch {
-        unreadable.push(r.target);
-        return false;
-      }
-    })
-    .map((r) => r.target);
-  for (const path of unreadable) lines.push(`skipped ${path}: it could not be read to prove it is the hub's`);
+  // D-174: the skill preflight (state, destination ownership, replacement warnings and stale
+  // destinations) lives in resolveRemoveTargets, so the MCP preview and CLI refusal are one sentence.
+  const plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets, force);
+  if (!plan.ok) return { code: EXIT.needsHuman, lines: plan.lines };
+  const { effective, skill } = plan;
+  const { destinations, stale } = skill!;
+  lines.push(...plan.lines);
 
   let grant: Grant | null | undefined;
   try {
@@ -1092,7 +1010,19 @@ export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntr
 /** D-171: resolve what a removal would really touch before either surface opens its door. */
 export type RemoveResolution =
   | { ok: false; lines: string[] }
-  | { ok: true; wanted: string[]; effective: string[]; destinations: string[]; scoped?: { site: ConfigTarget; value: Record<string, unknown> }[] };
+  | {
+      ok: true;
+      wanted: string[];
+      effective: string[];
+      destinations: string[];
+      /** Warning lines a person reads before the would-remove/remove line (D-174). */
+      lines: string[];
+      scoped?: { site: ConfigTarget; value: Record<string, unknown> }[];
+      skill?: {
+        destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[];
+        stale: string[];
+      };
+    };
 
 export function resolveRemoveTargets(
   adapterList: readonly Adapter[],
@@ -1101,6 +1031,7 @@ export function resolveRemoveTargets(
   name: string,
   entry: LockEntry,
   targets?: readonly string[],
+  force = false,
 ): RemoveResolution {
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
@@ -1131,29 +1062,101 @@ export function resolveRemoveTargets(
       const at = files.length ? files : expected.map(({ site }) => site.file);
       return { ok: false, lines: ["not ours: " + name + " is not in " + at.join(", ")] };
     }
-    return { ok: true, wanted, effective, destinations: scoped.map(({ site }) => site.file), scoped };
+    return { ok: true, wanted, effective, destinations: scoped.map(({ site }) => site.file), lines: [], scoped };
+  }
+  // D-174: the skill preflight lives here so both surfaces refuse before either door opens.
+  let state: UserState | null;
+  try {
+    state = readState(statePath(surface, scope));
+  } catch (error) {
+    if (!(error instanceof RecordError)) throw error;
+    return { ok: false, lines: [error.message] };
   }
   if (!narrowed.length) return { ok: false, lines: missing };
-  const found: { id: string; dest: string }[] = [];
-  try {
-    for (const id of narrowed) {
-      const adapter = byId(id);
-      if (!adapter) continue;
-      for (const target of adapter.targets(scope, opts)) {
-        const dest = join(target.base, name);
+  // Every destination is validated before the first delete, so a refused name cannot leave a
+  // half-removal behind.
+  const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
+  for (const id of narrowed) {
+    const adapter = byId(id);
+    if (!adapter) continue;
+    for (const target of adapter.targets(scope, opts)) {
+      const dest = join(target.base, name);
+      try {
         assertDirectChild(target.base, dest);
-        found.push({ id, dest });
+      } catch (error) {
+        if (!(error instanceof LockError)) throw error;
+        return { ok: false, lines: [error.message] };
       }
+      // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
+      // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
+      // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
+      const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+      let recordDigest = committed?.digest ?? null;
+      let unreadableCause: string | null = null;
+      if (!committed && existsSync(dest)) {
+        try {
+          recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
+        } catch (error) {
+          if (!(error instanceof StoreError)) throw error;
+          unreadableCause = error.message;
+        }
+      }
+      if (existsSync(dest) && recordDigest === null) {
+        const line = `not ours: ${dest} is not a destination the hub recorded`;
+        return { ok: false, lines: unreadableCause ? [`${line}: ${unreadableCause}`] : [line] };
+      }
+      destinations.push({ adapter, target, dest, recordDigest });
     }
-  } catch (error) {
-    if (error instanceof LockError) return { ok: false, lines: [error.message] };
-    throw error;
   }
-  const effective = [...new Set(found.map((d) => d.id))];
+  // D-169: the lock can name harnesses that never resolved to a destination (removed adapter, typo,
+  // config-less server harness). Only what this removal actually takes back reaches the door, grant
+  // lines, journal and lock write; a request resolving to nothing refuses before any of them.
+  const effective = [...new Set(destinations.map((d) => d.adapter.id))];
   if (!effective.length) {
     return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
   }
-  return { ok: true, wanted, effective, destinations: [...new Set(found.map((d) => d.dest))] };
+  const lines: string[] = [];
+  // C2.1: remove takes back what the hub wrote. A destination holding only files the artifact never
+  // named is the person's now, and deleting it would take their work with no undo.
+  const removingByDigest = (() => {
+    try {
+      return new Set((new Store(join(stateRoot(surface, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
+    } catch {
+      return new Set<string>();
+    }
+  })();
+  for (const { dest, recordDigest } of destinations) {
+    const verdict = canReplaceWithoutForce(recordDigest, dest, entry.digest, force, removingByDigest);
+    lines.push(...verdict.lines);
+    if (!verdict.ok) return { ok: false, lines };
+  }
+  // A destination the adapters no longer list keeps its record and still reads as ours. A partial
+  // (D-100) removal is not that case: a copy still owned by a harness the lock names is not stale,
+  // and this remove must not take it back - the lock entry keeps that harness.
+  const listed = new Set(destinations.map((d) => d.dest));
+  const kept = new Set(entry.targets.filter((id) => !effective.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
+  const unreadable: string[] = [];
+  const stale = (state?.records ?? [])
+    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target))
+    .filter((r) => {
+      if (!existsSync(r.target)) return false;
+      try {
+        return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
+      } catch {
+        unreadable.push(r.target);
+        return false;
+      }
+    })
+    .map((r) => r.target);
+  for (const path of unreadable) lines.push(`skipped ${path}: it could not be read to prove it is the hub's`);
+  return {
+    ok: true,
+    wanted,
+    effective,
+    destinations: [...new Set(destinations.map((d) => d.dest)), ...stale],
+    lines,
+    skill: { destinations, stale },
+  };
 }
 
 async function removeServer(
