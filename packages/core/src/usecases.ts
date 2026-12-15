@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, canReplaceWithoutForce, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, canReplaceWithoutForce, readBlobAt, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { UnreadableBlobError, readMetadata, readStoredServer, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -27,6 +27,11 @@ export type Roots = {
   locks: { user: Lockfile | null; project: Lockfile | null };
   states: { user: UserState | null; project: UserState | null };
 };
+
+/** A destination exists as a path even when its symlink target does not (D-178). */
+function pathPresent(path: string): boolean {
+  try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOTDIR"; }
+}
 
 /** Both roots, read and not yet refused: a caller that has its own refusal keeps it. */
 export function readRoots(surface: Surface): Roots {
@@ -193,6 +198,25 @@ export function diagnose(
           note(`skill ${entry.name} (${which}): the store cannot replay its tree; reinstall it from a source`);
           unreplayable.add(`${which}:${entry.name}`);
         }
+      } else {
+        let replayProblem: string | null = null;
+        for (const file of record) {
+          if (file.mode !== "file") continue;
+          try {
+            if (readBlobAt(store, file.digest!) === null) { replayProblem = `the store is missing a file this install needs: ${file.path} (${file.digest})`; break; }
+          } catch (error) {
+            if (!(error instanceof StoreError)) throw error;
+            replayProblem = error.message;
+            break;
+          }
+        }
+        if (replayProblem) {
+          for (const entry of lock?.entries ?? []) {
+            if (entry.kind !== "skill" || entry.digest !== digest) continue;
+            note(`skill ${entry.name} (${which}): ${replayProblem}; the store cannot replay its tree; reinstall it from a source`);
+            unreplayable.add(`${which}:${entry.name}`);
+          }
+        }
       }
       for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600, "file");
       wider(`tree (${which})`, join(store, "trees", digest), 0o600, "file");
@@ -319,7 +343,7 @@ export function findBlockingDest(
   owned: ReadonlySet<string>,
 ): { dest: string; id: string; verdict?: string[] } | null {
   for (const { dest, id } of dests) {
-    if (!existsSync(dest)) continue;
+    if (!pathPresent(dest)) continue;
     // D-79: the record alone no longer opens the door; the predicate reads the disk itself, with
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
     // installs and a swapped destination still refuses. A destination in the state or vouched for
@@ -561,7 +585,7 @@ export async function remove(
       let failedDest = "";
       try {
         for (const { adapter, target, dest } of destinations) {
-          if (existsSync(dest)) {
+          if (pathPresent(dest)) {
             // Registered before the delete: a dematerialize that throws partway may already
             // have taken some files, and this destination then needs its restore too.
             undone.push(async () => {
@@ -1102,7 +1126,7 @@ export function resolveRemoveTargets(
       const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
       let recordDigest = committed?.digest ?? null;
       let unreadableCause: string | null = null;
-      if (!committed && existsSync(dest)) {
+      if (!committed && pathPresent(dest)) {
         try {
           recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
         } catch (error) {
@@ -1110,7 +1134,7 @@ export function resolveRemoveTargets(
           unreadableCause = error.message;
         }
       }
-      if (existsSync(dest) && recordDigest === null) {
+      if (pathPresent(dest) && recordDigest === null) {
         const line = `not ours: ${dest} is not a destination the hub recorded`;
         return { ok: false, lines: unreadableCause ? [`${line}: ${unreadableCause}`] : [line] };
       }
@@ -1148,7 +1172,7 @@ export function resolveRemoveTargets(
   const stale = (state?.records ?? [])
     .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target))
     .filter((r) => {
-      if (!existsSync(r.target)) return false;
+      if (!pathPresent(r.target)) return false;
       try {
         return treeDigest(readTree(r.target, TREE_CEILING)) === entry.digest;
       } catch {
@@ -1444,13 +1468,47 @@ export async function repair(
   try {
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      for (const { adapter, target, dest } of destinations) {
-        // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-        // so the damaged copy is deleted after the new one is complete and the sibling takes its name.
-        const tmp = join(target.base, `.hub-${randomUUID()}`);
-        await adapter.materialize({ name: basename(tmp), files, digest: entry.digest }, target);
-        rmSync(dest, { recursive: true, force: true });
-        renameSync(tmp, dest);
+      const applied: { dest: string; backup: string | null }[] = [];
+      let currentDest = "";
+      let currentTmp = "";
+      let currentBackup: string | null = null;
+      try {
+        for (const { adapter, target, dest } of destinations) {
+          // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
+          // so the previous destination is moved aside after the new copy is complete and restored on
+          // failure (D-179). A backup shares the base's .hub- prefix so a killed repair is swept.
+          currentDest = dest;
+          currentTmp = join(target.base, `.hub-${randomUUID()}`);
+          currentBackup = null;
+          await adapter.materialize({ name: basename(currentTmp), files, digest: entry.digest }, target);
+          if (pathPresent(dest)) {
+            const backup = join(target.base, `.hub-${randomUUID()}`);
+            renameSync(dest, backup);
+            currentBackup = backup;
+          }
+          renameSync(currentTmp, dest);
+          applied.push({ dest, backup: currentBackup });
+          currentTmp = "";
+          currentBackup = null;
+        }
+      } catch (error) {
+        for (const { dest, backup } of applied.reverse()) {
+          try { rmSync(dest, { recursive: true, force: true }); } catch { /* the failed copy may be the one that cannot be written */ }
+          if (backup) { try { renameSync(backup, dest); } catch { /* best effort per destination */ } }
+        }
+        if (currentBackup) {
+          try { if (pathPresent(currentDest)) rmSync(currentDest, { recursive: true, force: true }); } catch { /* nothing more to restore */ }
+          try { renameSync(currentBackup, currentDest); } catch { /* best effort */ }
+        }
+        if (currentTmp) { try { rmSync(currentTmp, { recursive: true, force: true }); } catch { /* nothing to clean */ } }
+        if (exitFor(error) === null && error instanceof Error) {
+          const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+          throw new StoreError(`cannot repair ${name} at ${currentDest} (${code})`);
+        }
+        throw error;
+      }
+      for (const { backup } of applied) {
+        if (backup) { try { rmSync(backup, { recursive: true, force: true }); } catch { /* a leftover backup is swept next install */ } }
       }
       // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
       appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved });

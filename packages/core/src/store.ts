@@ -104,7 +104,20 @@ export function canReplaceWithoutForce(
   force: boolean,
   owned?: ReadonlySet<string>,
 ): { ok: boolean; lines: string[] } {
-  if (!existsSync(dest)) return { ok: true, lines: [] };
+  let stats: Stats | undefined;
+  try {
+    stats = lstatSync(dest, { throwIfNoEntry: false });
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+    if (cause === "ENOENT" || cause === "ENOTDIR") return { ok: true, lines: [] };
+    if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
+    return { ok: false, lines: [`refused: ${dest} cannot be read, so the hub cannot prove it is ours: cannot check ${dest}: ${cause}; pass --force to replace it anyway`] };
+  }
+  if (!stats) return { ok: true, lines: [] };
+  if (stats.isSymbolicLink()) {
+    if (force) return { ok: true, lines: [`replacing ${dest}: it is a symbolic link, and the hub cannot put it back`] };
+    return { ok: false, lines: [`refused: ${dest} is a symbolic link, and the hub cannot prove it is its own; pass --force to replace it, or move it aside`] };
+  }
   let present: TreeFile[];
   try {
     present = readTree(dest, TREE_CEILING);

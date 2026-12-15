@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
@@ -619,6 +619,115 @@ describe("D-175 and D-176 regressions", () => {
     } finally {
       chmodSync(cursorBase, 0o755);
     }
+  });
+});
+
+describe("D-177, D-178 and D-179 regressions", () => {
+  it("doctor names a missing or unreadable skill blob as unreplayable (D-177)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const storeRoot = join(w.home, ".installagents", "store");
+    const record = JSON.parse(readFileSync(join(storeRoot, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; mode: string; digest?: string }[];
+    const blob = join(storeRoot, "blobs", record.find((f) => f.mode === "file")!.digest!);
+    rmSync(blob);
+    const missing = diagnose(adapters, surface, readRoots(surface), "user");
+    const missingOut = missing.lines.join("\n");
+    expect(missing.code).not.toBe(EXIT.clean);
+    expect(missingOut).toContain("skill demo (user)");
+    expect(missingOut).toContain("reinstall");
+    expect(missingOut).not.toContain("nothing to repair");
+    expect(missingOut).not.toContain("run repair demo");
+    // A drifted destination plus a lost blob must not send the person to a repair that refuses.
+    writeFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "# tampered");
+    const drifted = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(drifted.code).not.toBe(EXIT.clean);
+    expect(drifted.lines.join("\n")).not.toContain("run repair demo");
+    expect(drifted.lines.join("\n")).toContain("reinstall");
+    // Restore the blob by reinstalling the same bytes, then make it unreadable.
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    chmodSync(blob, 0o000);
+    try {
+      const unreadable = diagnose(adapters, surface, readRoots(surface), "user");
+      const unreadableOut = unreadable.lines.join("\n");
+      expect(unreadable.code).not.toBe(EXIT.clean);
+      expect(unreadableOut).toContain("skill demo (user)");
+      expect(unreadableOut).toContain("EACCES");
+      expect(unreadableOut).toContain("reinstall");
+      expect(unreadableOut).not.toContain("nothing to repair");
+      expect(unreadableOut).not.toContain("run repair demo");
+    } finally {
+      chmodSync(blob, 0o600);
+    }
+  });
+
+  it("refuses a dangling symlink destination on remove and install, and --force removes it (D-178)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    rmSync(dest, { recursive: true, force: true });
+    symlinkSync(join(w.home, "no-such-target"), dest);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const statePath = join(w.home, ".installagents", "state.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const stateBefore = readFileSync(statePath, "utf8");
+    const journalBefore = journalOf(w.home).length;
+    const refused = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("symbolic link");
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(statePath, "utf8")).toBe(stateBefore);
+    expect(journalOf(w.home).length).toBe(journalBefore);
+    const overlay = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(overlay.code).toBe(EXIT.conflict);
+    expect(overlay.lines.join("\n")).toContain("symbolic link");
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+    const doctor = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(doctor.code).not.toBe(EXIT.clean);
+    expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
+    const removed = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: true });
+    expect(removed.code).toBe(EXIT.clean);
+    expect(() => lstatSync(dest)).toThrow();
+    const lockAfter = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: unknown[] };
+    expect(lockAfter.entries).toEqual([]);
+  });
+
+  it("rolls back a failed multi-destination skill repair and names one sentence (D-179)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const codexFile = join(w.home, ".agents", "skills", "demo", "SKILL.md");
+    const claudeFile = join(w.home, ".claude", "skills", "demo", "SKILL.md");
+    const codexBase = join(w.home, ".agents", "skills");
+    const claudeBase = join(w.home, ".claude", "skills");
+    writeFileSync(codexFile, "# tampered codex");
+    writeFileSync(claudeFile, "# tampered claude");
+    chmodSync(claudeBase, 0o555);
+    try {
+      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+      const out = answer.lines.join("\n");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(answer.lines.filter((line) => line.includes("cannot repair demo at " + join(claudeBase, "demo")))).toEqual(["cannot repair demo at " + join(claudeBase, "demo") + " (EACCES)"]);
+      expect(out.split("EACCES").length - 1).toBe(1);
+      expect(out).not.toContain("Permission denied");
+      expect(out).not.toContain("Error:");
+      expect(readFileSync(codexFile, "utf8")).toBe("# tampered codex");
+      expect(readFileSync(claudeFile, "utf8")).toBe("# tampered claude");
+      expect(journalOf(w.home).some((e) => e.verb === "repair")).toBe(false);
+      for (const base of [codexBase, claudeBase]) {
+        expect(readdirSync(base).filter((name) => name.startsWith(".hub-"))).toEqual([]);
+      }
+    } finally {
+      chmodSync(claudeBase, 0o755);
+    }
+    const retry = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(retry.code).toBe(EXIT.clean);
+    expect(readFileSync(codexFile, "utf8")).toBe("# demo");
+    expect(readFileSync(claudeFile, "utf8")).toBe("# demo");
+    expect(journalOf(w.home).filter((e) => e.verb === "repair").length).toBe(1);
   });
 });
 
