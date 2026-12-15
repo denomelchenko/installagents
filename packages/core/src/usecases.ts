@@ -139,7 +139,7 @@ export function diagnose(
   const note = (line: string): void => { findings += 1; lines.push(line); };
   const modeNote = (line: string): void => { modeNotes += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
-  const unreplayable = new Set<string>();   // D-153: `<scope>:<name>` of servers the store cannot replay
+  const unreplayable = new Set<string>();   // D-153/D-175: `<scope>:<name>` of entries the store cannot replay (server manifest, skill tree)
   for (const which of scopes) {
     try { lines.push(grantWords(readScopeGrant(surface, which), which)); } catch (error) {
       // A grant that breaks a rule is one sentence, and the lines before it already said something.
@@ -186,6 +186,13 @@ export function diagnose(
         if (!(error instanceof StoreError)) throw error;
         lines.push(error.message);
         return { code: EXIT.needsHuman, lines };
+      }
+      if (!record) {
+        for (const entry of lock?.entries ?? []) {
+          if (entry.kind !== "skill" || entry.digest !== digest) continue;
+          note(`skill ${entry.name} (${which}): the store cannot replay its tree; reinstall it from a source`);
+          unreplayable.add(`${which}:${entry.name}`);
+        }
       }
       for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600, "file");
       wider(`tree (${which})`, join(store, "trees", digest), 0o600, "file");
@@ -259,7 +266,8 @@ export function diagnose(
     // D-153: repair refuses a stored manifest the store cannot replay even with --confirm, so
     // advising it would send the person to a dead end; reinstall is the way back.
     if (unreplayable.has(`${r.scope ?? "user"}:${r.name}`)) {
-      lines.push(`${r.state}: ${r.name} @ ${r.harness} - the store cannot replay its manifest; reinstall it from a source`);
+      const what = r.kind === "mcp_server" ? "manifest" : "tree";
+      lines.push(`${r.state}: ${r.name} @ ${r.harness} - the store cannot replay its ${what}; reinstall it from a source`);
       continue;
     }
     const proven = provable(r);
@@ -784,14 +792,15 @@ export async function installArtifact(
       // blobs, and a lock-only install has none.
       const previousDigest = current.entries.find((e) => e.name === name)?.digest;
       const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
-      const applied: { adapter: Adapter; target: InstallTarget; dest: string; tmp: string }[] = [];
+      const applied: { adapter: Adapter; target: InstallTarget; dest: string; tmp: string; restorePrevious: boolean }[] = [];
       try {
         for (const { adapter, targets: plannedTargets } of planned) {
           for (const target of plannedTargets) {
             const dest = join(target.base, name);
             const tmp = join(target.base, `.hub-${randomUUID()}`);
             recordIntent(statePath(surface, scope), dest, digest);
-            applied.push({ adapter, target, dest, tmp });
+            // D-176: only a destination that existed before this transaction gets the old version back.
+            applied.push({ adapter, target, dest, tmp, restorePrevious: existsSync(dest) });
             await adapter.materialize({ name: basename(tmp), files, digest }, target);
             // The adapter filled the temporary sibling; rename is what makes it visible.
             // rename() cannot replace a non-empty directory, so a reinstall clears the old
@@ -820,11 +829,11 @@ export async function installArtifact(
         // Either the copy is restored or nothing is left: a failed write never costs the working
         // install, and its own temporary sibling and intent records go with it. Recovery is best
         // effort per destination, because the one that failed may be the one that cannot be written.
-        for (const { adapter, target, dest, tmp } of applied) {
+        for (const { adapter, target, dest, tmp, restorePrevious } of applied) {
           try {
             rmSync(tmp, { recursive: true, force: true });
             rmSync(dest, { recursive: true, force: true });
-            if (previousFiles) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
+            if (previousFiles && restorePrevious) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
           } catch {
             // this destination cannot be recovered; the others still are
           }

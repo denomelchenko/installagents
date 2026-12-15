@@ -574,3 +574,51 @@ describe("removal and config write errors", () => {
     }
   });
 });
+
+describe("D-175 and D-176 regressions", () => {
+  it("does not advise repair for a skill whose stored tree record is missing (D-175)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    rmSync(join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest));
+    rmSync(join(w.home, ".agents", "skills", "demo"), { recursive: true, force: true });
+    const missing = diagnose(adapters, surface, readRoots(surface), "user");
+    const missingOut = missing.lines.join("\n");
+    expect(missingOut).toContain("reinstall");
+    expect(missingOut).not.toContain("run repair demo");
+    expect(missing.code).not.toBe(EXIT.clean);
+    // The destination is back, but the record the store would replay is still gone.
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const lock2 = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    rmSync(join(w.home, ".installagents", "store", "trees", lock2.entries[0]!.digest));
+    const intact = diagnose(adapters, surface, readRoots(surface), "user");
+    const intactOut = intact.lines.join("\n");
+    expect(intactOut).toContain("reinstall");
+    expect(intactOut).not.toContain("nothing to repair");
+    expect(intactOut).not.toContain("run repair demo");
+    expect(intact.code).not.toBe(EXIT.clean);
+  });
+
+  it("failed update removes a newly added destination instead of restoring the old version into it (D-176)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const cursorBase = join(w.home, ".cursor", "skills");
+    mkdirSync(cursorBase, { recursive: true });
+    chmodSync(cursorBase, 0o555);
+    try {
+      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code", "cursor"], confirmed: true, force: false });
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
+      expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+      const lockAfter = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { targets: string[] }[] };
+      expect(lockAfter.entries[0]!.targets).toEqual(["codex"]);
+      expect(existsSync(join(w.home, ".agents", "skills", ".hub-tmp"))).toBe(false);
+    } finally {
+      chmodSync(cursorBase, 0o755);
+    }
+  });
+});
+
