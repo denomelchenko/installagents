@@ -1253,6 +1253,8 @@ export async function repair(
   }
   const entry = (lock ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
+  // S1.12 as in update: an entry that names no harness has nothing to repair into (D-159).
+  if (entry.targets.length === 0) return { code: EXIT.needsHuman, lines: [`repair needs the harnesses ${name} was installed for, and the lock names none; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
 
   if (entry.kind === "mcp_server") {
     try { return await repairServer(adapterList, surface, scope, name, entry, confirmed); }

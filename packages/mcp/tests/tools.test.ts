@@ -878,6 +878,50 @@ describe("mcp tools", () => {
     const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] };
     expect(lock.entries.find((e) => e.name === name)!.digest).toBe(data.to[0]);
   });
+  // D-159 (QA9b C1): a lock entry that names no harness has nothing to repair into; it refused with
+  // an empty destination list instead of a named sentence, and --confirm reported success writing zero.
+  it("refuses repair of an untargeted lock entry (D-159)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+    lock.entries[0]!.targets = [];
+    writeFileSync(lockFile, JSON.stringify(lock));
+    const copy = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    writeFileSync(copy, "# tampered");
+    const expected = "repair needs the harnesses " + w.name + " was installed for, and the lock names none; the harnesses this hub knows are " + adapters.map((a) => a.id).join(", ");
+    const cliLines: string[] = [];
+    expect(await runCli(["repair", w.name, "--scope", "user", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: (line) => cliLines.push(line) })).toBe(EXIT.needsHuman);
+    expect(cliLines).toEqual([expected]);
+    const answer = await hub.call("hub_repair", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines).toEqual([expected]);
+    expect((answer.data as { error: string }).error).toBe(expected);
+    expect((answer.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    expect(readFileSync(copy, "utf8")).toBe("# tampered");
+
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact]);
+    const serverHub = createHubTools({ home, projectRoot: home });
+    expect((await serverHub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const serverLockFile = join(home, ".installagents", "lock.json");
+    const serverLock = JSON.parse(readFileSync(serverLockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+    serverLock.entries[0]!.targets = [];
+    writeFileSync(serverLockFile, JSON.stringify(serverLock));
+    const configFile = join(home, ".cursor", "mcp.json");
+    writeFileSync(configFile, JSON.stringify({ mcpServers: {} }));
+    const serverExpected = "repair needs the harnesses " + name + " was installed for, and the lock names none; the harnesses this hub knows are " + adapters.map((a) => a.id).join(", ");
+    const serverAnswer = await serverHub.call("hub_repair", { name });
+    expect(serverAnswer.ok).toBe(false);
+    expect(serverAnswer.exit).toBe(EXIT.needsHuman);
+    expect(serverAnswer.lines).toEqual([serverExpected]);
+    expect((serverAnswer.data as { error: string }).error).toBe(serverExpected);
+    expect((serverAnswer.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    expect(JSON.parse(readFileSync(configFile, "utf8")).mcpServers).toEqual({});
+  });
 });
 describe("a tool's words match its payload (C2.8)", () => {
   // C2.8: `hub_inspect` promised "an artifact's manifest" and returned the lock entry. An agent that
