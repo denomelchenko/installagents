@@ -132,4 +132,46 @@ describe("diagnose", () => {
     expect(out).not.toContain("--force");
     expect(out).not.toContain("cannot prove");
   });
+
+  // D-152: an unreadable or non-regular stored server blob is a named finding, not an abort.
+  const serverBlob = async (w: ReturnType<typeof world>) => {
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    expect(registered.code).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const treePath = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
+    const record = JSON.parse(readFileSync(treePath, "utf8")) as { path: string; digest?: string }[];
+    const blob = join(w.home, ".installagents", "store", "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    return { surface, blob };
+  };
+  it("names an unreadable stored server blob instead of aborting doctor (D-152)", async () => {
+    const w = world();
+    const { surface, blob } = await serverBlob(w);
+    chmodSync(blob, 0o000);
+    try {
+      const answer = diagnose(adapters, surface, readRoots(surface), "user");
+      const out = answer.lines.join("\n");
+      expect(out).toContain("srv");
+      expect(out).toMatch(/cannot read the blob|EACCES/);
+      expect(answer.code).not.toBe(EXIT.clean);
+    } finally { chmodSync(blob, 0o600); }
+    rmSync(blob, { force: true }); mkdirSync(blob);
+    const dir = diagnose(adapters, surface, readRoots(surface), "user");
+    const text = dir.lines.join("\n");
+    expect(text).toContain("srv");
+    expect(text).toMatch(/directory|regular file/);
+    expect(dir.code).not.toBe(EXIT.clean);
+  });
+  // D-153: a server the store cannot replay is told to reinstall, never to run repair.
+  it("does not advise repair for a server whose stored manifest cannot be replayed (D-153)", async () => {
+    const w = world();
+    const { surface, blob } = await serverBlob(w);
+    chmodSync(blob, 0o600); writeFileSync(blob, "[]");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain("reinstall");
+    expect(out).not.toContain("run repair srv");
+  });
 });

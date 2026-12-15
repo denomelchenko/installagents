@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, canReplaceWithoutForce, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
-import { readMetadata, readStoredServer, type McpServer } from "./manifest.js";
+import { UnreadableBlobError, readMetadata, readStoredServer, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
@@ -139,6 +139,7 @@ export function diagnose(
   const note = (line: string): void => { findings += 1; lines.push(line); };
   const modeNote = (line: string): void => { modeNotes += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
+  const unreplayable = new Set<string>();   // D-153: `<scope>:<name>` of servers the store cannot replay
   for (const which of scopes) {
     try { lines.push(grantWords(readScopeGrant(surface, which), which)); } catch (error) {
       // A grant that breaks a rule is one sentence, and the lines before it already said something.
@@ -188,8 +189,16 @@ export function diagnose(
     }
     for (const entry of lock?.entries ?? []) {
       if (entry.kind !== "mcp_server") continue;
-      const server = readStoredServer(store, entry.digest);
-      if (!server) { note(`server ${entry.name} (${which}): the store cannot replay its manifest; reinstall it from a source`); continue; }  // D-149: never silent-skip a corrupt stored server
+      let server: ReturnType<typeof readStoredServer>;
+      try { server = readStoredServer(store, entry.digest); } catch (error) {
+        // D-152: an unreadable blob is one named finding, not an abort of every doctor line; a
+        // damaged tree record is not a blob and still answers with its own sentence and exit 5.
+        if (!(error instanceof UnreadableBlobError)) throw error;
+        note(`server ${entry.name} (${which}): ${error.message}; the store cannot replay its manifest; reinstall it from a source`);
+        unreplayable.add(`${which}:${entry.name}`);
+        continue;
+      }
+      if (!server) { note(`server ${entry.name} (${which}): the store cannot replay its manifest; reinstall it from a source`); unreplayable.add(`${which}:${entry.name}`); continue; }  // D-149: never silent-skip a corrupt stored server
       if (!commandFound(server.command)) note(`server ${entry.name} (${which}): command ${server.command} not found - the harness cannot launch it`);
     }
   }
@@ -243,6 +252,12 @@ export function diagnose(
     }
   };
   for (const r of bad) {
+    // D-153: repair refuses a stored manifest the store cannot replay even with --confirm, so
+    // advising it would send the person to a dead end; reinstall is the way back.
+    if (unreplayable.has(`${r.scope ?? "user"}:${r.name}`)) {
+      lines.push(`${r.state}: ${r.name} @ ${r.harness} - the store cannot replay its manifest; reinstall it from a source`);
+      continue;
+    }
     const proven = provable(r);
     lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`);
     if (!proven) lines.push(`cannot prove ${r.path || r.name} is ours - the hub cannot prove the destination is its own; --force replaces it anyway`);
@@ -426,6 +441,8 @@ export function interruptedTemps(adapterList: readonly Adapter[], surface: Surfa
 export interface Decision {
   code: number;
   lines: string[];
+  /** D-153: the refusal came from the confirmation door - confirming can change the answer. */
+  needsConfirmation?: boolean;
 }
 
 export interface RemoveRequest {
@@ -1160,6 +1177,7 @@ async function repairServer(
     appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
     return {
       code: EXIT.needsHuman,
+      needsConfirmation: true,
       lines: [
         `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
         ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) }),
@@ -1320,6 +1338,7 @@ export async function repair(
     appendEvent(surface, scope, { verb: "refusal", name, targets: entry.targets });
     return {
       code: EXIT.needsHuman,
+      needsConfirmation: true,
       lines: [...lines,
         `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
         ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) })],

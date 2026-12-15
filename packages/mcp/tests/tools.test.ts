@@ -241,7 +241,9 @@ describe("mcp tools", () => {
     expect(refused.ok).toBe(false);
     expect(refused.exit).toBe(EXIT.needsHuman);
     expect(JSON.stringify(refused.data)).toContain("--force");
-    expect((refused.data as { needsConfirmation: boolean }).needsConfirmation).toBe(true);
+    // D-153: only the confirmation door sets needsConfirmation; a foreign destination refuses even
+    // with --confirm (the person needs --force at the CLI, and the wire force is ignored).
+    expect((refused.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
     expect(existsSync(join(dest, "OWNER.md"))).toBe(true);
   });
   // An explicitly named scope with no entry refuses instead of repairing the other root: the
@@ -1308,6 +1310,46 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(updated.ok).toBe(false); expect(updated.exit).toBe(EXIT.needsHuman);
     expect(updated.lines.join("\n")).toContain("manifest.json");
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+
+  // D-152: hub_doctor names an unreadable stored server blob instead of aborting.
+  it("names an unreadable stored server blob in hub_doctor (D-152)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(home, ".installagents", "store", "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    chmodSync(blob, 0o000);
+    try {
+      const answer = await hub.call("hub_doctor");
+      const out = answer.lines.join("\n");
+      expect(answer.ok).toBe(false);
+      expect(out).toContain(name);
+      expect(out).toMatch(/cannot read the blob|EACCES/);
+    } finally { chmodSync(blob, 0o600); }
+  });
+  // D-153: hub_repair does not ask for confirmation when confirmation cannot change the refusal.
+  it("does not set needsConfirmation for a server whose store cannot replay (D-153)", async () => {
+    const { home, artifact, name } = mcpFixture();
+    grantFor(home, [artifact], ["install", "repair"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(home, ".installagents", "store", "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    chmodSync(blob, 0o600);
+    writeFileSync(blob, "[]");
+    const refused = await hub.call("hub_repair", { name });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("cannot replay");
+    expect((refused.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    const doctor = await hub.call("hub_doctor");
+    expect(doctor.lines.join("\n")).not.toContain(`run repair ${name}`);
+    expect(doctor.lines.join("\n")).toContain("reinstall");
   });
 
 });

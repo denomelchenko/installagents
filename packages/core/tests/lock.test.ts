@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LockError, WRITER, assertArtifactName, assertNoDates, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../src/lock.js";
@@ -142,5 +142,21 @@ describe("assertArtifactName", () => {
     for (const name of ["demo", "demo-skill", "demo_2", "2demo", "a.b"]) {
       expect(() => assertArtifactName(name, "lock entry")).not.toThrow();
     }
+  });
+});
+
+describe("readLock error causes (D-151)", () => {
+  it("names EISDIR for a directory lock instead of calling it invalid JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lock-"));
+    const path = join(dir, "lock.json");
+    mkdirSync(path);
+    expect(() => readLock(path)).toThrow(/EISDIR/);
+  });
+  it("names EACCES for a chmod-000 lock instead of calling it invalid JSON", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lock-"));
+    const path = join(dir, "lock.json");
+    writeFileSync(path, "{}");
+    chmodSync(path, 0o000);
+    try { expect(() => readLock(path)).toThrow(/EACCES/); } finally { chmodSync(path, 0o600); }
   });
 });

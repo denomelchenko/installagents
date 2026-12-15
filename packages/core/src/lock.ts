@@ -31,8 +31,9 @@ export function readLock(path: string): Lockfile | null {
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    throw new LockError(`cannot read the lock at ${path}: it is not valid JSON`);
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    throw new LockError(`cannot read the lock at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
   const lock = raw as Partial<Lockfile>;
   if (lock?.version !== 1 || !Array.isArray(lock.entries)) throw new LockError(`cannot read the lock at ${path}: version 1 with an entries array is required`);

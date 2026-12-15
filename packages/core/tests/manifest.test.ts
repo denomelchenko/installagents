@@ -41,6 +41,16 @@ describe("revision", () => {
     expect(() => parseManifest(JSON.stringify({ kind: "mcp_server", name: "x", digest: "a".repeat(64), source: { kind: "local", ref: "r" } }))).toThrow(/^manifest /);
   });
 
+// D-150: parsed and absent metadata evidence name manifest.json.
+  it("names manifest.json in parsed and absent metadata evidence (D-150)", () => {
+    const parsed = readMetadata([{ path: "manifest.json", mode: "file" as const, content: new TextEncoder().encode(JSON.stringify(base)) }]);
+    expect(parsed.format).toBe("parsed");
+    expect(parsed.evidence).toContain("manifest.json");
+    const absent = readMetadata([]);
+    expect(absent.format).toBe("absent");
+    expect(absent.evidence).toContain("manifest.json");
+  });
+
 describe("readMetadata", () => {
   it("reads name and description from a SKILL.md frontmatter block", () => {
     const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname: demo\ndescription: does a thing\n---\n# demo\n") }];

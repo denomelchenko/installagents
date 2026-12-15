@@ -310,7 +310,7 @@ export function createHubTools(deps: HubDeps) {
         return decision.code === EXIT.clean
           ? { ok: true, exit: decision.code, data: { repaired: name, scope: target.scope }, lines }
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
-          : { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `repair exited ${decision.code}`, needsConfirmation: decision.code === EXIT.needsHuman, name, scope: target.scope }, lines };
+          : { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `repair exited ${decision.code}`, needsConfirmation: decision.needsConfirmation === true, name, scope: target.scope }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");

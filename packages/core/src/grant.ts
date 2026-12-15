@@ -92,7 +92,7 @@ export function readGrant(path: string, boundTo: string | null = null): Grant | 
   if (projectRoot !== (boundTo === null ? null : canonical(boundTo))) return null;
   return {
     version: 1,
-    sources: (grant.sources as string[]).map(canonical),
+    sources: [...new Set((grant.sources as string[]).map(canonical))],
     targets: [...new Set(grant.targets as string[])],
     operations: [...new Set(grant.operations as WriteVerb[])],
     expiresAt: grant.expiresAt as string | null,

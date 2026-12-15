@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
+import { StoreError, readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
 
 export type Kind = "skill" | "mcp_server" | "plugin";
 export type SourceRef = { kind: "local" | "git" | "registry"; ref: string; subpath?: string };
@@ -85,10 +85,18 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
 }
 
 /** The launch the store's copy declares, or null when the record is absent or damaged; an unreadable record throws `StoreError`. */
+export class UnreadableBlobError extends StoreError {}   // D-152: the record is readable, its manifest blob is not
+
 export function readStoredServer(storeRoot: string, digest: string): McpServer | null {
   const record = readTreeRecordAt(storeRoot, digest);
   const manifest = record?.find((f) => f.path === "manifest.json" && f.mode === "file");
-  const bytes = manifest?.digest ? readBlobAt(storeRoot, manifest.digest) : null;
+  let bytes: Uint8Array | null = null;
+  if (manifest?.digest) {
+    try { bytes = readBlobAt(storeRoot, manifest.digest); } catch (error) {
+      if (error instanceof StoreError) throw new UnreadableBlobError(error.message);
+      throw error;
+    }
+  }
   if (!bytes) return null;
   try { return parseManifest(new TextDecoder().decode(bytes)).server ?? null; } catch { return null; }
 }
@@ -102,16 +110,16 @@ export function readMetadata(files: TreeFile[]): Metadata {
   if (manifest) {
     try {
       const m = parseManifest(new TextDecoder().decode(manifest.content));
-      return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest parsed; name and sha256 digest present" };
+      return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest.json parsed; name and sha256 digest present" };
     } catch (error) {
       return { format: "failed", evidence: `manifest.json did not parse: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
   const skill = files.find((f) => f.path === "SKILL.md" && f.mode === "file");
-  if (!skill) return { format: "absent", evidence: "directory read; no manifest and no SKILL.md" };
+  if (!skill) return { format: "absent", evidence: "directory read; no manifest.json and no SKILL.md" };
   const text = new TextDecoder().decode(skill.content).replace(/\r\n/g, "\n");   // CRLF frontmatter is the same document
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
-  if (!match) return { format: "absent", evidence: "directory read; no manifest, no SKILL.md frontmatter" };
+  if (!match) return { format: "absent", evidence: "directory read; no manifest.json, no SKILL.md frontmatter" };
   const fields: Record<string, string> = {};
   for (const line of (match[1] ?? "").split("\n")) {
     if (!line.trim()) continue;

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
-import { readStoredServer } from "./manifest.js";
+import { readStoredServer, UnreadableBlobError } from "./manifest.js";
 import { ownership, type UserState } from "./state.js";
 import { StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
@@ -153,9 +153,17 @@ export function buildMatrix(
       for (const [name, value] of Object.entries(entries)) {
         const owned = lock?.entries.find((e) => e.name === name && e.targets.includes(adapter.id));
         const hub = owned?.kind === "mcp_server";
-        const server = hub ? readStoredServer(storeRoot, owned.digest) : null;
-        const state: RowState = !hub ? "copy" : server && sameJson(site.entry(server), value) ? "copy" : "drift";
-        rows.push({ name, harness: adapter.id, path: site.file, state, origin: hub ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: hub ? "mcp_server" : undefined });
+        // D-152: a blob the store cannot read is one unreadable row, not an abort of the whole matrix.
+        let server: ReturnType<typeof readStoredServer> = null;
+        let reason: string | undefined;
+        if (hub) {
+          try { server = readStoredServer(storeRoot, owned.digest); } catch (error) {
+            if (!(error instanceof UnreadableBlobError)) throw error;   // a damaged tree record still aborts, named
+            reason = error.message;
+          }
+        }
+        const state: RowState = !hub ? "copy" : reason ? "unreadable" : server && sameJson(site.entry(server), value) ? "copy" : "drift";
+        rows.push({ name, harness: adapter.id, path: site.file, state, origin: hub ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: hub ? "mcp_server" : undefined, ...(reason ? { reason } : {}) });
       }
     }
   }
