@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
@@ -163,18 +163,22 @@ export function diagnose(
     const temps = names.filter((name) => name.endsWith(".tmp"));
     if (temps.length) note(`temp files: ${temps.length} in ${dir} - a killed writer left them; the next install in this base clears them`);
   }
-  const wider = (label: string, path: string, limit: number): void => {
-    const mode = statSync(path, { throwIfNoEntry: false })?.mode;
-    if (mode === undefined || (mode & 0o777 & 0o077) === 0) return;
+  // D-157: a mode limit describes a file or a directory, not whatever happens to sit at the path.
+  const wider = (label: string, path: string, limit: number, kind: "file" | "dir"): void => {
+    let stats: Stats | undefined;
+    try { stats = statSync(path, { throwIfNoEntry: false }); } catch { return; }
+    if (!stats || (kind === "file" ? !stats.isFile() : !stats.isDirectory())) return;
+    const mode = stats.mode;
+    if ((mode & 0o777 & 0o077) === 0) return;
     modeNote(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
   };
   for (const which of scopes) {
     for (const [label, path] of [["grant", grantPath(surface, which)], ["lock", lockPath(surface, which)], ["state", statePath(surface, which)]] as const) {
-      wider(`${label} (${which})`, path, 0o600);
+      wider(`${label} (${which})`, path, 0o600, "file");
     }
     const root = stateRoot(surface, which);
     const store = join(root, "store");
-    for (const dir of [root, store, ...["blobs", "trees", "meta"].map((sub) => join(store, sub))]) wider(`directory (${which})`, dir, 0o700);
+    for (const dir of [root, store, ...["blobs", "trees", "meta"].map((sub) => join(store, sub))]) wider(`directory (${which})`, dir, 0o700, "dir");
     const lock = roots.locks[which];
     for (const digest of new Set((lock?.entries ?? []).map((e) => e.digest))) {
       let record: TreeRecord | null;
@@ -183,9 +187,9 @@ export function diagnose(
         lines.push(error.message);
         return { code: EXIT.needsHuman, lines };
       }
-      for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600);
-      wider(`tree (${which})`, join(store, "trees", digest), 0o600);
-      wider(`meta (${which})`, join(store, "meta", `${digest}.json`), 0o600);
+      for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600, "file");
+      wider(`tree (${which})`, join(store, "trees", digest), 0o600, "file");
+      wider(`meta (${which})`, join(store, "meta", `${digest}.json`), 0o600, "file");
     }
     for (const entry of lock?.entries ?? []) {
       if (entry.kind !== "mcp_server") continue;

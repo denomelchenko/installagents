@@ -8,6 +8,9 @@ import {
   installCommand,
   layout,
   matrixTable,
+  stateCell,
+  stateMark,
+  stylesheet,
   notice,
   pageHeader,
   repairTable,
@@ -259,5 +262,23 @@ describe("the catalog page", () => {
     expect(html).toContain('<details class="filters">'); // no open attribute while nothing is applied
     const filtered = catalogPage([entry], { mode: "served", filters: { applied: [{ label: "Kind", value: "skill" }] } });
     expect(filtered).toContain('<details class="filters" open>');
+  });
+});
+
+describe("unreadable state rendering (D-158)", () => {
+  it("carries unreadable classes, not drift, for an unreadable row", () => {
+    expect(stateMark("unreadable")).toContain("mark--unreadable");
+    expect(stateMark("unreadable")).not.toContain("mark--drift");
+    const cell = stateCell("unreadable");
+    expect(cell).toContain("state--unreadable");
+    expect(cell).not.toContain("state--drift");
+  });
+  it("keeps drift and settled classes and defines the unreadable rules", () => {
+    expect(stateCell("drift")).toContain("state--drift");
+    expect(stateCell("copy")).toContain("state--settled");
+    const css = stylesheet();
+    expect(css).toContain(".mark--unreadable");
+    expect(css).toContain("var(--mark-unreadable)");
+    expect(css).toContain(".state--unreadable");
   });
 });

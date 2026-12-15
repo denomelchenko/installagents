@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, installServer, readRoots, remove } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, matrixRows, readRoots, remove } from "../src/usecases.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -173,5 +173,35 @@ describe("diagnose", () => {
     const out = answer.lines.join("\n");
     expect(out).toContain("reinstall");
     expect(out).not.toContain("run repair srv");
+  });
+  // D-156: an unreadable blobs directory is a named unreadable row and doctor finding, not drift or a stack.
+  it("marks a server unreadable and names the blob cause when the blobs directory cannot be read (D-156)", async () => {
+    const w = world();
+    const { surface, blob } = await serverBlob(w);
+    const blobs = dirname(blob);
+    const roots = readRoots(surface);
+    chmodSync(blobs, 0o000);
+    try {
+      const row = matrixRows(adapters, surface, roots, "user").find((r) => r.name === "srv" && r.harness === "codex");
+      expect(row?.state).toBe("unreadable");
+      expect(row?.reason).toMatch(/EACCES/);
+      const answer = diagnose(adapters, surface, roots, "user");
+      const out = answer.lines.join("\n");
+      expect(out).toContain("srv");
+      expect(out).toMatch(/EACCES/);
+      expect(answer.code).not.toBe(EXIT.clean);
+    } finally { chmodSync(blobs, 0o700); }
+  });
+  // D-157: chmod 600 does not make a directory a regular file, so doctor must not advise it.
+  it("does not advise chmod on a blob that is a directory (D-157)", async () => {
+    const w = world();
+    const { surface, blob } = await serverBlob(w);
+    rmSync(blob, { force: true }); mkdirSync(blob, { mode: 0o755 });
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain("srv");
+    expect(out).toMatch(/directory|regular file/);
+    expect(out).not.toContain(`chmod 600 ${blob}`);
+    expect(out).not.toMatch(/blob \(user\): mode/);
   });
 });

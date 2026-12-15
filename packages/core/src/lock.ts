@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import type { Scope } from "./adapter.js";
@@ -27,12 +27,12 @@ export function assertDirectChild(base: string, dest: string): void {
 }
 
 export function readLock(path: string): Lockfile | null {
-  if (!existsSync(path)) return null;
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    if (cause === "ENOENT") return null;
     throw new LockError(`cannot read the lock at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
   const lock = raw as Partial<Lockfile>;

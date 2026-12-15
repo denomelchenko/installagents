@@ -459,3 +459,15 @@ describe("FIFO at a blob path (D-78)", () => {
     expect(lstatSync(path).size).toBe(0);
   });
 });
+
+describe("readBlobAt on an unreadable directory (D-156)", () => {
+  it("throws StoreError naming EACCES instead of answering absent", () => {
+    const root = mkdtempSync(join(tmpdir(), "blobs-parent-"));
+    mkdirSync(join(root, "blobs"));
+    chmodSync(join(root, "blobs"), 0o000);
+    try {
+      expect(() => readBlobAt(root, "b".repeat(64))).toThrow(StoreError);
+      expect(() => readBlobAt(root, "b".repeat(64))).toThrow(/EACCES/);
+    } finally { chmodSync(join(root, "blobs"), 0o700); }
+  });
+});

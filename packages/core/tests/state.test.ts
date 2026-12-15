@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RecordError, commitIntent, forgetTarget, ownership, readState, recordIntent } from "../src/state.js";
+import { RecordError, commitIntent, forgetTarget, ownership, readJsonFile, readState, recordIntent } from "../src/state.js";
 import { assertNoDates, type Lockfile } from "../src/lock.js";
 import { EXIT, exitFor, isNamedError } from "../src/exit.js";
 import { StoreError } from "../src/store.js";
@@ -117,5 +117,20 @@ describe("named refusals", () => {
     expect(exitFor(new TypeError("boom"))).toBe(null);
     expect(exitFor("not even an error")).toBe(null);
     expect(isNamedError(new Error("boom"))).toBe(false);
+  });
+});
+
+describe("state reads on an unreadable parent (D-155)", () => {
+  it("names EACCES for readJsonFile and readState instead of answering absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "state-parent-"));
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    chmodSync(dir, 0o000);
+    const path = join(dir, "sub", "state.json");
+    try {
+      expect(() => readJsonFile(path)).toThrow(RecordError);
+      expect(() => readJsonFile(path)).toThrow(/EACCES/);
+      expect(() => readState(path)).toThrow(RecordError);
+      expect(() => readState(path)).toThrow(/EACCES/);
+    } finally { chmodSync(dir, 0o700); }
   });
 });

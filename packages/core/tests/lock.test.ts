@@ -160,3 +160,15 @@ describe("readLock error causes (D-151)", () => {
     try { expect(() => readLock(path)).toThrow(/EACCES/); } finally { chmodSync(path, 0o600); }
   });
 });
+
+describe("readLock on an unreadable parent (D-155)", () => {
+  it("names EACCES from the parent directory instead of answering absent", () => {
+    const dir = mkdtempSync(join(tmpdir(), "lock-parent-"));
+    mkdirSync(join(dir, "sub"));
+    chmodSync(dir, 0o000);
+    try {
+      expect(() => readLock(join(dir, "sub", "lock.json"))).toThrow(LockError);
+      expect(() => readLock(join(dir, "sub", "lock.json"))).toThrow(/EACCES/);
+    } finally { chmodSync(dir, 0o700); }
+  });
+});

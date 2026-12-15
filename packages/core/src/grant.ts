@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { WRITE_VERBS, type WriteVerb } from "./authorise.js";
 import { isInstant } from "./lock.js";
@@ -56,12 +56,12 @@ export function canonical(path: string): string {
  * (S1.1). A file with no `projectRoot` predates the binding and reads as a user-root grant.
  */
 export function readGrant(path: string, boundTo: string | null = null): Grant | null {
-  if (!existsSync(path)) return null;
   let raw: unknown;
   try {
     raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    if (cause === "ENOENT") return null;
     throw new GrantError(`cannot read the grant at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
   const grant = raw as Partial<Grant>;

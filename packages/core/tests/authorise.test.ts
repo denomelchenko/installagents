@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Allowed, WRITE_VERBS, askDoor, authorizeCommand, writeAllowed, type WriteRequest } from "../src/authorise.js";
@@ -223,5 +223,17 @@ describe("askDoor with a grant", () => {
     const file = join(tempDir(), "grant.json");
     writeGrant(file, grantFor(["/home/u/src/alpha"], { expiresAt: "2026-11-01" }));
     expect(() => readGrant(file)).toThrowError(/ISO 8601 instant/);
+  });
+});
+
+describe("readGrant on an unreadable parent (D-155)", () => {
+  it("names EACCES from the parent instead of answering absent", () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sub"), { recursive: true });
+    chmodSync(dir, 0o000);
+    try {
+      expect(() => readGrant(join(dir, "sub", "grant.json"))).toThrow(GrantError);
+      expect(() => readGrant(join(dir, "sub", "grant.json"))).toThrow(/EACCES/);
+    } finally { chmodSync(dir, 0o700); }
   });
 });

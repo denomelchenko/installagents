@@ -45,11 +45,11 @@ export interface UserState { version: 1; records: StateRecord[] }
 export class RecordError extends Error {}
 
 export function readJsonFile<T>(path: string): T | null {
-  if (!existsSync(path)) return null;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as T;
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
+    if (cause === "ENOENT") return null;
     throw new RecordError(`cannot read the record at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
 }

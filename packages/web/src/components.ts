@@ -239,17 +239,18 @@ export function axisEvidence(spec: AxisSpec, state: AxisState, data: TrustAxisDa
 }
 
 /** A mark is decorative: the word beside it carries the state, so colour is never the only marker. */
-function mark(kind: "settled" | "drift" | "unreached"): string {
+function mark(kind: "settled" | "drift" | "unreached" | "unreadable"): string {
   return `<span class="mark mark--${kind}" aria-hidden="true"></span>`;
 }
 
 export function stateMark(state: RowState): string {
-  return state === "symlink" || state === "copy" ? mark("settled") : mark("drift");
+  if (state === "symlink" || state === "copy") return mark("settled");
+  return state === "unreadable" ? mark("unreadable") : mark("drift");
 }
 
 /** The state cell of the matrix and of a repair row: a mark plus the word, always the word. */
 export function stateCell(state: RowState): string {
-  const tone = failingState(state) ? "state--drift" : "state--settled";
+  const tone = state === "unreadable" ? "state--unreadable" : failingState(state) ? "state--drift" : "state--settled";
   return `${stateMark(state)}<span class="${tone}">${esc(state)}</span>`;
 }
 
@@ -1013,6 +1014,10 @@ tbody tr:last-child td {
   background: var(--mark-drift);
 }
 
+.mark--unreadable {
+  background: var(--mark-unreadable);
+}
+
 .mark--unreached {
   border: var(--mark-unreached-width) solid var(--mark-unreached);
 }
@@ -1022,6 +1027,11 @@ tbody tr:last-child td {
 }
 
 .state--drift {
+  color: var(--status-drift);
+  font-weight: var(--font-weight-semibold);
+}
+
+.state--unreadable {
   color: var(--status-drift);
   font-weight: var(--font-weight-semibold);
 }

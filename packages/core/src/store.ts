@@ -207,12 +207,13 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
 
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
   const path = join(root, "blobs", digest);
-  if (!existsSync(path)) return null;
-  assertRegularFile(path);
   try {
+    assertRegularFile(path);
     return new Uint8Array(readFileSync(path));
   } catch (error) {
+    if (error instanceof StoreError) throw error;
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a missing file
+    if (cause === "ENOENT") return null;
     throw new StoreError(`cannot read the blob at ${path}: ${cause ?? "the read failed"}`);
   }
 }
