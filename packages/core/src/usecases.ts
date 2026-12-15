@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
+import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, canReplaceWithoutForce, readBlobAt, readTree, readTreeRecordAt, treeDigest, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertNoLink, canReplaceWithoutForce, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { UnreadableBlobError, readMetadata, readStoredServer, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
 import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -31,6 +31,24 @@ export type Roots = {
 /** A destination exists as a path even when its symlink target does not (D-178). */
 function pathPresent(path: string): boolean {
   try { return lstatSync(path, { throwIfNoEntry: false }) !== undefined; } catch (error) { return (error as NodeJS.ErrnoException).code !== "ENOTDIR"; }
+}
+
+/** Make directories removable after a mode-000 ancestor blocked rmSync (D-183); symlinks are never followed. */
+function makeRemovable(path: string): void {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info?.isDirectory()) return;
+  chmodSync(path, 0o700);
+  for (const name of readdirSync(path)) makeRemovable(join(path, name));
+}
+
+function removeStalePath(path: string, force: boolean): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch (error) {
+    if (!force) throw error;
+    makeRemovable(path);
+    rmSync(path, { recursive: true, force: true });
+  }
 }
 
 /** Both roots, read and not yet refused: a caller that has its own refusal keeps it. */
@@ -242,7 +260,7 @@ export function diagnose(
     note(`foreign: ${path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
   }
   const seen = new Set(rows.map((r) => r.path));
-  const stale: { name: string; target: string; force: boolean }[] = [];
+  const stale: { name: string; target: string; force: boolean; scope: Scope }[] = [];
   const staleSeen = new Set<string>();
   for (const which of ["user", "project"] as const) {
     const lock = roots.locks[which];
@@ -260,13 +278,14 @@ export function diagnose(
       } catch {
         provable = false;
       }
-      stale.push({ name: entry.name, target: record.target, force: !provable });
+      stale.push({ name: entry.name, target: record.target, force: !provable, scope: which });
     }
   }
-  for (const { name, target, force } of stale) {
+  for (const { name, target, force, scope } of stale) {
+    const project = scope === "project" ? " --project" : "";
     lines.push(force
-      ? `stale: ${target} - no adapter lists this root any more; remove ${name} --confirm --force`
-      : `stale: ${target} - no adapter lists this root any more; remove its artifact --confirm takes it back`);
+      ? `stale: ${target} - no adapter lists this root any more; remove ${name} --confirm --force${project}`
+      : `stale: ${target} - no adapter lists this root any more; remove its artifact --confirm${project} takes it back`);
   }
   // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so nothing
   // else in this verb can reach it: `ownership` calls those bytes foreign.
@@ -592,13 +611,13 @@ export async function remove(
   try {
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
+      const sp = statePath(surface, scope);
+      const stateBefore = existsSync(sp) ? readFileSync(sp, "utf8") : null;
       // D-98: each destination is restored before the refusal is answered, the same shape the
       // mcp_server branch (removeServer) has always had. The store record rebuilds the bytes
-      // (dematerialize is an rm, so the bytes are gone the moment it returns), and the
-      // ownership record is re-committed after the bytes are back, so a restored destination
-      // still reads as ours. A destination with no record to rebuild from cannot be restored:
-      // its path is named in lost and the throw sentence carries it, rather than a silent
-      // half-removal pretending the whole removal failed cleanly.
+      // (dematerialize is an rm, so the bytes are gone the moment it returns). D-184: the state
+      // file is restored from its exact pre-removal bytes after the undo, so a failure never
+      // resurrects an absent destination or rewrites a record timestamp.
       const undone: Array<() => Promise<void>> = [];
       const lost: string[] = [];
       let failedDest = "";
@@ -613,33 +632,26 @@ export async function remove(
               if (!files) { lost.push(dest); return; }
               try { rmSync(dest, { recursive: true, force: true }); } catch { /* a read-only parent leaves the directory; the files are rewritten in place below */ }
               await adapter.materialize({ name, files, digest: entry.digest }, target);
-              const sp = statePath(surface, scope);
-              recordIntent(sp, dest, entry.digest);
-              commitIntent(sp, dest, entry.digest);
             });
             failedDest = dest;
             await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
           }
-          forgetTarget(statePath(surface, scope), dest);
-          undone.push(async () => {
-            const sp = statePath(surface, scope);
-            recordIntent(sp, dest, entry.digest);
-            commitIntent(sp, dest, entry.digest);
-          });
+          forgetTarget(sp, dest);
         }
         for (const path of stale) {
           failedDest = path;
-          rmSync(path, { recursive: true, force: true });
-          forgetTarget(statePath(surface, scope), path);
-          undone.push(async () => {
-            const sp = statePath(surface, scope);
-            const st = readState(sp);
-            if (!st) return;
-            writeState(sp, { version: 1, records: [...st.records.filter((r) => r.target !== path), { target: path, digest: entry.digest, state: "committed", at: new Date().toISOString() }] });
-          });
+          removeStalePath(path, force);
+          forgetTarget(sp, path);
         }
       } catch (error) {
         for (const undo of undone.reverse()) { try { await undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        if (stateBefore !== null) {
+          try {
+            assertNoLink(sp);
+            writeAtomic(sp, stateBefore);
+            privateFile(sp);
+          } catch { /* the undo already failed; the original error is the one to report */ }
+        }
         // A raw fs error (EACCES from rm) is not a named refusal, so the catch below would rethrow
         // it as a defect stack; the removal already failed and the undo already ran, so phrase it.
         // D-117: error.message embeds the path twice, so name the destination from lost (or the one

@@ -842,5 +842,80 @@ describe("stale record remove and doctor parity", () => {
     expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
     expect(diagnose(adapters, w.surface, readRoots(w.surface), "user").lines.join("\n")).toContain("nothing to repair");
   });
-});
 
+  it("names --project in project-scope stale advice and keeps user installs untouched (D-182)", async () => {
+    const w = await setup();
+    mkdirSync(w.projectRoot, { recursive: true });
+    const installedProject = await installArtifact(adapters, w.surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(installedProject.code).toBe(EXIT.clean);
+    const projectDest = join(w.projectRoot, ".agents", "skills", "demo");
+    const legacy = join(w.projectRoot, ".legacy", "skills", "demo");
+    const projectState = join(w.projectRoot, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(projectState, "utf8")) as { records: Record<string, unknown>[] };
+    const record = state.records.find((r) => r.target === projectDest)!;
+    rmSync(projectDest, { recursive: true, force: true });
+    writeFileSync(projectState, JSON.stringify({ version: 1, records: [{ ...record, target: legacy }] }));
+    const plain = diagnose(adapters, w.surface, readRoots(w.surface), "all").lines.join("\n");
+    expect(plain).toContain("stale: " + legacy);
+    expect(plain).toContain("remove its artifact --confirm --project takes it back");
+    const external = join(w.projectRoot, "external-demo");
+    mkdirSync(external, { recursive: true });
+    writeFileSync(join(external, "SKILL.md"), "# demo");
+    mkdirSync(dirname(legacy), { recursive: true });
+    symlinkSync(external, legacy);
+    const forced = diagnose(adapters, w.surface, readRoots(w.surface), "all").lines.join("\n");
+    expect(forced).toContain("remove demo --confirm --force --project");
+    const userDest = join(w.home, ".agents", "skills", "demo");
+    expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
+    const removed = await remove(adapters, w.surface, "project", { name: "demo", confirmed: true, force: true });
+    expect(removed.code).toBe(EXIT.clean);
+    expect(() => lstatSync(legacy)).toThrow();
+    expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
+  });
+
+  it("removes an unreadable stale directory with --force and clears its record (D-183)", async () => {
+    const w = await setup();
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    mkdirSync(legacy, { recursive: true });
+    writeFileSync(join(legacy, "SKILL.md"), "# demo");
+    const state = JSON.parse(readFileSync(w.statePath, "utf8")) as { records: Record<string, unknown>[] };
+    const record = state.records.find((r) => r.target === w.dest)!;
+    rmSync(w.dest, { recursive: true, force: true });
+    writeFileSync(w.statePath, JSON.stringify({ version: 1, records: [{ ...record, target: legacy }] }));
+    chmodSync(legacy, 0o000);
+    try {
+      const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      expect(forced.code).toBe(EXIT.clean);
+      expect(forced.lines.join("\n")).toContain("replacing " + legacy);
+      expect(() => lstatSync(legacy)).toThrow();
+      expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
+      expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
+    } finally {
+      try { chmodSync(legacy, 0o755); } catch { /* already removed */ }
+    }
+  });
+
+  it("leaves state.json byte-identical when a forced stale removal fails (D-184)", async () => {
+    const w = await setup();
+    const legacy = join(w.home, ".legacy", "skills", "demo");
+    mkdirSync(legacy, { recursive: true });
+    writeFileSync(join(legacy, "SKILL.md"), "# demo");
+    w.addRecord(legacy);
+    const legacyParent = dirname(dirname(legacy));
+    const stateBefore = readFileSync(w.statePath, "utf8");
+    const lockBefore = readFileSync(w.lockPath, "utf8");
+    const journalBefore = journalOf(w.home).length;
+    chmodSync(legacyParent, 0o000);
+    try {
+      const failed = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      expect(failed.code).toBe(EXIT.needsHuman);
+      expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
+      expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
+      expect(journalOf(w.home).length).toBe(journalBefore);
+      expect(readFileSync(join(w.dest, "SKILL.md"), "utf8")).toBe("# demo");
+    } finally {
+      chmodSync(legacyParent, 0o755);
+    }
+    expect(existsSync(join(legacy, "SKILL.md"))).toBe(true);
+  });
+});
