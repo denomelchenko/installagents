@@ -1035,6 +1035,7 @@ export async function installServer(
       const meta = readMetadata(files);
       store.putMeta(digest, meta);
       const applied: Array<() => void> = [];
+      let currentFile = "";
       try {
         const entry: LockEntry = {
           name, kind: "mcp_server", source: "local", ref: dir, digest,
@@ -1048,9 +1049,10 @@ export async function installServer(
         // config bytes nothing names.
         writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
         applied.push(() => writeLock(lockFile, current));
-        for (const { site } of existing) applied.push(writeConfigEntry(site, name, site.entry(server)));
+        for (const { site } of existing) { currentFile = site.file; applied.push(writeConfigEntry(site, name, site.entry(server))); }
       } catch (error) {
         for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
+        if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? "cannot write the config for " + name + " at " + currentFile + " (" + ((error as NodeJS.ErrnoException).code ?? "unknown") + ")" : "cannot write the config for " + name + ": " + error.message);
         throw error;
       }
       lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
@@ -1087,6 +1089,73 @@ export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntr
 }
 
 /** `remove` for an `mcp_server`: one config entry per harness, and the lock entry that named them. */
+/** D-171: resolve what a removal would really touch before either surface opens its door. */
+export type RemoveResolution =
+  | { ok: false; lines: string[] }
+  | { ok: true; wanted: string[]; effective: string[]; destinations: string[]; scoped?: { site: ConfigTarget; value: Record<string, unknown> }[] };
+
+export function resolveRemoveTargets(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  name: string,
+  entry: LockEntry,
+  targets?: readonly string[],
+): RemoveResolution {
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
+  const wanted = targets && targets.length ? [...new Set(targets)] : entry.targets;
+  const narrowed = entry.targets.filter((id) => wanted.includes(id));
+  const missing = ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")];
+  if (entry.kind === "mcp_server") {
+    const expected = expectedEntries(adapterList, entry, scope, surface);
+    if (!expected) return { ok: false, lines: ["the store cannot replay " + name + "; reinstall it from a source before removing"] };
+    const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
+    const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
+    if (drifted.length) {
+      return { ok: false, lines: [
+        "not ours: " + drifted[0]!.site.file + " holds a " + name + " that differs from the recorded entry",
+        "run repair " + name + " --confirm to put the recorded entry back, then remove",
+      ] };
+    }
+    if (!narrowed.length) return { ok: false, lines: missing };
+    const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, opts));
+    const effective = [...new Set(narrowed.filter(hasConfig))];
+    if (!effective.length) {
+      return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses declares an MCP config file in this scope"] };
+    }
+    const siteId = (file: string): string | undefined => entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, opts)?.file === file);
+    const scoped = present.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); });
+    if (!scoped.length) {
+      const files = expected.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site }) => site.file);
+      const at = files.length ? files : expected.map(({ site }) => site.file);
+      return { ok: false, lines: ["not ours: " + name + " is not in " + at.join(", ")] };
+    }
+    return { ok: true, wanted, effective, destinations: scoped.map(({ site }) => site.file), scoped };
+  }
+  if (!narrowed.length) return { ok: false, lines: missing };
+  const found: { id: string; dest: string }[] = [];
+  try {
+    for (const id of narrowed) {
+      const adapter = byId(id);
+      if (!adapter) continue;
+      for (const target of adapter.targets(scope, opts)) {
+        const dest = join(target.base, name);
+        assertDirectChild(target.base, dest);
+        found.push({ id, dest });
+      }
+    }
+  } catch (error) {
+    if (error instanceof LockError) return { ok: false, lines: [error.message] };
+    throw error;
+  }
+  const effective = [...new Set(found.map((d) => d.id))];
+  if (!effective.length) {
+    return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
+  }
+  return { ok: true, wanted, effective, destinations: [...new Set(found.map((d) => d.dest))] };
+}
+
 async function removeServer(
   adapterList: readonly Adapter[],
   surface: Surface,
@@ -1097,34 +1166,11 @@ async function removeServer(
   targets?: string[],
 ): Promise<Decision> {
   const lines: string[] = [];
-  const expected = expectedEntries(adapterList, entry, scope, surface);
-  if (!expected) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}; reinstall it from a source before removing`] };
-  const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
-  const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
-  if (drifted.length) {
-    return {
-      code: EXIT.needsHuman,
-      lines: [
-        `not ours: ${drifted[0]!.site.file} holds a ${name} that differs from the recorded entry`,
-        `run repair ${name} --confirm to put the recorded entry back, then remove`,
-      ],
-    };
-  }
-  const wanted = targets && targets.length ? [...new Set(targets)] : entry.targets;
-  const narrowed = entry.targets.filter((id) => wanted.includes(id));
-  if (!narrowed.length) return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")] };
-  // D-169: only harnesses that declare an MCP config site in this scope are effective removal
-  // targets; a phantom lock target never reaches the door, grant lines, journal or lock write.
+  const plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets);
+  if (!plan.ok) return { code: EXIT.needsHuman, lines: plan.lines };
+  const { effective, destinations } = plan;
+  const scoped = plan.scoped!;
   const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }));
-  const effective = [...new Set(narrowed.filter(hasConfig))];
-  if (!effective.length) {
-    return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses declares an MCP config file in this scope"] };
-  }
-  // D-100: `present` follows configSites order, which is entry.targets order minus adapters with
-  // no config, so the harness id of a present site is the id whose config file is that site. Two
-  // harnesses never declare the same config file, so the file is the join key.
-  const scoped = present.filter(({ site }) => { const id = entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot })?.file === site.file); return id !== undefined && effective.includes(id); });
-  const destinations = scoped.map(({ site }) => site.file);
   let grant: Grant | null | undefined;
   try {
     grant = readScopeGrant(surface, scope);
@@ -1222,10 +1268,12 @@ async function repairServer(
   try {
     await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
       openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
+      let currentFile = "";
       try {
-        for (const { site, value } of expected) undone.push(writeConfigEntry(site, name, value));
+        for (const { site, value } of expected) { currentFile = site.file; undone.push(writeConfigEntry(site, name, value)); }
       } catch (error) {
         for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
+        if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? "cannot write the config for " + name + " at " + currentFile + " (" + ((error as NodeJS.ErrnoException).code ?? "unknown") + ")" : "cannot write the config for " + name + ": " + error.message);
         throw error;
       }
       // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was

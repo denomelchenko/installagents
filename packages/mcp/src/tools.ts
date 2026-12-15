@@ -12,7 +12,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEvent } from "../../core/src/journal.js";
 import { stateRoot } from "../../core/src/state.js";
-import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, verify } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, resolveRemoveTargets, verify } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -264,16 +264,17 @@ export function createHubTools(deps: HubDeps) {
           // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
           const askedRaw = args["targets"] as string[] | undefined;
           const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
-          const wanted = asked.length ? entry.targets.filter((id) => asked.includes(id)) : entry.targets;
-          if (!entry.targets.some((id) => wanted.includes(id))) {
-            const sentence = "not ours: " + name + " is not installed for " + asked.join(", ") + "; the lock names " + entry.targets.join(", ");
-            return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name, scope }, lines: [sentence] };
+          const plan = resolveRemoveTargets(adapters, surface, scope, name, entry, asked.length ? asked : undefined);
+          if (!plan.ok) {
+            const sentence = plan.lines.join("; ");
+            return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name, scope }, lines: plan.lines };
           }
-          const door = askDoor({ verb: "remove", name, scope, destinations: destinationsFor(name, wanted, entry.kind, scope), targets: wanted }, { confirmed: false, grant: grantAt(scope) });
+          const { effective, destinations } = plan;
+          const door = askDoor({ verb: "remove", name, scope, destinations, targets: effective }, { confirmed: false, grant: grantAt(scope) });
           if (!door.allowed) {
-            // `remove` names no source, so the command names the one the entry came from.
+            // remove names no source, so the command names the one the entry came from.
             const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
-            appendEvent(surface, scope, { verb: "refusal", name, targets: wanted });
+            appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
             return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) }) };
           }
           answers.set(scope, door);

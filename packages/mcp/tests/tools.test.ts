@@ -1565,3 +1565,124 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   });
 
 });
+
+describe("remove and write error parity", () => {
+  const writeGrant = (home: string, sources: string[], targets: string[], operations: string[]) => {
+    const dir = join(home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "grant.json"), JSON.stringify({
+      version: 1, sources, targets, operations, expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
+    }, null, 2));
+  };
+  const installCodexServer = async () => {
+    const fixture = mcpFixture();
+    grantFor(fixture.home, [fixture.artifact], ["install", "repair"]);
+    const hub = createHubTools({ home: fixture.home, projectRoot: fixture.home });
+    expect((await hub.call("hub_install", { path: fixture.artifact, target: "codex" })).exit).toBe(EXIT.clean);
+    return { ...fixture, hub };
+  };
+  const journalEvents = (home: string) => readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string; targets?: string[] });
+
+  it("filters phantom skill targets before the MCP remove door, grant and journal (D-171)", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["codex", "bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    rmSync(join(w.home, ".installagents", "grant.json"));
+    const preview = await hub.call("hub_remove", { name: w.name });
+    const data = preview.data as { authorize?: string; preview?: { targets?: string[] } };
+    expect(preview.ok).toBe(false);
+    expect(preview.exit).toBe(EXIT.needsHuman);
+    expect(data.preview?.targets).toEqual(["codex"]);
+    expect(data.authorize).toContain("--targets codex");
+    expect(data.authorize).not.toContain("bogus");
+    expect(preview.lines.join("\n")).not.toContain("bogus");
+    expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
+    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true);
+    expect(removed.exit).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+  });
+
+  it("filters phantom server targets before the MCP remove preview (D-171)", async () => {
+    const f = await installCodexServer();
+    const lockPath = join(f.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["dsh", "bogus", "codex"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    rmSync(join(f.home, ".installagents", "grant.json"));
+    const preview = await f.hub.call("hub_remove", { name: f.name });
+    const data = preview.data as { authorize?: string; preview?: { targets?: string[]; destinations?: string[] } };
+    expect(preview.ok).toBe(false);
+    expect(preview.exit).toBe(EXIT.needsHuman);
+    expect(data.preview?.targets).toEqual(["codex"]);
+    expect(data.preview?.destinations).toEqual([join(f.home, ".codex", "config.toml")]);
+    expect(data.authorize).not.toMatch(/dsh|bogus/);
+    expect(preview.lines.join("\n")).not.toMatch(/dsh|bogus/);
+  });
+
+  it("refuses a missing server manifest before the MCP remove door and journals no refusal (D-171)", async () => {
+    const f = await installCodexServer();
+    const lock = JSON.parse(readFileSync(join(f.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const tree = JSON.parse(readFileSync(join(f.home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(f.home, ".installagents", "store", "blobs", tree.find((e) => e.path === "manifest.json")!.digest!);
+    rmSync(blob);
+    rmSync(join(f.home, ".installagents", "grant.json"));
+    const before = journalEvents(f.home).length;
+    const answer = await f.hub.call("hub_remove", { name: f.name });
+    const out = answer.lines.join("\n");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
+    expect(out).toContain("the store cannot replay " + f.name);
+    expect(out).toContain("before removing");
+    expect(readFileSync(join(f.home, ".codex", "config.toml"), "utf8")).toContain(f.name);
+    expect(journalEvents(f.home).length).toBe(before);
+  });
+
+  it("refuses to remove a server whose config entry is absent, in MCP too (D-173)", async () => {
+    const f = await installCodexServer();
+    const config = join(f.home, ".codex", "config.toml");
+    writeFileSync(config, "\n");
+    const lockPath = join(f.home, ".installagents", "lock.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    rmSync(join(f.home, ".installagents", "grant.json"));
+    const before = journalEvents(f.home).length;
+    const answer = await f.hub.call("hub_remove", { name: f.name });
+    const out = answer.lines.join("\n");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(out).toContain("not ours: " + f.name + " is not in " + config);
+    expect(out).not.toContain("would remove");
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(config, "utf8")).toBe("\n");
+    expect(journalEvents(f.home).length).toBe(before);
+  });
+
+  it("names a read-only config write failure in MCP repair without a stack (D-172)", async () => {
+    const f = await installCodexServer();
+    const config = join(f.home, ".codex", "config.toml");
+    writeFileSync(config, "\n");
+    const dir = join(f.home, ".codex");
+    chmodSync(dir, 0o500);
+    try {
+      const answer = await f.hub.call("hub_repair", { name: f.name });
+      const out = answer.lines.join("\n");
+      const error = (answer.data as { error?: string }).error;
+      expect(answer.ok).toBe(false);
+      expect(answer.exit).toBe(EXIT.needsHuman);
+      expect(error).toContain("cannot write the config for " + f.name + " at " + config + " (EACCES)");
+      expect(out).not.toContain("Permission denied");
+      expect(out).not.toMatch(/at copyFileSync|at writeFileSync/);
+      expect(readFileSync(config, "utf8")).toBe("\n");
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});

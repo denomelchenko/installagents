@@ -497,3 +497,80 @@ describe("repair effective targets", () => {
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
   });
 });
+
+describe("removal and config write errors", () => {
+  const serverFixture = async (w: ReturnType<typeof world>) => {
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    expect(registered.code).toBe(EXIT.clean);
+    return { surface, config: join(w.home, ".codex", "config.toml") };
+  };
+
+  it("refuses to remove a server whose config entry is already absent, naming the file (D-173)", async () => {
+    const w = world();
+    const { surface, config } = await serverFixture(w);
+    writeFileSync(config, "\n");
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lockBefore = readFileSync(lockPath, "utf8");
+    const journalBefore = journalOf(w.home).length;
+    for (const confirmed of [false, true]) {
+      const answer = await remove(adapters, surface, "user", { name: "srv", confirmed, force: false });
+      const out = answer.lines.join("\n");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(out).toContain("not ours: srv is not in " + config);
+      expect(out).not.toContain("would remove srv from");
+      expect(out).not.toContain("removed srv from");
+    }
+    expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
+    expect(readFileSync(config, "utf8")).toBe("\n");
+    expect(journalOf(w.home).length).toBe(journalBefore);
+  });
+
+  it("names read-only config write failures in repair without a stack (D-172)", async () => {
+    const w = world();
+    const { surface, config } = await serverFixture(w);
+    writeFileSync(config, "\n");
+    const dir = join(w.home, ".codex");
+    chmodSync(dir, 0o500);
+    try {
+      const answer = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+      const out = answer.lines.join("\n");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(out).toContain("cannot write the config for srv at " + config + " (EACCES)");
+      expect(out.split(config).length - 1).toBe(1);
+      expect(out).not.toContain("Permission denied");
+      expect(readFileSync(config, "utf8")).toBe("\n");
+      expect(journalOf(w.home).some((e) => e.verb === "repair")).toBe(false);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+
+  it("names read-only config write failures in install and rolls back (D-172)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = join(w.home, ".codex");
+    const config = join(dir, "config.toml");
+    mkdirSync(dir, { recursive: true });
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
+    chmodSync(dir, 0o500);
+    try {
+      const answer = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+      const out = answer.lines.join("\n");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(out).toContain("cannot write the config for srv at " + config + " (EACCES)");
+      expect(out.split(config).length - 1).toBe(1);
+      expect(out).not.toContain("Permission denied");
+      const lockAfter = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: unknown[] };
+      expect(lockAfter.entries).toEqual([]);
+      expect(existsSync(config)).toBe(false);
+      const journalPath = join(w.home, ".installagents", "journal.jsonl");
+      expect(existsSync(journalPath) ? journalOf(w.home).some((e) => e.verb === "install") : false).toBe(false);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});
