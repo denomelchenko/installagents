@@ -100,6 +100,7 @@ export function readStoredServer(storeRoot: string, digest: string): McpServer |
       throw error;
     }
   }
+  if (!bytes && manifest?.digest) throw new UnreadableBlobError(`cannot read the stored manifest at ${blobPath}: ENOENT`);
   if (!bytes) return null;
   try {
     const parsed = parseManifest(new TextDecoder().decode(bytes));

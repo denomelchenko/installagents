@@ -382,4 +382,118 @@ describe("repair effective targets", () => {
     expect(repaired.lines.join("\n")).toContain("cannot replay");
     expect(repaired.needsConfirmation).not.toBe(true);
   });
+
+  it("treats a missing stored server manifest blob as unreadable, not drift (D-167)", async () => {
+    const w = world();
+    const { surface, blob } = await serverFixture(w);
+    rmSync(blob);
+    const roots = readRoots(surface);
+    const row = matrixRows(adapters, surface, roots, "user").find((r) => r.name === "srv" && r.harness === "codex");
+    expect(row?.state).toBe("unreadable");
+    expect(row?.reason).toContain(blob);
+    expect(row?.reason).toMatch(/ENOENT/);
+    const listed = list(adapters, surface, roots, "user");
+    expect(listed.data.find((r) => r.name === "srv" && r.harness === "codex")?.state).toBe("unreadable");
+    const checked = verify(adapters, surface, roots, "user");
+    const checkedOut = checked.lines.join("\n");
+    expect(checked.code).toBe(EXIT.missing);
+    expect(checkedOut).toContain("unreadable: srv @ codex");
+    expect(checkedOut).toContain(blob);
+    expect(checkedOut).not.toMatch(/^drift:/m);
+    const doctor = diagnose(adapters, surface, roots, "user");
+    const doctorOut = doctor.lines.join("\n");
+    expect(doctor.code).not.toBe(EXIT.clean);
+    expect(doctorOut).toContain("reinstall");
+    expect(doctorOut).not.toContain("run repair srv");
+    expect(doctorOut).toContain("unreadable 1");
+    expect(doctorOut).not.toContain("drift 1");
+    expect(doctorOut).not.toMatch(/^drift:/m);
+    const repaired = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    expect(repaired.code).toBe(EXIT.needsHuman);
+    expect(repaired.lines.join("\n")).toContain("cannot replay");
+    expect(repaired.needsConfirmation).not.toBe(true);
+    const removed = await remove(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    expect(removed.code).toBe(EXIT.needsHuman);
+    expect(removed.lines.join("\n")).toContain("cannot replay");
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
+  });
+
+  it("removes only resolved skill targets and keeps no phantom target in the lock (D-169)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["codex", "bogus"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const preview = await remove(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
+    const previewOut = preview.lines.join("\n");
+    expect(preview.code).toBe(EXIT.needsHuman);
+    expect(previewOut).toContain("--targets codex");
+    expect(previewOut).not.toContain("bogus");
+    expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
+    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["remove"],
+      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: null,
+    }));
+    const granted = await remove(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
+    const out = granted.lines.join("\n");
+    expect(granted.code).toBe(EXIT.clean);
+    expect(out).toContain("authorised by grant (user): remove to codex");
+    expect(out).not.toContain("bogus");
+    expect(out).toContain("removed demo from");
+    expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+    const after = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.find((e) => e.name === "demo")).toBeUndefined();
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+  });
+
+  it("keeps the remaining server target in the lock after a partial removal (D-170)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
+    expect((await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex", "claude-code"], confirmed: true })).code).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
+    expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
+    const removed = await remove(adapters, surface, "user", { name: "srv", targets: ["codex"], confirmed: true, force: false });
+    expect(removed.code).toBe(EXIT.clean);
+    expect(removed.lines.join("\n")).toContain("removed srv from");
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    expect(lock.entries.find((e) => e.name === "srv")?.targets).toEqual(["claude-code"]);
+    expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+    const checked = verify(adapters, surface, readRoots(surface), "user");
+    const checkedOut = checked.lines.join("\n");
+    expect(checkedOut).not.toMatch(/^(missing|drift): srv/m);
+  });
+
+  it("refuses a server removal that resolves no config site and drops phantom targets (D-170)", async () => {
+    const w = world();
+    const { surface } = await serverFixture(w);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const original = readFileSync(lockPath, "utf8");
+    const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = ["dsh", "bogus", "codex"];
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const journalBefore = journalOf(w.home).length;
+    const none = await remove(adapters, surface, "user", { name: "srv", targets: ["dsh"], confirmed: true, force: false });
+    const noneOut = none.lines.join("\n");
+    expect(none.code).toBe(EXIT.needsHuman);
+    expect(noneOut).toContain("not ours:");
+    expect(noneOut).toContain("dsh");
+    expect(noneOut).not.toContain("removed srv");
+    expect(journalOf(w.home).length).toBe(journalBefore);
+    expect(readFileSync(lockPath, "utf8")).toBe(JSON.stringify(lock));
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
+    const removed = await remove(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const out = removed.lines.join("\n");
+    expect(removed.code).toBe(EXIT.clean);
+    expect(out).toContain("removed srv from");
+    expect(out).not.toMatch(/dsh|bogus/);
+    expect(JSON.parse(readFileSync(lockPath, "utf8")).entries.find((e: { name: string }) => e.name === "srv")).toBeUndefined();
+    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
+  });
 });

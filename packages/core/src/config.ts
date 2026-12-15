@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { assertNoLink, writeAtomic } from "./store.js";
 import { stable } from "./manifest.js";
@@ -15,7 +15,15 @@ export type ConfigFormat = "json" | "jsonc" | "toml";
 export interface ConfigSite { file: string; format: ConfigFormat; key: string }
 export class ConfigError extends Error {}
 
-const read = (file: string): string | null => (existsSync(file) ? readFileSync(file, "utf8") : null);
+const read = (file: string): string | null => {
+  try {
+    return readFileSync(file, "utf8");
+  } catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;
+    if (cause === "ENOENT") return null;
+    throw new ConfigError(`cannot read the config at ${file}: ${cause ?? "the read failed"}`);
+  }
+};
 
 function parseDocument(body: string, site: ConfigSite): Record<string, unknown> {
   if (body.trim() === "") return {};

@@ -1542,4 +1542,26 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect((refused.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
   });
 
+  it("reports an unreadable config as a named error across MCP tools (D-168)", async () => {
+    const { home } = mcpFixture();
+    const file = join(home, ".codex", "config.toml");
+    mkdirSync(join(home, ".codex"), { recursive: true });
+    writeFileSync(file, '[mcp_servers.x]\ncommand = "node"\n');
+    chmodSync(file, 0o000);
+    const hub = createHubTools({ home, projectRoot: home });
+    try {
+      for (const tool of ["hub_list", "hub_doctor"] as const) {
+        const answer = await hub.call(tool);
+        const error = (answer.data as { error?: string }).error;
+        expect(answer.ok).toBe(false);
+        expect(answer.exit).toBe(EXIT.needsHuman);
+        expect(error).toContain(`cannot read the config at ${file}: EACCES`);
+        expect(answer.lines.join("\n")).toContain(`cannot read the config at ${file}: EACCES`);
+        expect(answer.lines.join("\n")).not.toMatch(/Error:|at readFileSync/);
+      }
+    } finally {
+      chmodSync(file, 0o600);
+    }
+  });
+
 });

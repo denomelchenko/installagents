@@ -177,3 +177,43 @@ describe("a config the hub did not create (D-91)", () => {
     expect(existsSync(join(outer, "real", "mcp.json"))).toBe(false);
   });
 });
+
+describe("unreadable config (D-168)", () => {
+  it("names an unreadable config file instead of returning empty", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, '[mcp_servers.files]\ncommand = "node"\n');
+    chmodSync(s.file, 0o000);
+    try {
+      for (const read of [() => readConfigEntries(s.value), () => writeConfigEntry(s.value, "new", entry)]) {
+        let caught: unknown;
+        try { read(); } catch (error) { caught = error; }
+        expect(caught).toBeInstanceOf(ConfigError);
+        expect((caught as Error).message).toBe(`cannot read the config at ${s.file}: EACCES`);
+        expect((caught as { code?: string }).code).toBeUndefined();
+      }
+    } finally {
+      chmodSync(s.file, 0o600);
+    }
+  });
+
+  it("names a config path that is a directory as EISDIR", () => {
+    const s = site("toml", "mcp_servers");
+    mkdirSync(s.file);
+    expect(() => readConfigEntries(s.value)).toThrow(`cannot read the config at ${s.file}: EISDIR`);
+  });
+
+  it("reports an unreadable parent directory instead of treating the config as absent", () => {
+    const s = site("toml", "mcp_servers");
+    const parent = s.dir;
+    const file = join(parent, "sub", "config.toml");
+    mkdirSync(join(parent, "sub"));
+    const value = { file, format: "toml", key: "mcp_servers" } as const;
+    chmodSync(join(parent, "sub"), 0o000);
+    try {
+      expect(() => readConfigEntries(value)).toThrow(ConfigError);
+      expect(() => readConfigEntries(value)).toThrow(`cannot read the config at ${file}: EACCES`);
+    } finally {
+      chmodSync(join(parent, "sub"), 0o700);
+    }
+  });
+});

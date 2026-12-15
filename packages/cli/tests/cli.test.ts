@@ -3107,3 +3107,51 @@ describe("the durable record", () => {
     }
   });
 });
+
+describe("unreadable config (D-168)", () => {
+  it("names an unreadable config file or directory instead of a raw stack", async () => {
+    const w = world();
+    const file = join(w.home, ".codex", "config.toml");
+    mkdirSync(join(w.home, ".codex"), { recursive: true });
+    writeFileSync(file, '[mcp_servers.x]\ncommand = "node"\n');
+    chmodSync(file, 0o000);
+    try {
+      for (const verb of ["list", "doctor"]) {
+        w.lines = [];
+        const code = await runCli([verb], deps(w));
+        const out = w.lines.join("\n");
+        expect(code).toBe(EXIT.needsHuman);
+        expect(out).toContain(`cannot read the config at ${file}: EACCES`);
+        expect(out).not.toMatch(/Error:|at readFileSync|run repair/);
+      }
+    } finally {
+      chmodSync(file, 0o600);
+    }
+    rmSync(file);
+    mkdirSync(file);
+    w.lines = [];
+    expect(await runCli(["list"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`cannot read the config at ${file}: EISDIR`);
+  });
+
+  it("reports an unreadable config parent as unreadable, not missing", async () => {
+    const w = world();
+    const dir = join(w.home, ".cursor");
+    const file = join(dir, "mcp.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, JSON.stringify({ mcpServers: {} }));
+    chmodSync(dir, 0o000);
+    try {
+      for (const verb of ["list", "doctor"]) {
+        w.lines = [];
+        const code = await runCli([verb], deps(w));
+        const out = w.lines.join("\n");
+        expect(code).toBe(EXIT.needsHuman);
+        expect(out).toContain(`cannot read the config at ${file}: EACCES`);
+        expect(out).not.toMatch(/missing|run repair|Error:/);
+      }
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+  });
+});

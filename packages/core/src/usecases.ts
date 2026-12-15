@@ -523,8 +523,6 @@ export async function remove(
   if (!narrowed.length) {
     return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")] };
   }
-  const partial = narrowed.length !== entry.targets.length;
-
   // Every destination is validated before the first delete, so a refused name cannot leave a
   // half-removal behind.
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
@@ -560,6 +558,13 @@ export async function remove(
       destinations.push({ adapter, target, dest, recordDigest });
     }
   }
+  // D-169: the lock can name harnesses that never resolved to a destination (removed adapter, typo,
+  // config-less server harness). Only what this removal actually takes back reaches the door, grant
+  // lines, journal and lock write; a request resolving to nothing refuses before any of them.
+  const effective = [...new Set(destinations.map((d) => d.adapter.id))];
+  if (!effective.length) {
+    return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
+  }
   // C2.1: `remove` takes back what the hub wrote. A destination holding only files the artifact never
   // named is the person's now, and deleting it would take their work with no undo.
   const removingByDigest = (() => {
@@ -578,7 +583,7 @@ export async function remove(
   // (D-100) removal is not that case: a copy still owned by a harness the lock names is not stale,
   // and this remove must not take it back - the lock entry keeps that harness.
   const listed = new Set(destinations.map((d) => d.dest));
-  const kept = new Set(entry.targets.filter((id) => !narrowed.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
+  const kept = new Set(entry.targets.filter((id) => !effective.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
   const unreadable: string[] = [];
   const stale = (state?.records ?? [])
     .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target))
@@ -603,9 +608,9 @@ export async function remove(
   }
   const lockFile = lockPath(surface, scope);
   // Same floor as install: the destinations are named, nothing is deleted until the call says so.
-  const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: narrowed }, { confirmed, grant });
+  const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: effective }, { confirmed, grant });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: narrowed });
+    appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
     return {
       code: EXIT.needsHuman,
       lines: [...lines,
@@ -681,10 +686,14 @@ export async function remove(
       // D-100: a partial removal keeps the entry with the harnesses that still hold a copy. The
       // remaining set is read from the entries under the lock, not from the narrowing above, so a
       // writer that landed an install in between is not narrowed away by this removal.
-      writeLock(lockFile, { version: 1, entries: current.entries.flatMap((e) => e.name !== name ? [e] : partial ? [{ ...e, targets: e.targets.filter((id) => !narrowed.includes(id)) }] : []) });
+      writeLock(lockFile, { version: 1, entries: current.entries.flatMap((e) => {
+        if (e.name !== name) return [e];
+        const remaining = e.targets.filter((id) => !effective.includes(id) && (byId(id)?.targets(scope, opts).length ?? 0) > 0);
+        return remaining.length ? [{ ...e, targets: remaining }] : [];
+      }) });
       // A3.3 §3: the append is the verb's last durable act, at the end of this body and after the last
       // commit — nothing below it can undo the removal, and a journal failure leaves state committed.
-      appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: narrowed });
+      appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective });
     }));
   } catch (error) {
     const code = exitFor(error);
@@ -1104,11 +1113,17 @@ async function removeServer(
   const wanted = targets && targets.length ? [...new Set(targets)] : entry.targets;
   const narrowed = entry.targets.filter((id) => wanted.includes(id));
   if (!narrowed.length) return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")] };
-  const partial = narrowed.length !== entry.targets.length;
+  // D-169: only harnesses that declare an MCP config site in this scope are effective removal
+  // targets; a phantom lock target never reaches the door, grant lines, journal or lock write.
+  const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }));
+  const effective = [...new Set(narrowed.filter(hasConfig))];
+  if (!effective.length) {
+    return { code: EXIT.needsHuman, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses declares an MCP config file in this scope"] };
+  }
   // D-100: `present` follows configSites order, which is entry.targets order minus adapters with
   // no config, so the harness id of a present site is the id whose config file is that site. Two
   // harnesses never declare the same config file, so the file is the join key.
-  const scoped = present.filter(({ site }) => { const id = entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot })?.file === site.file); return id !== undefined && narrowed.includes(id); });
+  const scoped = present.filter(({ site }) => { const id = entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot })?.file === site.file); return id !== undefined && effective.includes(id); });
   const destinations = scoped.map(({ site }) => site.file);
   let grant: Grant | null | undefined;
   try {
@@ -1118,9 +1133,9 @@ async function removeServer(
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
   const lockFile = lockPath(surface, scope);
-  const answer = askDoor({ verb: "remove", name, scope, destinations, targets: narrowed }, { confirmed, grant });
+  const answer = askDoor({ verb: "remove", name, scope, destinations, targets: effective }, { confirmed, grant });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: narrowed });
+    appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
     return {
       code: EXIT.needsHuman,
       lines: [
@@ -1138,7 +1153,13 @@ async function removeServer(
     try {
       for (const { site } of scoped) { currentFile = site.file; undone.push(removeConfigEntry(site, name).undo); }
       const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
-      writeLock(lockFile, { version: 1, entries: partial ? current.entries.map((e) => e.name === name ? { ...e, targets: narrowed } : e) : current.entries.filter((e) => e.name !== name) });
+      // D-170: a partial removal keeps the entry with the config sites that remain, never the target
+      // just removed; a full removal of every real target deletes the entry even if phantoms were listed.
+      writeLock(lockFile, { version: 1, entries: current.entries.flatMap((e) => {
+        if (e.name !== name) return [e];
+        const remaining = e.targets.filter((id) => !effective.includes(id) && hasConfig(id));
+        return remaining.length ? [{ ...e, targets: remaining }] : [];
+      }) });
     } catch (error) {
       for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
       // A raw fs failure (EACCES on a read-only config directory) is not a named refusal, so it would
@@ -1147,7 +1168,7 @@ async function removeServer(
       if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? `cannot write the config for ${name} at ${currentFile} (${(error as NodeJS.ErrnoException).code ?? "unknown"})` : `cannot write the config for ${name}: ${error.message}`);
       throw error;
     }
-    appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: narrowed });
+    appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective });
   }));
   const granted = grantedLineFor(answer, grant);
   if (granted) lines.push(granted);
