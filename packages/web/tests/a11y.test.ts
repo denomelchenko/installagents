@@ -390,6 +390,6 @@ describe("focus and motion in the stylesheet", () => {
   // phone width the region — not the document — carries the overflow and every column is reachable.
   it("caps the scroll region and sizes every table to its content (D-120)", () => {
     expect(rules).toMatch(/\.scroll \{[^}]*max-width: 100%;/);
-    expect(rules).toMatch(/\.scroll table \{[^}]*min-width: min\(var\(--table-min-width\), 100%\);/);
+    expect(rules).toMatch(/\.scroll table \{[^}]*min-width: var\(--table-min-width\);/);
   });
 });

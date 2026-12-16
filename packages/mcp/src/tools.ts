@@ -211,6 +211,15 @@ export function createHubTools(deps: HubDeps) {
         const read = manifestOf(dir);
         if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: read.message }, lines: [read.message] };
         const artifact = read.artifact;
+        if (artifact.server) {
+          for (const id of ids) {
+            const adapter = adapterById(id);
+            if (!adapter?.config?.(scope, { home: deps.home, projectRoot: deps.projectRoot })) {
+              const error = `${id} has no MCP config file this hub can write`;
+              return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+            }
+          }
+        }
         // S1.5: the preview says what the call puts down. A skill is its tree, read here with the one
         // ceiling; an mcp_server is its launch, which is the manifest's payload and not the tree's.
         const tree = artifact.server ? [] : readTree(dir, TREE_CEILING);
@@ -376,7 +385,7 @@ export function createHubTools(deps: HubDeps) {
           // an `mcp_server` is a registration, and one whose manifest no longer parses is a refusal
           // rather than a silent reinstall as a skill.
           const read = manifestOf(p.entry.ref);
-          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: [...lines, read.message].join("; ") }, lines: [...lines, read.message] };
+          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: [...lines, read.message].join("; "), name: p.entry.name, scope: p.scope }, lines: [...lines, read.message] };
           const server = read.artifact.server;
           const decision = await installInside(doors[i]!, () => server
             ? installServer(adapters, surface, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })

@@ -34,9 +34,10 @@ export function createMcpServer(deps: McpDeps): McpServer {
   const hub = createHubTools(deps);
   const server = new McpServer({ name: "installagents", version: "0.1.0" });
   for (const tool of TOOLS) {
+    const inputSchema = z.object(SCHEMAS[tool.name]).strict();
     server.registerTool(tool.name, {
       description: tool.description,
-      inputSchema: SCHEMAS[tool.name],
+      inputSchema,
       annotations: ANNOTATIONS[tool.name],
     }, async (args: Record<string, unknown>) => {
       const result = await hub.call(tool.name, args);

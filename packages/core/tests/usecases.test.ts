@@ -918,4 +918,76 @@ describe("stale record remove and doctor parity", () => {
     }
     expect(existsSync(join(legacy, "SKILL.md"))).toBe(true);
   });
+
+  it("restores a stale directory already removed when a later stale removal fails", async () => {
+    const w = await setup();
+    const legacyA = join(w.home, ".legacy", "skills", "demo");
+    const legacyB = join(w.home, ".legacy2", "skills", "demo");
+    for (const path of [legacyA, legacyB]) { mkdirSync(path, { recursive: true }); writeFileSync(join(path, "SKILL.md"), "# demo"); }
+    w.addRecord(legacyA);
+    w.addRecord(legacyB);
+    const parent = dirname(dirname(legacyB));
+    const lockBefore = readFileSync(w.lockPath, "utf8");
+    const stateBefore = readFileSync(w.statePath, "utf8");
+    chmodSync(parent, 0o000);
+    try {
+      const failed = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      expect(failed.code).toBe(EXIT.needsHuman);
+      expect(existsSync(legacyA)).toBe(true);
+      expect(readFileSync(join(legacyA, "SKILL.md"), "utf8")).toBe("# demo");
+      expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
+      expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
+    } finally { chmodSync(parent, 0o755); }
+  });
+});
+
+// QA regressions for the core adversarial, fuzz and round-19 reports.
+describe("QA regressions: shared bases, scoped doctor and stale undo", () => {
+  it("installs one shared skills destination for codex and openhands and keeps both targets", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], confirmed: true, force: false });
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { targets: string[] }[] };
+    expect(lock.entries[0]!.targets).toEqual(["codex", "openhands"]);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["openhands"], confirmed: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(dest)).toBe(false);
+    const after = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: unknown[] };
+    expect(after.entries).toEqual([]);
+  });
+  it("removes the shared destination when only the first harness is named", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+  it("restores the previous lock when a multi-destination install fails", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const claude = join(w.home, ".claude", "skills");
+    mkdirSync(claude, { recursive: true });
+    chmodSync(claude, 0o555);
+    try {
+      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code", "codex"], confirmed: true, force: false });
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(existsSync(lockFile)).toBe(false);
+      expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+    } finally { chmodSync(claude, 0o755); }
+  });
+  it("keeps a healthy user install out of a project-scoped doctor", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    const project = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(project.code, project.lines.join("\n")).toBe(EXIT.clean);
+    expect(project.lines.join("\n")).not.toContain("stale:");
+  });
 });

@@ -35,7 +35,7 @@ node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex
 node dist/cli/src/bin.js list                     # matrix: artifact × harness, with state
 node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
 node dist/cli/src/bin.js doctor                   # what needs repair
-node dist/cli/src/bin.js remove <name>            # takes back what this tool installed
+node dist/cli/src/bin.js remove <name> --confirm  # takes back what this tool installed
 node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes nothing names; previews unless --confirm
 node dist/cli/src/bin.js export --out dist/site   # static site
 node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317

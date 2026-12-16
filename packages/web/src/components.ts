@@ -440,9 +440,9 @@ ${caption}<thead><tr>${head}</tr></thead>
  * table, so the cell says in words what is absent (C-4 of the adversarial review). The words are
  * the deck's IN-19; the cell is prose, not a mono value, because there is nothing to transcribe.
  */
-export function pathCell(row: MatrixRow, mode: Mode, home?: string): string {
+export function pathCell(row: MatrixRow, mode: Mode, home?: string, projectRoot?: string): string {
   if (row.path === "") return `<span>not in the target</span>`;
-  return dataValue(displayPath(row.path, mode, home));
+  return dataValue(displayPath(row.path, mode, home, projectRoot));
 }
 
 /**
@@ -463,7 +463,7 @@ function conformanceMarker(conformance: MatrixRow["conformance"]): string {
 }
 
 /** The installed matrix: five columns, sorted by artifact name then harness (docs/DESIGN.md 8.2). */
-export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mode: Mode; home?: string }): string {
+export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mode: Mode; home?: string; projectRoot?: string }): string {
   const body = [...rows]
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.harness.localeCompare(b.harness))
     .map(
@@ -472,7 +472,7 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
 <td>${esc(r.harness)}${conformanceMarker(r.conformance)}</td>
 <td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
 <td>${originCell(r.origin)}</td>
-<td class="path">${pathCell(r, o.mode, o.home)}</td>
+<td class="path">${pathCell(r, o.mode, o.home, o.projectRoot)}</td>
 </tr>`,
     )
     .join("\n");
@@ -515,9 +515,10 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
  * home directory, a served page renders the absolute path. Publishing a publisher's home directory
  * is an information disclosure, not a detail.
  */
-export function displayPath(path: string, mode: Mode, home?: string): string {
-  if (mode === "exported" && home && (path === home || path.startsWith(`${home}/`))) {
-    return `~${path.slice(home.length)}`;
+export function displayPath(path: string, mode: Mode, home?: string, projectRoot?: string): string {
+  if (mode === "exported") {
+    if (home && (path === home || path.startsWith(`${home}/`))) return `~${path.slice(home.length)}`;
+    if (projectRoot && (path === projectRoot || path.startsWith(`${projectRoot}/`))) return `.${path.slice(projectRoot.length)}`;
   }
   return path;
 }
@@ -933,7 +934,7 @@ main {
 /* A data table is the case WCAG 2.2 AA 1.4.10 exempts from reflow: below this floor the scroll
    region carries the overflow, which is what docs/DESIGN.md section 8.2 promises. */
 .scroll table {
-  min-width: min(var(--table-min-width), 100%);
+  min-width: var(--table-min-width);
 }
 
 table {

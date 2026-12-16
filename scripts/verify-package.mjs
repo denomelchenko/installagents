@@ -3,7 +3,7 @@
 // dist with a shebang, the CLI binary must actually run, and the packed tarball
 // must ship code without tests. Run after `pnpm build`.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,7 +72,35 @@ if (packed) {
   else passed.push("tarball contains every declared bin target");
   const shippedTs = files.filter((p) => p.endsWith(".ts"));
   if (shippedTs.length) problems.push(`tarball ships TypeScript source (${shippedTs[0]})`);
-  else passed.push(`tarball contains ${files.length} files, all built output`);
+  else passed.push(`tarball contains ${files.length} files, built output plus the design tokens stylesheet`);
+  if (!files.includes("packages/web/src/tokens.css")) problems.push("tarball is missing packages/web/src/tokens.css - export and serve cannot render the design system");
+  else passed.push("tarball ships the design tokens stylesheet");
+}
+
+// The packed tarball is installed into a clean directory and asked to export a site: a missing
+// runtime asset (tokens.css) only shows up after npm pack, not in the checkout.
+const cli = pkg.bin?.["installagents"];
+if (packed && cli) {
+  const packDir = mkdtempSync(join(tmpdir(), "installagents-pack-"));
+  try {
+    const tgz = execFileSync("npm", ["pack", "--pack-destination", packDir], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim().split("\n").pop();
+    const extract = join(packDir, "extract");
+    mkdirSync(extract);
+    execFileSync("tar", ["-xzf", join(packDir, tgz), "-C", extract]);
+    const pkgDir = join(extract, "package");
+    symlinkSync(join(root, "node_modules"), join(pkgDir, "node_modules"), "dir");
+    const home = join(packDir, "home");
+    mkdirSync(home);
+    const out = join(packDir, "out");
+    const run = spawnSync(process.execPath, [join(pkgDir, cli), "export", "--out", out], { cwd: pkgDir, encoding: "utf8", env: { ...process.env, HOME: home } });
+    if (run.status !== 0) problems.push(`packed tarball export exited ${run.status}: ${(run.stderr || run.stdout).trim().split("\n")[0]}`);
+    else if (!existsSync(join(out, "index.html"))) problems.push("packed tarball export wrote no index.html");
+    else passed.push("packed tarball exports a static site");
+  } catch (error) {
+    problems.push(`packed tarball smoke failed: ${error.message.split("\n")[0]}`);
+  } finally {
+    rmSync(packDir, { recursive: true, force: true });
+  }
 }
 
 for (const line of passed) console.log(`ok   ${line}`);

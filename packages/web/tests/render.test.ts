@@ -175,6 +175,36 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(artifactPage(local, {}, { mode: "exported", home: "/Users/denys" })).toContain("~/skill");
   });
 
+  it("hides the exporting project root from exported paths, and keeps it when served", () => {
+    const projectRow = { ...row, path: "/work/proj/.agents/skills/demo" };
+    const exported = installedPage([projectRow], { mode: "exported", home: "/Users/denys", projectRoot: "/work/proj" });
+    expect(exported).toContain("./.agents/skills/demo");
+    expect(exported).not.toContain("/work/proj");
+    const served = installedPage([projectRow], { mode: "served", home: "/Users/denys", projectRoot: "/work/proj" });
+    expect(served).toContain("/work/proj/.agents/skills/demo");
+    // A sibling directory sharing the prefix is not inside the project root.
+    const sibling = installedPage([{ ...projectRow, path: "/work/proj-other/.agents/skills/demo" }], { mode: "exported", home: "/Users/denys", projectRoot: "/work/proj" });
+    expect(sibling).toContain("/work/proj-other/.agents/skills/demo");
+  });
+
+  it("shows the journal events recorded for an artifact, newest first, and the placeholder only when none exist", () => {
+    const event = {
+      v: 1 as const, at: "2026-12-12T10:00:00.000Z", verb: "install" as const, name: "demo", scope: "user" as const,
+      by: "cli" as const, result: "ok" as const, targets: ["codex"],
+    };
+    const other = { ...event, name: "other", at: "2026-12-12T11:00:00.000Z" };
+    const newer = { ...event, verb: "remove" as const, at: "2026-12-12T12:00:00.000Z", targets: [] as string[] };
+    const html = artifactPage(entry, {}, { mode: "exported", events: [event, other, newer] });
+    expect(html).not.toContain("Nothing has been recorded for this artifact yet.");
+    expect(html).toContain("History");
+    expect(html).toContain("2026-12-12T12:00:00.000Z");
+    expect(html).toContain("2026-12-12T10:00:00.000Z");
+    expect(html).not.toContain("2026-12-12T11:00:00.000Z");
+    expect(html.indexOf("2026-12-12T12:00:00.000Z")).toBeLessThan(html.indexOf("2026-12-12T10:00:00.000Z"));
+    expect(html).toContain("<span>none</span>");
+    expect(artifactPage(entry, {}, { mode: "exported" })).toContain("Nothing has been recorded for this artifact yet.");
+  });
+
   it("describes every page and links the catalog from llms.txt", () => {
     const html = catalogPage([entry], { mode: "exported" });
     expect(html).toContain('<meta name="description"');

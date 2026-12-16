@@ -112,9 +112,9 @@ function cutAtLastLine(text: string): string {
  * (docs/public-site/copy-deck.md section 7). The reference goes through the privacy rule of
  * docs/DESIGN.md section 8.2 first, so an exported page never prints a publisher's home directory.
  */
-function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; home?: string }): Trust {
+function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; home?: string; projectRoot?: string }): Trust {
   const reference = printableReference(entry.source, entry.ref);
-  const where = reference ? displayPath(reference, opts.mode, opts.home) : entry.source;
+  const where = reference ? displayPath(reference, opts.mode, opts.home, opts.projectRoot) : entry.source;
   return axesFor(meta, entry, where);
 }
 
@@ -143,8 +143,8 @@ export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" 
   const journal = journalOf(deps, scope);
   const files: Record<string, string> = {
     "index.html": overviewPage(rows, "exported"),
-    "installed.html": installedPage(rows, { mode: "exported", home: deps.home }),
-    "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }) }),
+    "installed.html": installedPage(rows, { mode: "exported", home: deps.home, projectRoot: deps.projectRoot }),
+    "catalog.html": catalogPage(entries, { mode: "exported", trustFor: (entry) => trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home, projectRoot: deps.projectRoot }) }),
     "llms.txt": llmsTxt(entries),
     // The lines as the state root holds them, and the same trail as a page: the export is the one
     // surface where the raw file is reachable, so the console serves no `/journal.jsonl` route.
@@ -152,9 +152,11 @@ export function exportSite(deps: SiteDeps, outDir: string, scope: Scope | "all" 
     "journal.html": journalPage(journal.events, { mode: "exported" }),
   };
   for (const entry of entries) {
-    files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home }), {
+    files[`a/${encodeURIComponent(entry.name)}.html`] = artifactPage(entry, trustStub(entry, metaFor(entry.digest), { mode: "exported", home: deps.home, projectRoot: deps.projectRoot }), {
       mode: "exported",
       home: deps.home,
+      projectRoot: deps.projectRoot,
+      events: journal.events,
     });
     files[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
@@ -290,7 +292,9 @@ function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Respon
     const entry = entries.find((e) => e.name === name);
     if (!entry) return { status: 404, type: HTML, body: notFoundPage("served") };
     const own = rows.filter((r) => r.name === entry.name);
-    return { status: 200, type: HTML, body: artifactPage(entry, trustStub(entry, metaFor(entry.digest), served), { mode: "served", rows: own }) };
+    let events: JournalEvent[] = [];
+    try { events = journalOf(deps, scope).events; } catch (error) { if (!(error instanceof JournalError)) throw error; }
+    return { status: 200, type: HTML, body: artifactPage(entry, trustStub(entry, metaFor(entry.digest), served), { mode: "served", rows: own, events }) };
   }
 
   switch (path) {

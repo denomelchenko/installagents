@@ -97,12 +97,19 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (seen.has(name)) return "flag " + name + " given twice";
         seen.add(name);
         // D-122: the token after a value flag is its value, not a positional, unless it is a flag.
-        if (eq < 0 && rest[i + 1] !== undefined && !rest[i + 1]!.startsWith("--")) i++;
+        if (eq < 0) {
+          if (rest[i + 1] === undefined || rest[i + 1]!.startsWith("--")) return "flag " + name + " requires a value";
+          i++;
+        }
       }
     }
     return null;
   };
   // A read verb sees both roots unless one is named; `--project` is the alias for `--scope project`.
+  if (bool("--project") && rest.some((tok) => tok === "--scope" || tok.startsWith("--scope="))) {
+    deps.out("--project and --scope cannot be used together; name one root");
+    return EXIT.needsHuman;
+  }
   const asked = bool("--project") ? "project" : flag("--scope");
   // A value this does not know is refused, never read as "all": on a verb that deletes, a typo
   // would widen the blast radius across both roots in silence.
@@ -574,7 +581,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const { serveSite } = await import("./site.js");
       // D-123: refuse an unusable port before binding, with the raw value named; the default stands.
       const rawPort = flag("--port");
-      const port = rawPort === undefined ? 7317 : Number(rawPort);
+      const port = rawPort === undefined ? 7317 : /^[1-9]\d{0,4}$/.test(rawPort) ? Number(rawPort) : NaN;
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         deps.out(`invalid port: ${rawPort}`);
         return EXIT.needsHuman;

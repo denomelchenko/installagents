@@ -517,5 +517,41 @@ describe("site", () => {
       await close();
     }
   });
-});
 
+  it("shows recorded journal events on served and exported artifact pages", async () => {
+    const deps = await seeded();
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const exported = readFileSync(join(out, "a", `${encodeURIComponent(deps.name)}.html`), "utf8");
+    expect(exported).toContain("History");
+    expect(exported).toContain("install");
+    expect(exported).toContain("codex");
+    expect(exported).not.toContain("Nothing has been recorded for this artifact yet.");
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const served = await (await fetch(new URL(`/a/${encodeURIComponent(deps.name)}.html`, url))).text();
+      expect(served).toContain("History");
+      expect(served).toContain("install");
+      expect(served).not.toContain("Nothing has been recorded for this artifact yet.");
+    } finally {
+      await close();
+    }
+  });
+
+  it("relativizes project-root paths in the exported installed matrix, and keeps them served", async () => {
+    const deps = await seeded();
+    expect(await runCli(["install", deps.skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: () => {} })).toBe(EXIT.clean);
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    exportSite(deps, out);
+    const exported = readFileSync(join(out, "installed.html"), "utf8");
+    expect(exported).toContain(`./.agents/skills/${deps.name}`);
+    expect(exported).not.toContain(deps.projectRoot);
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const served = await (await fetch(new URL("/installed.html", url))).text();
+      expect(served).toContain(join(deps.projectRoot, ".agents", "skills", deps.name));
+    } finally {
+      await close();
+    }
+  });
+});

@@ -20,8 +20,8 @@ export const claudeCode = makeDirAdapter({
 });
 
 // Targets per https://learn.chatgpt.com/docs/customization/overview (user: ~/.agents/skills, project:
-// .agents/skills) — Codex reads that root as well, so it is the shared target for 6 of 7 harnesses
-// (see design/r-adapters.md). The same URL is carried on the row itself, so the rule that every row
+// .agents/skills) — Codex and OpenHands share that root (2 of 7 harnesses; see design/r-adapters.md).
+// The same URL is carried on the row itself, so the rule that every row
 // cites its source is testable rather than left to a reader noticing its absence (defect D-7).
 export const codex = makeDirAdapter({
   id: "codex", userDir: ".agents/skills", projectDir: ".agents/skills",

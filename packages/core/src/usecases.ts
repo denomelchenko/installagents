@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, readFileSync, readdirSync, renameSync, rmSync, statSync, type Stats } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
@@ -48,6 +48,39 @@ function removeStalePath(path: string, force: boolean): void {
     if (!force) throw error;
     makeRemovable(path);
     rmSync(path, { recursive: true, force: true });
+  }
+}
+
+type StaleSnapshot =
+  | { kind: "symlink"; target: string }
+  | { kind: "file"; content: Uint8Array }
+  | { kind: "dir"; files: TreeFile[] };
+
+/** Best-effort copy of a stale path before a forced removal, so a later failure can put it back. */
+function snapshotStale(path: string): StaleSnapshot | null {
+  try {
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (!info) return null;
+    if (info.isSymbolicLink()) return { kind: "symlink", target: readlinkSync(path) };
+    if (info.isFile()) return { kind: "file", content: new Uint8Array(readFileSync(path)) };
+    if (info.isDirectory()) return { kind: "dir", files: readTree(path, TREE_CEILING) };
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function restoreStale(path: string, snap: StaleSnapshot): void {
+  rmSync(path, { recursive: true, force: true });
+  mkdirSync(dirname(path), { recursive: true });
+  if (snap.kind === "symlink") { symlinkSync(snap.target, path); return; }
+  if (snap.kind === "file") { writeFileSync(path, snap.content); return; }
+  mkdirSync(path, { recursive: true });
+  for (const f of snap.files) {
+    const p = join(path, f.path);
+    mkdirSync(dirname(p), { recursive: true });
+    if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
+    else symlinkSync(f.target ?? "", p);
   }
 }
 
@@ -262,7 +295,7 @@ export function diagnose(
   const seen = new Set(rows.map((r) => r.path));
   const stale: { name: string; target: string; force: boolean; scope: Scope }[] = [];
   const staleSeen = new Set<string>();
-  for (const which of ["user", "project"] as const) {
+  for (const which of scopes) {
     const lock = roots.locks[which];
     for (const record of roots.states[which]?.records ?? []) {
       if (record.state !== "committed" || seen.has(record.target) || staleSeen.has(record.target)) continue;
@@ -289,7 +322,11 @@ export function diagnose(
   }
   // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so nothing
   // else in this verb can reach it: `ownership` calls those bytes foreign.
-  const interrupted = interruptedTemps(adapterList, surface, ["user", "project"]);
+  const liveWriters = new Set(scopes.filter((which) => {
+    const path = WRITER(lockPath(surface, which));
+    return existsSync(path) && holderAlive(path);
+  }));
+  const interrupted = scopes.flatMap((which) => interruptedTemps(adapterList, surface, [which], liveWriters.has(which) ? 30_000 : 0));
   for (const path of interrupted) lines.push(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
   const bad = rows.filter((r) => failingState(r.state));
   if (!bad.length && !stale.length && !interrupted.length && !findings && !modeNotes) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
@@ -303,7 +340,7 @@ export function diagnose(
   // row the lock does not name falls back to them too.
   // ponytail: one destination read per bad row, here only; a shared helper if a third surface needs it.
   const committedDigest = (target: string): string | null => {
-    for (const which of ["user", "project"] as const) {
+    for (const which of scopes) {
       const record = roots.states[which]?.records.find((x) => x.target === target && x.state === "committed");
       if (record) return record.digest;
     }
@@ -482,7 +519,7 @@ export function settleIntents(surface: Surface, scope: Scope, store: Store): num
  * that is not a directory, or a path that vanishes between the two reads, is a state the matrix
  * already reports — not this scan's failure to raise.
  */
-export function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[]): string[] {
+export function interruptedTemps(adapterList: readonly Adapter[], surface: Surface, scopes: readonly Scope[], minAgeMs = 30_000): string[] {
   const found: string[] = [];
   for (const adapter of adapterList) {
     for (const scope of scopes) {
@@ -499,7 +536,7 @@ export function interruptedTemps(adapterList: readonly Adapter[], surface: Surfa
           if (!name.startsWith(".hub-")) continue;
           const path = join(target.base, name);
           try {
-            if (Date.now() - statSync(path).mtimeMs < 30_000) continue;
+            if (minAgeMs > 0 && Date.now() - statSync(path).mtimeMs < minAgeMs) continue;
           } catch {
             continue;
           }
@@ -640,6 +677,8 @@ export async function remove(
         }
         for (const path of stale) {
           failedDest = path;
+          const snap = snapshotStale(path);
+          if (snap) undone.push(async () => { restoreStale(path, snap); });
           removeStalePath(path, force);
           forgetTarget(sp, path);
         }
@@ -753,7 +792,19 @@ export async function installArtifact(
     if (!adapter) { lines.push(`unknown harness: ${id}`); return { code: EXIT.needsHuman, lines }; }
     planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
   }
-  const destinations = planned.flatMap((p) => p.targets.map((t) => join(t.base, name)));
+  // Two harnesses can share one skills root (codex and openhands both use .agents/skills).
+  // The lock keeps both ids, but the physical destination is written once.
+  const writes: { id: string; adapter: Adapter; target: InstallTarget; dest: string }[] = [];
+  const seenDest = new Set<string>();
+  for (const p of planned) {
+    for (const t of p.targets) {
+      const dest = join(t.base, name);
+      if (seenDest.has(dest)) continue;
+      seenDest.add(dest);
+      writes.push({ id: p.id, adapter: p.adapter, target: t, dest });
+    }
+  }
+  const destinations = writes.map((w) => w.dest);
   // Every destination is a direct child of its harness root, checked before the door and the write,
   // so a refusal costs nothing on disk — the same floor `remove` holds.
   for (const p of planned) {
@@ -805,7 +856,7 @@ export async function installArtifact(
       const installing = new Set(files.map((f) => f.path));
       // Decide before writing anything: one conflicting destination means none of them move.
       const blocked = findBlockingDest(
-        planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name), id: p.id }))),
+        writes.map((w) => ({ dest: w.dest, id: w.id })),
         current,
         state,
         digest,
@@ -821,7 +872,7 @@ export async function installArtifact(
         return { code: EXIT.conflict, lines };
       }
       // C2.1: a recorded destination is not a permission to overwrite its contents.
-      for (const { dest } of planned.flatMap((p) => p.targets.map((t) => ({ dest: join(t.base, name) })))) {
+      for (const { dest } of writes) {
         const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
         const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, installing);
         lines.push(...verdict.lines);
@@ -832,7 +883,7 @@ export async function installArtifact(
       // what makes a temp older than the window nobody's work in progress. A temp's mtime does
       // not advance while bytes go into an existing file, so a slow install looks killed — the
       // lock, not the timestamp, is the guarantee.
-      for (const path of interruptedTemps(adapterList, surface, [scope])) rmSync(path, { recursive: true, force: true });
+      for (const path of interruptedTemps(adapterList, surface, [scope], 0)) rmSync(path, { recursive: true, force: true });
       sweepTemps(surface, [scope]);
       settleIntents(surface, scope, new Store(join(stateRoot(surface, scope), "store")));
       // Bytes are written from here on: the store is built on the first write, not by
@@ -847,22 +898,21 @@ export async function installArtifact(
       // blobs, and a lock-only install has none.
       const previousDigest = current.entries.find((e) => e.name === name)?.digest;
       const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
+      const lockBefore = existsSync(lockFile) ? readFileSync(lockFile, "utf8") : null;
+      let lockWritten = false;
       const applied: { adapter: Adapter; target: InstallTarget; dest: string; tmp: string; restorePrevious: boolean }[] = [];
       try {
-        for (const { adapter, targets: plannedTargets } of planned) {
-          for (const target of plannedTargets) {
-            const dest = join(target.base, name);
-            const tmp = join(target.base, `.hub-${randomUUID()}`);
-            recordIntent(statePath(surface, scope), dest, digest);
-            // D-176: only a destination that existed before this transaction gets the old version back.
-            applied.push({ adapter, target, dest, tmp, restorePrevious: existsSync(dest) });
-            await adapter.materialize({ name: basename(tmp), files, digest }, target);
-            // The adapter filled the temporary sibling; rename is what makes it visible.
-            // rename() cannot replace a non-empty directory, so a reinstall clears the old
-            // copy here — after the new one is complete.
-            rmSync(dest, { recursive: true, force: true });
-            renameSync(tmp, dest);
-          }
+        for (const { adapter, target, dest } of writes) {
+          const tmp = join(target.base, `.hub-${randomUUID()}`);
+          recordIntent(statePath(surface, scope), dest, digest);
+          // D-176: only a destination that existed before this transaction gets the old version back.
+          applied.push({ adapter, target, dest, tmp, restorePrevious: existsSync(dest) });
+          await adapter.materialize({ name: basename(tmp), files, digest }, target);
+          // The adapter filled the temporary sibling; rename is what makes it visible.
+          // rename() cannot replace a non-empty directory, so a reinstall clears the old
+          // copy here — after the new one is complete.
+          rmSync(dest, { recursive: true, force: true });
+          renameSync(tmp, dest);
         }
       // Merged, never replaced: an install for one harness keeps the destinations an earlier
       // one recorded, so `remove` still reaches every copy the hub put down.
@@ -871,6 +921,7 @@ export async function installArtifact(
       // The lock is the claim, and the state commits only after it: a claim whose lock failed
       // would name bytes nothing can remove.
       writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
+      lockWritten = true;
       // C2.6: the intent commits only when the destination still hashes to what was written. The
       // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
       // changed under it printed `installed` with no ownership ever recorded.
@@ -895,6 +946,12 @@ export async function installArtifact(
         }
         if (state) writeState(statePath(surface, scope), state);
         else rmSync(statePath(surface, scope), { force: true });
+        if (lockWritten) {
+          try {
+            if (lockBefore !== null) { assertNoLink(lockFile); writeAtomic(lockFile, lockBefore); privateFile(lockFile); }
+            else rmSync(lockFile, { force: true });
+          } catch { /* the lock restore is best effort, like the destination restore above */ }
+        }
         // The verb met this one at its own copy — a directory that refuses the write, a rename it
         // cannot do — so it phrases it here: a named error goes up to the catch that answers the
         // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
@@ -1101,7 +1158,10 @@ export function resolveRemoveTargets(
   const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
   const wanted = targets && targets.length ? [...new Set(targets)] : entry.targets;
   const narrowed = entry.targets.filter((id) => wanted.includes(id));
-  const missing = ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")];
+  const missing = [entry.targets.length === 0
+    ? "not ours: " + name + " is not installed for any harness; the lock names none"
+    : "not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")];
+  if (wanted.some((id) => !entry.targets.includes(id))) return { ok: false, lines: missing };
   if (entry.kind === "mcp_server") {
     const expected = expectedEntries(adapterList, entry, scope, surface);
     if (!expected) return { ok: false, lines: ["the store cannot replay " + name + "; reinstall it from a source before removing"] };
@@ -1151,6 +1211,7 @@ export function resolveRemoveTargets(
         if (!(error instanceof LockError)) throw error;
         return { ok: false, lines: [error.message] };
       }
+      if (destinations.some((d) => d.dest === dest)) continue;
       // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
       // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
       // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
@@ -1175,7 +1236,16 @@ export function resolveRemoveTargets(
   // D-169: the lock can name harnesses that never resolved to a destination (removed adapter, typo,
   // config-less server harness). Only what this removal actually takes back reaches the door, grant
   // lines, journal and lock write; a request resolving to nothing refuses before any of them.
-  const effective = [...new Set(destinations.map((d) => d.adapter.id))];
+  // A shared destination belongs to every harness that resolves it: removing the copy for one
+  // takes it from the others too, so the lock must not keep an id whose copy just went away.
+  const removedDests = new Set(destinations.map((d) => d.dest));
+  const effective = [...new Set([
+    ...destinations.map((d) => d.adapter.id),
+    ...entry.targets.filter((id) => {
+      const ad = byId(id);
+      return ad !== undefined && ad.targets(scope, opts).some((t) => removedDests.has(join(t.base, name)));
+    }),
+  ])];
   if (!effective.length) {
     return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
   }

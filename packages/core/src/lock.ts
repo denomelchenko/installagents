@@ -37,10 +37,20 @@ export function readLock(path: string): Lockfile | null {
   }
   const lock = raw as Partial<Lockfile>;
   if (lock?.version !== 1 || !Array.isArray(lock.entries)) throw new LockError(`cannot read the lock at ${path}: version 1 with an entries array is required`);
+  const bad = (why: string): LockError => new LockError(`cannot read the lock at ${path}: ${why}`);
   for (const entry of lock.entries) {
-    if (typeof entry.name !== "string" || typeof entry.digest !== "string" || !Array.isArray(entry.targets)) {
-      throw new LockError(`cannot read the lock at ${path}: an entry is missing name, digest or targets`);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw bad("an entry must be an object");
+    if (typeof entry.name !== "string" || typeof entry.digest !== "string" || entry.digest.length === 0 || !Array.isArray(entry.targets)) {
+      throw bad("an entry is missing name, digest or targets");
     }
+    if (entry.kind !== "skill" && entry.kind !== "mcp_server" && entry.kind !== "plugin") throw bad("an entry kind must be skill, mcp_server or plugin");
+    if (typeof entry.source !== "string" || typeof entry.ref !== "string") throw bad("an entry is missing source or ref");
+    if (entry.license !== undefined && typeof entry.license !== "string") throw bad("an entry license must be a string");
+    if (entry.licenseSource !== undefined && entry.licenseSource !== "declared" && entry.licenseSource !== "unknown") throw bad("an entry licenseSource must be declared or unknown");
+    if (entry.renderVersion !== undefined && typeof entry.renderVersion !== "number") throw bad("an entry renderVersion must be a number");
+    if (entry.commit !== undefined && typeof entry.commit !== "string") throw bad("an entry commit must be a string");
+    if (entry.tree !== undefined && typeof entry.tree !== "string") throw bad("an entry tree must be a string");
+    if (!entry.targets.every((t) => typeof t === "string" && t.length > 0)) throw bad("an entry targets must be an array of strings");
     assertArtifactName(entry.name, "lock");
     entry.targets = [...new Set(entry.targets)];  // D-146: a hand-edited duplicate never propagates
   }

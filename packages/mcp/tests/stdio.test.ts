@@ -188,4 +188,21 @@ describe("mcp stdio server", () => {
     expect(projectRows.data.some((r) => r.name === basename(userSkill))).toBe(false);
     await client.close();
   });
+
+  it("rejects undeclared arguments instead of silently stripping them", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const server = createMcpServer({ home, projectRoot });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    for (const [name, args] of [["hub_list", { bogus: true }], ["hub_repair", { name: "x", force: true }]] as const) {
+      const result = await client.callTool({ name, arguments: args as Record<string, unknown> });
+      expect(result.isError).toBe(true);
+      const text = (result.content as { type: string; text: string }[])[0]!.text;
+      expect(text).toMatch(/Unrecognized key|unrecognized|bogus|force/i);
+    }
+    await client.close();
+  });
 });

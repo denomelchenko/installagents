@@ -1818,3 +1818,37 @@ describe("skill remove preflight parity", () => {
     expect(journalEvents(w.home).length).toBe(before);
   });
 });
+
+describe("QA hardening: MCP prechecks and corrupt manifest", () => {
+  it("refuses an mcp_server target with no config before the door and writes nothing", async () => {
+    const { home, artifact } = mcpFixture();
+    grantFor(home, [artifact], ["install"]);
+    const hub = createHubTools({ home, projectRoot: home });
+    const answer = await hub.call("hub_install", { path: artifact, target: "dsh" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect((answer.data as { error: string }).error).toBe("dsh has no MCP config file this hub can write");
+    expect(answer.lines).toEqual(["dsh has no MCP config file this hub can write"]);
+    expect(existsSync(join(home, ".installagents", "lock.json"))).toBe(false);
+    const mixed = await hub.call("hub_install", { path: artifact, target: "cursor,dsh" });
+    expect(mixed.exit).toBe(EXIT.needsHuman);
+    expect(existsSync(join(home, ".installagents", "lock.json"))).toBe(false);
+    const control = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(control.ok).toBe(true);
+  });
+
+  it("names the entry and scope when hub_update finds a corrupt manifest", async () => {
+    const w = world();
+    grantFor(w.home, [w.skill], ["install", "update"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "manifest.json"), "{ not json");
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.data).toMatchObject({ name: w.name, scope: "user" });
+    expect((answer.data as { error: string }).error).toBe(answer.lines.join("; "));
+    expect(answer.lines.join("\n")).toContain("manifest.json");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+});

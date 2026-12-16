@@ -37,7 +37,21 @@ export function parseManifest(text: string): Manifest {
   if (typeof m.name !== "string" || m.name.length === 0) throw new ManifestError("manifest requires a name");
   if (typeof m.kind !== "string" || !KINDS.includes(m.kind as Kind)) throw new ManifestError("manifest requires a valid kind");
   if (typeof m.digest !== "string" || !/^[0-9a-f]{64}$/.test(m.digest)) throw new ManifestError("manifest requires a sha256 digest");
-  if (!m.source || typeof m.source.ref !== "string") throw new ManifestError("manifest requires a source.ref");
+  const source = m.source as Partial<SourceRef> | undefined;
+  if (!source || typeof source !== "object" || Array.isArray(source) || typeof source.ref !== "string" || source.ref.length === 0) throw new ManifestError("manifest requires a source.ref");
+  if (source.kind !== "local" && source.kind !== "git" && source.kind !== "registry") throw new ManifestError("manifest source.kind must be local, git or registry");
+  if (source.subpath !== undefined && typeof source.subpath !== "string") throw new ManifestError("manifest source.subpath must be a string");
+  if (m.version !== undefined && typeof m.version !== "string") throw new ManifestError("manifest version must be a string");
+  if (m.license !== undefined && typeof m.license !== "string") throw new ManifestError("manifest license must be a string");
+  if (m.targets !== undefined && (!Array.isArray(m.targets) || !m.targets.every((t) => typeof t === "string" && t.length > 0))) throw new ManifestError("manifest targets must be an array of strings");
+  if (m.observations !== undefined && (!Array.isArray(m.observations) || !m.observations.every((o) => typeof o === "string"))) throw new ManifestError("manifest observations must be an array of strings");
+  if (m.provenance !== undefined) {
+    const p = m.provenance as Partial<Provenance>;
+    if (!p || typeof p !== "object" || Array.isArray(p) || typeof p.source !== "string" || p.source.length === 0) throw new ManifestError("manifest provenance must be an object with a source");
+    if (p.commit !== undefined && typeof p.commit !== "string") throw new ManifestError("manifest provenance.commit must be a string");
+    if (p.license !== undefined && typeof p.license !== "string") throw new ManifestError("manifest provenance.license must be a string");
+  }
+  if ((m as { description?: unknown }).description !== undefined && typeof (m as { description?: unknown }).description !== "string") throw new ManifestError("manifest description must be a string");
   if (m.kind === "mcp_server") {
     const s = m.server as Partial<McpServer> | undefined;
     if (!s || typeof s.command !== "string" || s.command.length === 0) {
@@ -50,17 +64,17 @@ export function parseManifest(text: string): Manifest {
       throw new ManifestError("manifest server.env must be an object of strings");
     }
     return {
-      kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
+      kind: m.kind as Kind, name: m.name, version: m.version, source: source as SourceRef,
       digest: m.digest, targets: m.targets ?? [], license: m.license,
-      provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
+      provenance: m.provenance ?? { source: source.ref }, observations: m.observations,
       server: { command: s.command, ...(s.args ? { args: s.args } : {}), ...(s.env ? { env: s.env } : {}) },
     };
   }
   if (m.server !== undefined) throw new ManifestError("manifest may carry a server block only on an mcp_server");
   return {
-    kind: m.kind as Kind, name: m.name, version: m.version, source: m.source as SourceRef,
+    kind: m.kind as Kind, name: m.name, version: m.version, source: source as SourceRef,
     digest: m.digest, targets: m.targets ?? [], license: m.license,
-    provenance: m.provenance ?? { source: m.source.ref }, observations: m.observations,
+    provenance: m.provenance ?? { source: source.ref }, observations: m.observations,
   };
 }
 

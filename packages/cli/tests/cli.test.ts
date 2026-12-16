@@ -477,10 +477,9 @@ describe("cli", () => {
     expect(lines.join("\n")).toContain(leftover);
   });
 
-  // The scan of killed-install temps reads both roots whatever `--scope` says — a killed
-  // install leaves no lock entry, so nothing else in the verb can reach the one it left behind, and
-  // narrowing the scan to the named scope silently answered exit 0 where the verb owed exit 3.
-  it("finds a killed install's temp in the other root even under --scope user", async () => {
+  // A scoped doctor reads only the root it was asked about; the unscoped pass still finds the
+  // killed install's temp in the other root.
+  it("keeps a killed install's temp in the other root out of a scoped doctor", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const lines: string[] = [];
@@ -489,7 +488,10 @@ describe("cli", () => {
     mkdirSync(leftover, { recursive: true });
     const old = new Date(Date.now() - 10 * 60_000);
     utimesSync(leftover, old, old);
-    expect(await runCli(["doctor", "--scope", "user"], deps)).toBe(EXIT.drift);
+    expect(await runCli(["doctor", "--scope", "user"], deps)).toBe(EXIT.clean);
+    expect(lines.join("\n")).not.toContain(leftover);
+    lines.length = 0;
+    expect(await runCli(["doctor"], deps)).toBe(EXIT.drift);
     expect(lines.join("\n")).toContain(leftover);
   });
 
@@ -1517,7 +1519,7 @@ describe("cli", () => {
   // never had. An unusable port is refused before any listen, with the raw value named.
   it("refuses an invalid port before binding, naming the raw value (D-123)", async () => {
     const w = world();
-    for (const raw of ["abc", "0", "99999", "1.5"]) {
+    for (const raw of ["abc", "0", "99999", "1.5", " 80", "+80", "0x10", "1e3", "080", "80.0"]) {
       w.lines = [];
       expect(await runCli(["serve", "--port", raw], deps(w))).toBe(EXIT.needsHuman);
       expect(w.lines).toEqual([`invalid port: ${raw}`]);
@@ -3152,6 +3154,79 @@ describe("unreadable config (D-168)", () => {
       }
     } finally {
       chmodSync(dir, 0o700);
+    }
+  });
+});
+
+describe("QA hardening: parse guards, shared destinations and scoped doctor", () => {
+  it("refuses a value flag with no value before writing", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockBefore = readFileSync(join(w.home, ".installagents", "lock.json"), "utf8");
+    for (const argv of [
+      ["remove", w.name, "--target", "--confirm"],
+      ["install", w.skill, "--target", "--confirm"],
+      ["list", "--scope"],
+      ["export", "--out", "--scope", "user"],
+    ]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toMatch(/flag --(target|scope|out) requires a value/);
+    }
+    expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(lockBefore);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses --project together with --scope before writing", async () => {
+    const w = world();
+    for (const argv of [
+      ["list", "--project", "--scope", "user"],
+      ["install", w.skill, "--target", "codex", "--project", "--scope", "user", "--confirm"],
+    ]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines).toEqual(["--project and --scope cannot be used together; name one root"]);
+    }
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("refuses a remove --target outside the lock entry before deleting anything", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+
+    const lockBefore = readFileSync(join(w.home, ".installagents", "lock.json"), "utf8");
+    for (const targets of ["codex,cursor", "codex,bogus"]) {
+      w.lines = [];
+      expect(await runCli(["remove", w.name, "--target", targets, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("not installed for");
+    }
+    expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(lockBefore);
+    expect(existsSync(join(w.home, ".claude", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("installs and removes harnesses that share one destination without a phantom lock entry", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex,openhands", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name);
+    expect(existsSync(join(dest, "SKILL.md"))).toBe(true);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    expect(lock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex", "openhands"]);
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--target", "openhands", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(dest)).toBe(false);
+    const after = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
+    expect(after.entries.some((e) => e.name === w.name)).toBe(false);
+  });
+
+  it("keeps doctor advice inside the scope it was asked about", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    for (const argv of [["doctor", "--project"], ["doctor", "--scope", "project"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+      expect(w.lines.join("\n")).not.toContain(w.name);
     }
   });
 });

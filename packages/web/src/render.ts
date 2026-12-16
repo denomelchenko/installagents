@@ -144,6 +144,7 @@ ${section("Where to go next", `<ul class="next">\n${next}\n</ul>`)}`;
 export interface InstalledOptions {
   mode?: Mode;
   home?: string;
+  projectRoot?: string;
 }
 
 /**
@@ -155,7 +156,7 @@ export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): s
   const mode = MODE(opts.mode);
   const caption = matrixCaption(mode);
   const content = rows.length
-    ? matrixTable(rows, { caption, mode, home: opts.home })
+    ? matrixTable(rows, { caption, mode, home: opts.home, projectRoot: opts.projectRoot })
     : mode === "served"
       ? emptyState({
           sentence: "No artifacts are installed in any harness root on this machine.",
@@ -327,8 +328,11 @@ export const AXIS_OPTIONS: ReadonlyArray<{ name: string; states: ReadonlyArray<s
 export interface ArtifactOptions {
   mode?: Mode;
   home?: string;
+  projectRoot?: string;
   /** The artifact's own rows from the matrix, rendered as Local state in served mode only. */
   rows?: readonly MatrixRow[];
+  /** The journal events; History shows the ones recorded for this artifact. */
+  events?: readonly JournalEvent[];
   /** An artifact the hub does not manage renders no handoff block at all (DESIGN section 8.4). */
   foreign?: boolean;
 }
@@ -373,7 +377,7 @@ export function artifactPage(
 
   blocks.push(section("Trust, as four axes", trustAxes(trust)));
   const reference = printableReference(entry.source, entry.ref);
-  const referenceText = reference ? displayPath(reference, mode, opts.home) : reference;
+  const referenceText = reference ? displayPath(reference, mode, opts.home, opts.projectRoot) : reference;
   blocks.push(
     section(
       "Where it came from",
@@ -406,7 +410,27 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
     );
   }
 
-  blocks.push(section("History", `<p>Nothing has been recorded for this artifact yet.</p>`));
+  const history = [...(opts.events ?? [])]
+    .filter((event) => event.name === entry.name)
+    .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+  const historyBody = history.length
+    ? table({
+        regionLabel: "History",
+        head: ["At", "Verb", "Targets", "Surface", "Result"],
+        rows: history
+          .map(
+            (event) => `<tr>
+<td>${dataValue(event.at)}</td>
+<td>${esc(event.verb)}</td>
+<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(event.targets.join(", "))}</td>
+<td>${esc(event.by)}</td>
+<td>${esc(event.result)}</td>
+</tr>`,
+          )
+          .join("\n"),
+      })
+    : `<p>Nothing has been recorded for this artifact yet.</p>`;
+  blocks.push(section("History", historyBody));
 
   return layout({
     title: `${entry.name} - installagents`,
