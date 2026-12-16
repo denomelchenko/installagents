@@ -50,6 +50,38 @@ export function createMcpServer(deps: McpDeps): McpServer {
   return server;
 }
 
-export async function runStdio(deps: McpDeps): Promise<void> {
-  await createMcpServer(deps).connect(new StdioServerTransport());
+// The transport is a parameter so a test can drive the real one over pipes, which is the only place
+// the defect below can be seen: a linked in-memory pair never parses a line.
+export async function runStdio(deps: McpDeps, transport: StdioServerTransport = new StdioServerTransport()): Promise<void> {
+  handleProtocolErrors(transport);
+  await createMcpServer(deps).connect(transport);
+}
+
+/**
+ * D-202: the SDK's stdio transport answers a line it cannot use with silence - it reports the error
+ * to `onerror` and keeps reading - so a client that sent one bad message waited for a reply that was
+ * never coming. JSON-RPC 2.0 §5 fixes that reply: -32700 for a line that is not JSON, -32600 for JSON
+ * that is not a request or notification. The id may be exactly what failed to parse, so the reply
+ * carries none: JSON-RPC 2.0 asks for null there, and the SDK's own `RequestIdSchema` admits only a
+ * string or an integer, so a null id is a frame this ecosystem's clients reject on arrival.
+ */
+function handleProtocolErrors(transport: StdioServerTransport): void {
+  transport.onerror = (error) => {
+    const failure = protocolError(error);
+    // Any other error is the transport's own: a message past the buffer limit is answered with a
+    // close, not with a protocol reply about a line that may have been truncated.
+    if (failure === undefined) return;
+    transport.send({ jsonrpc: "2.0", error: failure }).catch(() => undefined);
+  };
+}
+
+function protocolError(error: unknown): { code: number; message: string } | undefined {
+  if (!(error instanceof Error)) return undefined;
+  // JSON.parse in the transport's ReadBuffer.
+  if (error instanceof SyntaxError) return { code: -32700, message: "Parse error" };
+  // The line is validated against `JSONRPCMessageSchema` before this handler sees the error. Matching
+  // the name rather than `instanceof` keeps that case working if the SDK ever ships its own copy of
+  // zod instead of resolving the hoisted one this package imports.
+  if (error.name === "ZodError") return { code: -32600, message: "Invalid Request" };
+  return undefined;
 }

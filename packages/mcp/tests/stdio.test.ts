@@ -3,10 +3,12 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { canonical } from "../../core/src/grant.js";
-import { createMcpServer } from "../src/stdio.js";
+import { createMcpServer, runStdio } from "../src/stdio.js";
 import { createHubTools } from "../src/tools.js";
 
 // D-33: a wire call has no confirmation of its own, so a write needs a grant a person wrote. These
@@ -204,5 +206,62 @@ describe("mcp stdio server", () => {
       expect(text).toMatch(/Unrecognized key|unrecognized|bogus|force/i);
     }
     await client.close();
+  });
+});
+
+// D-202: a bad line used to be dropped in silence, so the client waited for a reply that was never
+// coming. These cases drive the real transport over pipes - not a linked in-memory pair, which skips
+// the parsing the defect lives in - and read the bytes it writes back.
+describe("mcp stdio protocol errors", () => {
+  function wire() {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const replies: Record<string, unknown>[] = [];
+    let buffered = "";
+    output.on("data", (chunk: Buffer) => {
+      buffered += chunk.toString("utf8");
+      for (let index = buffered.indexOf("\n"); index !== -1; index = buffered.indexOf("\n")) {
+        replies.push(JSON.parse(buffered.slice(0, index)) as Record<string, unknown>);
+        buffered = buffered.slice(index + 1);
+      }
+    });
+    const transport = new StdioServerTransport(input, output);
+    return { input, transport, replies, ready: runStdio({ home, projectRoot }, transport) };
+  }
+
+  async function settle(predicate: () => boolean): Promise<void> {
+    for (let waited = 0; !predicate(); waited += 5) {
+      if (waited > 2000) throw new Error("the server did not answer within 2s");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  }
+
+  it("answers a line that is not JSON with -32700 and keeps serving", async () => {
+    const { input, transport, replies, ready } = wire();
+    await ready;
+    input.write("not json\n");
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} })}\n`);
+    await settle(() => replies.length >= 2);
+    expect(replies[0]).toEqual({ jsonrpc: "2.0", error: { code: -32700, message: "Parse error" } });
+    // The transport is not closed by the failure: the next request on the same stream is answered.
+    expect(replies[1]!["id"]).toBe(1);
+    expect(Array.isArray((replies[1]!["result"] as { tools?: unknown[] }).tools)).toBe(true);
+    await transport.close();
+  });
+
+  it("answers JSON that is not a request with -32600", async () => {
+    const { input, transport, replies, ready } = wire();
+    await ready;
+    // A batch array is the case JSON-RPC names, and this SDK's message type does not accept one.
+    input.write(`${JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "tools/list" }])}\n`);
+    // The failure path must leave the reader able to take the next line, which is the branch that
+    // could plausibly break the loop in the transport.
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
+    await settle(() => replies.length >= 2);
+    expect(replies[0]).toEqual({ jsonrpc: "2.0", error: { code: -32600, message: "Invalid Request" } });
+    expect(replies[1]!["id"]).toBe(2);
+    await transport.close();
   });
 });
