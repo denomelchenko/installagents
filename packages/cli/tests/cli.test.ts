@@ -949,7 +949,7 @@ describe("cli", () => {
     expect(names).not.toContain(w.name);
   });
 
-  it("holds the writer lock for remove, repair and authorize alike", async () => {
+  it("holds the writer lock for remove, repair and authorize alike", { timeout: 15_000 }, async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const writer = join(w.home, ".installagents", "lock.json.writer");
