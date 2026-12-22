@@ -67,11 +67,9 @@ jobs:
         env:
           INSTALLAGENTS_E2E_CLEAN: "1"
   audit:
-    # Advisory only: a newly published advisory is reported without blocking unrelated
-    # changes, and this job never gates the build. It runs separately from the gate.
+    # Required: a newly published advisory against a production dependency must fail the build.
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
