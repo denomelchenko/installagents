@@ -1,8 +1,15 @@
-$ installagents remove demo-skill
+$ installagents remove demo-skill --confirm
 --- stdout ---
-would remove demo-skill from $FIXTURE/remove-preview/home/.agents/skills/demo-skill
-nothing was deleted; the lock is $FIXTURE/remove-preview/home/.installagents/lock.json. rerun with --confirm to remove
-to authorise this write: installagents authorize --source $FIXTURE/remove-preview/demo-skill --targets codex --operations remove --scope user
+plan: remove skill demo-skill in user
+  targets: codex
+  destinations: $FIXTURE/remove-preview/home/.agents/skills/demo-skill
+  source: $FIXTURE/remove-preview/demo-skill
+  digest: 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569
+  force: false
+  replacement: dir -> absent (adapter codex, skill, before 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569, after absent)
+  summary: remove skill demo-skill in user for codex
+  plan digest $PLAN_DIGEST
+removed demo-skill from: $FIXTURE/remove-preview/home/.agents/skills/demo-skill
 --- stderr ---
 
---- exit code: 5
+--- exit code: 0

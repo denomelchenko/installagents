@@ -61,7 +61,7 @@ describe("render", () => {
     expect(command).toContain("&lt;path/to/artifact&gt;");
   });
   it("emits llms.txt and JSON-LD", () => {
-    expect(llmsTxt([entry])).toContain("[demo](/a/demo.html) (skill)");
+    expect(llmsTxt([entry])).toContain("[demo](./a/demo.html) (skill)");
     expect(JSON.parse(jsonLd(entry)).identifier).toBe(entry.digest);
   });
 });
@@ -152,6 +152,13 @@ describe("the journal page", () => {
     const body = /<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "";
     expect(body.indexOf("remove")).toBeLessThan(body.indexOf("install"));
   });
+
+  it("states the true total when only the newest page is shown", () => {
+    const html = journalPage([event, { ...event, at: "2026-12-12T11:00:00.000Z", name: "demo", verb: "remove" as const }], { mode: "exported", total: 250 });
+    expect(html).toContain("Showing the newest 2 of 250 events, since 2026-12-12T10:00:00.000Z.");
+    expect(html).not.toContain("The last 2 events");
+    expect(journalPage([event], { mode: "served", total: 1 })).toContain("The last 1 event, since 2026-12-12T10:00:00.000Z.");
+  });
 });
 
 // Finding 17: the export said nothing about itself to a crawler or a link preview, and llms.txt was
@@ -166,10 +173,11 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(html).toContain(">agent<");
   });
 
-  it("prints the full path when home is only a string prefix of the reference", () => {
+  it("redacts a reference outside home to a fixed marker when home is only a string prefix", () => {
     const local = { ...entry, source: "local" as const, ref: "/Users/denys/skill" };
     const outside = artifactPage(local, {}, { mode: "exported", home: "/Users/den" });
-    expect(outside).toContain("/Users/denys/skill");
+    expect(outside).toContain("(external path)");
+    expect(outside).not.toContain("/Users/denys/skill");
     expect(outside).not.toContain("~ys/skill");
     // The rule still shortens a reference home really contains, or the fix would have deleted it.
     expect(artifactPage(local, {}, { mode: "exported", home: "/Users/denys" })).toContain("~/skill");
@@ -184,7 +192,8 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(served).toContain("/work/proj/.agents/skills/demo");
     // A sibling directory sharing the prefix is not inside the project root.
     const sibling = installedPage([{ ...projectRow, path: "/work/proj-other/.agents/skills/demo" }], { mode: "exported", home: "/Users/denys", projectRoot: "/work/proj" });
-    expect(sibling).toContain("/work/proj-other/.agents/skills/demo");
+    expect(sibling).toContain("(external path)");
+    expect(sibling).not.toContain("/work/proj-other/.agents/skills/demo");
   });
 
   it("shows the journal events recorded for an artifact, newest first, and the placeholder only when none exist", () => {
@@ -194,7 +203,7 @@ describe("discovery: a description, a canonical, an index with links", () => {
     };
     const other = { ...event, name: "other", at: "2026-12-12T11:00:00.000Z" };
     const newer = { ...event, verb: "remove" as const, at: "2026-12-12T12:00:00.000Z", targets: [] as string[] };
-    const html = artifactPage(entry, {}, { mode: "exported", events: [event, other, newer] });
+    const html = artifactPage(entry, {}, { mode: "served", events: [event, other, newer] });
     expect(html).not.toContain("Nothing has been recorded for this artifact yet.");
     expect(html).toContain("History");
     expect(html).toContain("2026-12-12T12:00:00.000Z");
@@ -202,7 +211,43 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(html).not.toContain("2026-12-12T11:00:00.000Z");
     expect(html.indexOf("2026-12-12T12:00:00.000Z")).toBeLessThan(html.indexOf("2026-12-12T10:00:00.000Z"));
     expect(html).toContain("<span>none</span>");
-    expect(artifactPage(entry, {}, { mode: "exported" })).toContain("Nothing has been recorded for this artifact yet.");
+    expect(artifactPage(entry, {}, { mode: "served" })).toContain("Nothing has been recorded for this artifact yet.");
+  });
+
+  it("omits History from a default export, including the empty claim, and includes it on journal opt-in", () => {
+    const event = { v: 1 as const, at: "2026-12-12T10:00:00.000Z", verb: "install" as const, name: "demo", scope: "user" as const, by: "cli" as const, result: "ok" as const, targets: ["codex"] };
+    const plain = artifactPage(entry, {}, { mode: "exported", events: [event] });
+    expect(plain).not.toContain("History");
+    expect(plain).not.toContain("Nothing has been recorded for this artifact yet.");
+    expect(plain).not.toContain("2026-12-12T10:00:00.000Z");
+    const optIn = artifactPage(entry, {}, { mode: "exported", events: [event], includeJournal: true });
+    expect(optIn).toContain("History");
+    expect(optIn).toContain("2026-12-12T10:00:00.000Z");
+  });
+
+  it("caps artifact History at the newest 100 events and states the true total", () => {
+    const events = Array.from({ length: 105 }, (_, i) => ({
+      v: 1 as const, at: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(), verb: "install" as const, name: "demo", scope: "user" as const, by: "cli" as const, result: "ok" as const, targets: ["codex"],
+    }));
+    const html = artifactPage(entry, {}, { mode: "served", events });
+    const rows = [...(/<tbody>([\s\S]*?)<\/tbody>/.exec(html)?.[1] ?? "").matchAll(/<tr>/g)].length;
+    expect(rows).toBe(100);
+    expect(html).toContain("newest 100 of 105");
+    expect(html.indexOf("2026-01-01T00:01:44.000Z")).toBeLessThan(html.indexOf("2026-01-01T00:00:05.000Z"));
+    expect(html).not.toContain("2026-01-01T00:00:04.000Z");
+  });
+
+  it("redacts untrusted exported evidence, licence and reference but keeps served evidence verbatim", () => {
+    const ctx = { home: "/Users/den" };
+    const hostile = {
+      ...entry, ref: "/Users/alice/secret", license: "see /home/bob/LICENSE",
+    };
+    const trust = { format: { ok: true, evidence: "read C:\\Users\\alice\\x and \\\\server\\share\\y" }, scanned: { ok: false, evidence: "checked /Users/alice/notes" } };
+    const exported = artifactPage(hostile, trust, { mode: "exported", ...ctx });
+    for (const leak of ["/Users/alice", "/home/bob", "C:\\Users", "\\\\server\\share"]) expect(exported, leak).not.toContain(leak);
+    expect(exported).toContain("(external path)");
+    const served = artifactPage(hostile, trust, { mode: "served" });
+    expect(served).toContain("C:\\Users\\alice\\x");
   });
 
   it("describes every page and links the catalog from llms.txt", () => {
@@ -211,7 +256,7 @@ describe("discovery: a description, a canonical, an index with links", () => {
     expect(html).toContain('<link rel="canonical"');
     const txt = llmsTxt([entry]);
     expect(txt.startsWith("# ")).toBe(true);
-    expect(txt).toContain(`(/a/${entry.name}.html)`);
+    expect(txt).toContain(`(./a/${entry.name}.html)`);
   });
 
   it("names its own address in the form its delivery uses", () => {
@@ -257,8 +302,36 @@ describe("discovery: a description, a canonical, an index with links", () => {
     // LLM-01 and LLM-02 are the deck's own strings; the artifact line gains the link and nothing else.
     expect(txt.split("\n")[0]).toBe("# installagents");
     expect(txt).toContain("Artifacts known to this hub:");
-    expect(txt).toContain("- [demo](/a/demo.html) (skill) - aaaaaaaaaaaa...");
+    expect(txt).toContain("- [demo](./a/demo.html) (skill) - aaaaaaaaaaaa...");
     expect(llmsTxt([]).startsWith("# ")).toBe(true);
+  });
+
+  it("redacts every probed absolute path in exported artifact HTML and llms.txt, keeping relative controls", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    const probes = [
+      "//server/share/secret",
+      "/home/bob/My Project/secret",
+      "/home/bob/a,b/secret",
+      "/home/bob/a;b/secret",
+      "C:\\Users\\bob\\My Project\\secret",
+      "\\\\server\\share\\a,b\\secret",
+    ];
+    for (const raw of probes) {
+      const hostile = { ...entry, license: "owner: " + raw + " tailSecret", ref: "label: " + raw + " tailSecret", kind: raw } as unknown as typeof entry;
+      const html = artifactPage(hostile, { format: { ok: true, evidence: raw + " tailSecret" } }, { mode: "exported", ...ctx });
+      expect(html, raw).toContain("owner: (external path)");
+      expect(html, raw).toContain("(external path)");
+      expect(html, raw).not.toContain("tailSecret");
+      expect(html, raw).not.toContain("Project");
+      const txt = llmsTxt([hostile], ctx);
+      expect(txt, raw).toContain("- [demo](./a/demo.html) ((external path)) - aaaaaaaaaaaa...");
+      expect(txt, raw).not.toContain("tailSecret");
+      expect(txt, raw).not.toContain("share/secret");
+    }
+    const ok = artifactPage({ ...entry, license: "MIT", ref: ".agents/skills/demo" }, {}, { mode: "exported", ...ctx });
+    expect(ok).toContain("MIT");
+    expect(ok).toContain(".agents/skills/demo");
+    expect(llmsTxt([entry], ctx)).toContain("- [demo](./a/demo.html) (skill)");
   });
 
   it("lists every exported page in a sitemap, and names the sitemap in robots.txt", () => {

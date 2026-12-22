@@ -277,7 +277,6 @@ export function foreignBadge(): string {
 export const KINDS: ReadonlyArray<{ id: LockEntry["kind"]; word: string; group: string }> = [
   { id: "skill", word: "Skill", group: "Skills" },
   { id: "mcp_server", word: "MCP server", group: "MCP servers" },
-  { id: "plugin", word: "Plugin", group: "Plugins" },
 ];
 
 /** A kind outside the vocabulary is named by itself: the lock reader does not validate it, so the pages must not pretend it cannot exist. */
@@ -320,6 +319,8 @@ export interface LayoutOptions {
   body: string;
   /** An artifact's companion JSON-LD document, linked relatively (DESIGN section 8.4 item 8). */
   alternate?: string;
+  /** Export the Journal nav entry only when the journal page was included in the site (D10). */
+  includeJournal?: boolean;
   /**
    * Root-absolute shell links instead of relative ones, for a document that is served and never
    * exported. The 404 and the 500 answer whatever address was asked, so they have no fixed depth to
@@ -349,9 +350,8 @@ export function layout(o: LayoutOptions): string {
   const link = (path: string): string => (o.absoluteLinks ? absoluteLink(path) : href(o.depth, path));
   const nav = [
     `<a class="wordmark" href="${esc(link(""))}">installagents</a>`,
-    // The feed is the first destination after the wordmark in both modes (contract §5.2): the trail
-    // is a page the export writes and the console serves, so neither mode may hide it.
-    `<a href="${esc(link("journal.html"))}">Journal</a>`,
+    // D10: the console always serves the journal; a static export carries it only on opt-in.
+    ...(o.mode === "served" || o.includeJournal === true ? [`<a href="${esc(link("journal.html"))}">Journal</a>`] : []),
     `<a href="${esc(link("catalog.html"))}">Catalog</a>`,
     `<a href="${esc(link("installed.html"))}">Installed matrix</a>`,
     `<a href="${esc(link("llms.txt"))}">llms.txt</a>`,
@@ -464,13 +464,14 @@ function conformanceMarker(conformance: MatrixRow["conformance"]): string {
 
 /** The installed matrix: five columns, sorted by artifact name then harness (docs/DESIGN.md 8.2). */
 export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mode: Mode; home?: string; projectRoot?: string }): string {
+  const ctx = { home: o.home, projectRoot: o.projectRoot };
   const body = [...rows]
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.harness.localeCompare(b.harness))
     .map(
       (r) => `<tr>
 <td class="cell-name">${esc(r.name)}</td>
 <td>${esc(r.harness)}${conformanceMarker(r.conformance)}</td>
-<td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
+<td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(o.mode === "exported" ? sanitizeExportText(r.reason, ctx) : r.reason)}</span>` : ""}</td>
 <td>${originCell(r.origin)}</td>
 <td class="path">${pathCell(r, o.mode, o.home, o.projectRoot)}</td>
 </tr>`,
@@ -516,11 +517,75 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
  * is an information disclosure, not a detail.
  */
 export function displayPath(path: string, mode: Mode, home?: string, projectRoot?: string): string {
-  if (mode === "exported") {
-    if (home && (path === home || path.startsWith(`${home}/`))) return `~${path.slice(home.length)}`;
-    if (projectRoot && (path === projectRoot || path.startsWith(`${projectRoot}/`))) return `.${path.slice(projectRoot.length)}`;
+  if (mode !== "exported") return path;
+  if (path === "") return "(path)";
+  const norm = path.replace(/\\/g, "/");
+  if (norm === "/" || /^[A-Za-z]:\/$/.test(norm)) return "(external path)";
+  if (norm.endsWith("/")) return "(path)";
+  if (!norm.startsWith("/") && !/^[A-Za-z]:\//.test(norm)) return sanitizeExportText(norm, { home, projectRoot });
+  const roots: ReadonlyArray<readonly [string | undefined, string]> = [
+    [projectRoot, "."],
+    [home, "~"],
+  ];
+  for (const [root, prefix] of roots) {
+    if (!root) continue;
+    const base = root.replace(/\\/g, "/").replace(/\/+$/, "") || "/";
+    if (base === "/") continue;
+    if (norm === base) return prefix;
+    if (norm.startsWith(`${base}/`)) return `${prefix}${norm.slice(base.length)}`;
   }
-  return path;
+  return "(external path)";
+}
+
+export interface ExportTextContext {
+  home?: string;
+  projectRoot?: string;
+}
+
+/**
+ * D12: text from locks, manifests and skill metadata is untrusted in a published export. URLs keep
+ * their scheme and host only; configured roots shorten to ~ or .; every other absolute POSIX,
+ * Windows or UNC path becomes a fixed marker, never a basename.
+ */
+export function sanitizeExportText(value: string, ctx: ExportTextContext = {}): string {
+  // At least two scheme letters, so C:// is treated as a drive path, never a URL.
+  let out = value.replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, (raw) => {
+    try {
+      const url = new URL(raw);
+      return `${url.protocol}//${url.host}`;
+    } catch {
+      return "(external link)";
+    }
+  });
+  const roots: ReadonlyArray<readonly [string | undefined, string]> = [
+    [ctx.projectRoot, "."],
+    [ctx.home, "~"],
+  ];
+  for (const [root, replacement] of roots) {
+    if (!root) continue;
+    const variants = new Set([root, root.replace(/\\/g, "/"), root.replace(/\//g, "\\"), root.replace(/\\/g, "\\\\")]);
+    for (const variant of variants) {
+      const trimmed = variant.length > 1 ? variant.replace(/[\\/]+$/, "") : variant;
+      if (!trimmed) continue;
+      const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`${escaped}(?=$|[^A-Za-z0-9_.-])`, "g"), replacement);
+    }
+  }
+  // A path can begin after any delimiter. Paths may contain spaces, commas, semicolons, parentheses and
+  // backslashes, so once an absolute prefix is recognised there is no safe place to resume prose: redact
+  // through the end of the field. Over-redaction is deliberate; retaining a tail would leak path bytes.
+  for (let i = 0; i < out.length; i += 1) {
+    const prev = i === 0 ? "" : out[i - 1]!;
+    if (i > 0 && /[A-Za-z0-9_./\\~]/.test(prev)) continue;
+    const ch = out[i]!;
+    const next = out[i + 1];
+    const drive = /[A-Za-z]/.test(ch) && next === ":" && (out[i + 2] === "/" || out[i + 2] === "\\");
+    const backslashUnc = ch === "\\" && next === "\\";
+    const forwardUnc = ch === "/" && next === "/" && !(prev === ":" && /[A-Za-z][A-Za-z0-9+.-]+$/.test(out.slice(0, i - 1)));
+    const posix = ch === "/" && next !== "/";
+    if (drive || backslashUnc || forwardUnc || posix) return out.slice(0, i) + "(external path)";
+  }
+  return out;
 }
 
 /** The listing handle: sha256, the first twelve hex characters, and a visible ellipsis (CA-17). */
@@ -537,7 +602,7 @@ export function catalogRow(entry: LockEntry, trust: Trust, depth: Depth): string
   const licence = entry.license ?? "not declared";
   return `<li class="row" data-kind="${esc(entry.kind)}">
 <p class="row__line">
-<a href="${esc(href(depth, `a/${entry.name}.html`))}">${esc(entry.name)}</a>
+<a href="${esc(href(depth, `a/${encodeURIComponent(entry.name)}.html`))}">${esc(entry.name)}</a>
 <span class="row__meta">${esc(kindWord(entry.kind))}</span>
 <span class="row__meta">Licence ${dataValue(licence)}</span>
 <span class="row__meta">${digestHandle(entry.digest)}</span>

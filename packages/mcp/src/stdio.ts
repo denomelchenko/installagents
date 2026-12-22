@@ -2,21 +2,23 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import { createHubTools, TOOLS } from "./tools.js";
+import type { OsApprover } from "../../core/src/approval.js";
 
-export interface McpDeps { home: string; projectRoot: string }
+export interface McpDeps { home: string; projectRoot: string; approveOs?: OsApprover }
 
 /**
  * The declared shape of every tool: which fields a caller must send, and whether the tool writes.
  * A client reads both from `tools/list`, so neither may be implied by a description (finding 11).
+ * No schema accepts an approval, confirm or force flag: only the native OS dialog authorises a write.
  */
 const SCHEMAS = {
   hub_search: { query: z.string() },
   hub_inspect: { name: z.string() },
   // `project` must be declared here: this object is the only schema a client reads, and the SDK
   // strips an undeclared key, so a client asking for the project root would silently get home.
-  hub_install: { path: z.string(), target: z.string().optional(), project: z.boolean().optional() },
+  hub_install: { path: z.string(), target: z.string().trim().min(1), project: z.boolean().optional() },
   hub_remove: { name: z.string(), targets: z.array(z.string()).optional() },
-  hub_update: { name: z.string() },
+  hub_update: { name: z.string(), targets: z.array(z.string().trim().min(1)).min(1).optional() },
   hub_repair: { name: z.string(), project: z.boolean().optional() },
   // D-124 (F5): scope must be declared here or the SDK strips it before the handler
   // sees it; the enum is the CLI accepted set for a read verb.

@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   catalogRow,
   dataValue,
+  displayPath,
   emptyState,
   esc,
   href,
   installCommand,
+  KINDS,
   layout,
   matrixTable,
   stateCell,
@@ -14,6 +16,7 @@ import {
   notice,
   pageHeader,
   repairTable,
+  sanitizeExportText,
   section,
   type Depth,
   type LayoutOptions,
@@ -132,20 +135,117 @@ describe("components", () => {
     const absolute = shell({ absoluteLinks: true });
 
     expect(linksOf(root, "https://h/index.html").map((l) => l.resolved)).toEqual([
-      "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
     ]);
     expect(linksOf(child, "https://h/a/card.html").map((l) => l.resolved)).toEqual([
-      "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+      "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
     ]);
     // The two error documents are served at addresses with no fixed depth, so their shell is
     // absolute; it must resolve the same from a root address and from one level down.
     for (const address of ["https://h/x.html", "https://h/a/x.html", "https://h/a/b/x.html"]) {
       expect(linksOf(absolute, address).map((l) => l.resolved)).toEqual([
-        "/", "/journal.html", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
+        "/", "/catalog.html", "/installed.html", "/llms.txt", "/llms.txt",
       ]);
     }
     // And the relative forms are exactly what would break one of those: this is the F-1 defect.
     expect(new URL(href("root", "catalog.html"), "https://h/a/x.html").pathname).toBe("/a/catalog.html");
+  });
+
+  it("omits the Journal link from a default export and restores it for journal opt-in or served mode", () => {
+    const exported = shell({ mode: "exported" });
+    expect(exported).not.toContain("journal.html");
+    const withJournal = shell({ mode: "exported", includeJournal: true });
+    expect(linksOf(withJournal, "https://h/index.html").map((l) => l.resolved)).toContain("/journal.html");
+    const served = shell({ mode: "served" }) as string;
+    expect(linksOf(served, "https://h/index.html").map((l) => l.resolved)).toContain("/journal.html");
+  });
+
+  it("offers only the kinds the product supports: no Plugin vocabulary", () => {
+    expect(KINDS.map((k) => k.id)).toEqual(["skill", "mcp_server"]);
+    const html = catalogPage([entry], { mode: "served", filters: { values: {}, harnesses: ["codex"] } });
+    expect(html).not.toContain('value="plugin"');
+    expect(html).not.toContain(">Plugin<");
+  });
+
+  it("redacts exported paths to project-relative, home-relative, or a fixed external marker", () => {
+    expect(displayPath("/Users/den/skill", "exported", "/Users/den")).toBe("~/skill");
+    expect(displayPath("/Users/den", "exported", "/Users/den")).toBe("~");
+    expect(displayPath("/work/proj/.agents/skills/demo", "exported", "/Users/den", "/work/proj")).toBe("./.agents/skills/demo");
+    expect(displayPath("/work/proj", "exported", "/Users/den", "/work/proj")).toBe(".");
+    expect(displayPath("/Users/denys/skill", "exported", "/Users/den")).toBe("(external path)");
+    expect(displayPath("/work/proj-other/x", "exported", "/Users/den", "/work/proj")).toBe("(external path)");
+    expect(displayPath("/home/alice/secret", "exported")).toBe("(external path)");
+    expect(displayPath("C:\\Users\\alice\\skill", "exported", "C:\\Users\\alice")).toBe("~/skill");
+    expect(displayPath("C:\\Users\\alice\\skill", "exported", "/Users/den")).toBe("(external path)");
+    expect(displayPath("\\\\server\\share\\dir", "exported")).toBe("(external path)");
+    expect(displayPath("/", "exported")).toBe("(external path)");
+    expect(displayPath("", "exported")).toBe("(path)");
+    expect(displayPath("/Users/alice/", "exported")).toBe("(path)");
+    expect(displayPath(".agents/skills/demo", "exported")).toBe(".agents/skills/demo");
+    // Served keeps the absolute location.
+    expect(displayPath("/Users/den/skill", "served", "/Users/den")).toBe("/Users/den/skill");
+  });
+
+  it("sanitizes absolute paths, configured prefixes and URL credentials in exported text", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    for (const raw of ["/Users/alice/secret", "/home/bob/x", "C:\\Users\\alice\\x", "\\\\server\\share\\x", "/"]) {
+      const out = sanitizeExportText(`evidence at ${raw} end`, ctx);
+      expect(out, raw).not.toContain(raw);
+      expect(out, raw).toContain("(external path)");
+    }
+    expect(sanitizeExportText("read /Users/den/proj/notes.txt", ctx)).toContain("~/proj/notes.txt");
+    expect(sanitizeExportText("read /work/proj/notes.txt", ctx)).toContain("./notes.txt");
+    const url = sanitizeExportText("from https://alice:secret@example.com/org/repo?token=abc", ctx);
+    expect(url).not.toContain("alice");
+    expect(url).not.toContain("secret");
+    expect(url).not.toContain("/org/repo");
+    expect(url).not.toContain("token");
+    expect(url).toContain("https://example.com");
+    expect(sanitizeExportText(".agents/skills/demo", ctx)).toBe(".agents/skills/demo");
+  });
+
+  it("redacts absolute paths after colons, commas and punctuation without touching relative labels or URLs", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    for (const [raw, expected] of [
+      ["owner:/Users/bob/private/token", "owner:(external path)"],
+      ["file:/home/bob/private", "file:(external path)"],
+      ["x:C:\\Users\\bob\\secret", "x:(external path)"],
+      ["repo:C:/Users/bob/secret.git", "repo:(external path)"],
+      ["\\\\server\\share\\secret.txt", "(external path)"],
+    ] as const) {
+      const out = sanitizeExportText(raw, ctx);
+      expect(out, raw).toBe(expected);
+    }
+    const list = sanitizeExportText("MIT, /Users/bob/private/token, C:\\Users\\bob\\secret, end", ctx);
+    expect(list).not.toMatch(/Users|bob|private|secret/);
+    expect(list).toContain("MIT, ");
+    expect(list).toBe("MIT, (external path)");
+    expect(sanitizeExportText("owner:C:\\Users\\bob\\secret", ctx)).toBe("owner:(external path)");
+    expect(sanitizeExportText("node:fs and .agents/skills/demo", ctx)).toBe("node:fs and .agents/skills/demo");
+    expect(sanitizeExportText("https://example.com", ctx)).toBe("https://example.com");
+    expect(sanitizeExportText("(see /Users/bob/private)", ctx)).not.toContain("bob");
+  });
+
+  it("redacts complete absolute paths with embedded spaces, punctuation and UNC slashes", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    const probes = [
+      ["//server/share/secret", "(external path)"],
+      ["/home/bob/My Project/secret", "(external path)"],
+      ["/home/bob/a,b/secret", "(external path)"],
+      ["/home/bob/a;b/secret", "(external path)"],
+      ["C:\\Users\\bob\\My Project\\secret", "(external path)"],
+      ["\\\\server\\share\\a,b\\secret", "(external path)"],
+    ] as const;
+    for (const [raw, expected] of probes) {
+      expect(sanitizeExportText(raw, ctx), raw).toBe(expected);
+      const withTail = sanitizeExportText("label: " + raw + " trailing words", ctx);
+      expect(withTail, raw).toBe("label: (external path)");
+      expect(withTail, raw).not.toContain("trailing");
+      expect(withTail, raw).not.toContain("secret");
+    }
+    expect(sanitizeExportText(".agents/skills/demo and ./a/demo.html", ctx)).toBe(".agents/skills/demo and ./a/demo.html");
+    expect(sanitizeExportText("https://example.com/a/b?q=1", ctx)).toBe("https://example.com");
+    expect(sanitizeExportText("https://alice:secret@example.com/private/path", ctx)).toBe("https://example.com");
   });
 
   it("links an artifact's alternate document where asked", () => {

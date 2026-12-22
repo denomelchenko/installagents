@@ -59,6 +59,11 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   ["catalog/served, filtered", catalogPage([entry], { mode: "served", filters: { values: { name: "de", kind: "skill" } } })],
   ["catalog/served, empty", catalogPage([], { mode: "served" })],
   ["artifact/exported", artifactPage(entry, trust, { mode: "exported" })],
+  ["overview/exported, journal included", overviewPage([row], "exported", true)],
+  ["installed/exported, journal included", installedPage([row], { mode: "exported", includeJournal: true })],
+  ["catalog/exported, journal included", catalogPage([entry], { mode: "exported", includeJournal: true })],
+  ["artifact/exported, journal included", artifactPage(entry, trust, { mode: "exported", includeJournal: true })],
+  ["404/exported", notFoundPage("exported")],
   ["artifact/served", artifactPage(entry, trust, { mode: "served", rows: [row] })],
   ["doctor/served, rows to repair", doctorPage([row], { mode: "served" })],
   ["doctor/served, nothing to repair", doctorPage([{ ...row, state: "copy" as const }], { mode: "served" })],
@@ -211,14 +216,34 @@ describe("the documents and the page map", () => {
     expect(site).toContain('"/journal.html"');
   });
 
-  // The feed is the first anchor after the wordmark in both modes, and every page carries it: a page
-  // that renders its own shell without the nav would be a page a reader cannot leave (contract §5.2).
-  it("puts the journal in every document's nav, first after the wordmark", () => {
-    for (const [name, html] of documents) {
-      const nav = /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
-      expect(nav, name).toContain('journal.html">Journal<');
-    }
-    const nav = /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(overviewPage([row], "served"))?.[1] ?? "";
+  // D10: the served console always carries the journal feed first after the wordmark. Exported
+  // pages carry it only when journal content was opted in; a default export is state-only.
+  it("puts the journal in served and journal-opted-in exported navs, and omits it from default exports", () => {
+    const navOf = (html: string): string => /<nav class="nav" aria-label="Primary">([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? "";
+    const withJournal = [
+      overviewPage([row], "served"),
+      installedPage([row], { mode: "served" }),
+      catalogPage([entry], { mode: "served" }),
+      artifactPage(entry, trust, { mode: "served" }),
+      doctorPage([row], { mode: "served" }),
+      journalPage([], { mode: "served" }),
+      journalPage([], { mode: "exported" }),
+      overviewPage([row], "exported", true),
+      installedPage([row], { mode: "exported", includeJournal: true }),
+      catalogPage([entry], { mode: "exported", includeJournal: true }),
+      artifactPage(entry, trust, { mode: "exported", includeJournal: true }),
+      notFoundPage("exported", true),
+    ];
+    for (const html of withJournal) expect(navOf(html)).toContain('journal.html">Journal<');
+    const withoutJournal = [
+      overviewPage([row], "exported"),
+      installedPage([row], { mode: "exported" }),
+      catalogPage([entry], { mode: "exported" }),
+      artifactPage(entry, trust, { mode: "exported" }),
+      notFoundPage("exported"),
+    ];
+    for (const html of withoutJournal) expect(navOf(html)).not.toContain("journal.html");
+    const nav = navOf(overviewPage([row], "served"));
     expect(nav.indexOf(">Journal<")).toBeGreaterThan(nav.indexOf(">installagents<"));
     expect(nav.indexOf(">Journal<")).toBeLessThan(nav.indexOf(">Catalog<"));
   });

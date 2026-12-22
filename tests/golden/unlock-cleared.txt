@@ -1,0 +1,6 @@
+$ installagents unlock
+--- stdout ---
+cleared the dead writer lock at $FIXTURE/unlock-cleared/home/.installagents/lock.json.writer
+--- stderr ---
+
+--- exit code: 0

@@ -1,5 +1,14 @@
 $ installagents install $FIXTURE/install-confirmed/demo-skill --target codex --confirm
 --- stdout ---
+plan: install skill demo-skill in user
+  targets: codex
+  destinations: $FIXTURE/install-confirmed/home/.agents/skills/demo-skill
+  source: $FIXTURE/install-confirmed/demo-skill
+  digest: 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569
+  force: false
+  replacement: absent -> dir (adapter codex, skill, before unhashed, after 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569)
+  summary: install skill demo-skill in user for codex
+  plan digest $PLAN_DIGEST
 installed demo-skill → codex (0bc32c58db24)
 --- stderr ---
 

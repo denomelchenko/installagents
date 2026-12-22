@@ -2,17 +2,16 @@ import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
-import { readMeta, readTree, StoreError, TREE_CEILING, treeDigest, type TreeFile } from "../../core/src/store.js";
+import { readMeta, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
-import { readScopeGrant, type Surface } from "../../core/src/state.js";
-import { askDoor, authorizeCommand, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed, type Allowed, type Refusal, type WriteRequest } from "../../core/src/authorise.js";
-import { canonical, type Grant } from "../../core/src/grant.js";
+import { canonicalPath, stateRoot, type Surface } from "../../core/src/state.js";
+import { canonical, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
-import { appendEvent } from "../../core/src/journal.js";
-import { stateRoot } from "../../core/src/state.js";
-import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, resolveRemoveTargets, verify } from "../../core/src/usecases.js";
+import { appendEventLocked, MAX_TARGET_COUNT } from "../../core/src/journal.js";
+import { previewLaunch } from "../../core/src/authorise.js";
+import { diagnose, installArtifact, installServer, list, planDigest, planUpdate, readRoots, RECOVERED_NOTE, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -20,7 +19,9 @@ export type ToolName =
 
 export interface ToolSpec { name: ToolName; description: string }
 export interface ToolResult { ok: boolean; exit: number; data: unknown; lines: string[] }
-export interface HubDeps { home: string; projectRoot: string }
+export interface HubDeps { home: string; projectRoot: string; approveOs?: OsApprover }
+
+const INSTALLED_LOCK_NOTE = "note: installed lock only; source catalog/search not implemented; hub_install requires an existing local dir + explicit targets";
 
 /** Four independent axes; never collapsed into one badge (spec §3, design/r-trust.md). */
 export interface TrustAxes {
@@ -31,21 +32,65 @@ export interface TrustAxes {
 }
 
 export const TOOLS: ToolSpec[] = [
-  { name: "hub_search", description: "Call this when the user asks for a capability you do not have yet: it searches the local hub catalog for a skill or MCP server that covers the ask." },
-  { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use." },
-  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it into the harness's own skill directory and records a lock entry. It writes the user root unless `project` is true, which writes the project root." },
-  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record. `targets` names the harnesses to take the artifact back from; without it, every harness the lock names loses its copy." },
-  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes." },
+  { name: "hub_search", description: "Call this to look up an installed artifact by name: it searches the installed lock only, not a source catalog. The data array lists matching entries; the lines carry a note about that limit." },
+  { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use. It reads the installed lock only." },
+  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it from an existing local directory into the harness directories named by the required `target` argument and records a lock entry. It writes the user root unless `project` is true, which writes the project root. Every write asks for native OS approval at call time showing the plan digest; there are no persistent grants, and `force` is not accepted." },
+  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record. `targets` names the harnesses to take the artifact back from; without it, every harness the lock names loses its copy. Every affected root is planned first and one native OS approval prompt is asked at call time for the aggregate plan digest; there are no persistent grants, and `force` is not accepted." },
+  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes. Optional targets add harnesses without dropping the recorded ones, in every root that holds the name. Moving roots ask for native OS approval once at call time; there are no persistent grants, and `force` is not accepted." },
   { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files." },
   { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted." },
   { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply." },
-  { name: "hub_repair", description: "Call this when verify or doctor reported drift or missing files you want put back: it rebuilds the installed copy from the hub's record. It refuses a destination holding files the hub never wrote; that replacement needs the CLI --force, which a tool call cannot give." },
+  { name: "hub_repair", description: "Call this when verify or doctor reported drift or missing files you want put back: it rebuilds the installed copy from the hub's record. Every repair asks for native OS approval at call time showing the plan digest; there are no persistent grants. It refuses a destination holding files the hub never wrote; that replacement needs the CLI --force, and `force` is not accepted by a tool call." },
 ];
+
+type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
+const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
+
+/** The sentence a refused OS dialog answers with; every reason fails closed and applies no new changes. */
+function osDeniedLine(reason: Extract<OsApprovalDecision, { approved: false }>["reason"]): string {
+  const sentences: Record<typeof reason, string> = {
+    cancelled: "OS approval was cancelled; no new changes were applied",
+    timeout: "OS approval timed out; no new changes were applied",
+    unavailable: "OS approval is unavailable; no new changes were applied",
+    error: "OS approval failed; no new changes were applied",
+  };
+  return sentences[reason];
+}
+
+/** The native OS dialog's request for one planned transaction: summary, full digest and bounded detail. */
+function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, includeRecoveredNote = true): OsApprovalRequest {
+  return {
+    verb: plan.verb,
+    name: plan.name,
+    scope: plan.scope,
+    digest: plan.planDigest,
+    summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
+    detail: [
+      ...(includeRecoveredNote && plan.recovered ? [RECOVERED_NOTE] : []),
+      `targets: ${plan.targets.join(", ") || "none"}`,
+      `destinations: ${plan.destinations.join(", ") || "none"}`,
+      `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
+      ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
+      `force: ${plan.force}`,
+      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+    ],
+  };
+}
 
 export function createHubTools(deps: HubDeps) {
   // A3.3 §1: the surface every use case below answers from, filled once. A tool call has nothing else
   // to say who wrote the line, so `by` is set here and the journal records `mcp` for every verb.
-  const surface: Surface = { ...deps, by: "mcp" };
+  const surface: Surface = { home: deps.home, projectRoot: deps.projectRoot, by: "mcp" };
+  const approveOs = deps.approveOs ?? requestOsApproval;
+  const askOs = async (request: OsApprovalRequest): Promise<OsApprovalDecision> => {
+    try {
+      return await approveOs(request);
+    } catch {
+      return { approved: false, reason: "error" };
+    }
+  };
+  const journalRefusal = (scope: Scope, name: string, targets: readonly string[]): Promise<unknown> =>
+    appendEventLocked(surface, scope, { verb: "refusal", name, targets: [...targets] });
   const stateDir = (scope: Scope): string => stateRoot(surface, scope);
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
@@ -55,7 +100,7 @@ export function createHubTools(deps: HubDeps) {
   /**
    * The entries a name has, one per physical root: with `home === projectRoot` both scopes read one
    * lock file, and a second copy of the entry would ask a second door — and drive a second write —
-   * for a tree the first one already covered.
+   * for a tree the first one already covered. One OS prompt binds all physical roots that remain.
    */
   /**
    * D-49: only the manifest decides where an entry lands and what shape it is, so it is read alone —
@@ -89,8 +134,10 @@ export function createHubTools(deps: HubDeps) {
     const seen = new Set<string>();
     return scopes("all").flatMap((s) => {
       const dir = stateDir(s);
-      if (seen.has(dir)) return [];
-      seen.add(dir);
+      // One physical root is one directory, whichever spelling of home or project names it.
+      const physical = canonicalPath(dir);
+      if (seen.has(physical)) return [];
+      seen.add(physical);
       return entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry }));
     });
   };
@@ -103,102 +150,64 @@ export function createHubTools(deps: HubDeps) {
     return null;
   };
   const trustFor = (entry: LockEntry): TrustAxes => axesFor(metaFor(entry.digest), entry, `${entry.ref}${entry.commit ? ` (${entry.commit.slice(0, 12)})` : ""}`);
-  /** The grant that authorises a write in the scope the write lands in; a damaged one throws. */
-  const grantAt = (scope: Scope = "user") => readScopeGrant(surface, scope);
-  /**
-   * The destinations a write would touch in one root, which is what the refusal names.
-   * The scope defaults to the user root so a caller that does not pass one keeps its old meaning,
-   * but a project write must pass it: a preview that named home for a project install would certify
-   * a change in a different tree from the one the write lands in.
-   */
-  const destinationsFor = (name: string, ids: readonly string[], kind?: LockEntry["kind"], scope: Scope = "user"): string[] =>
-    [...new Set(ids)].flatMap((id) => {
-      const adapter = adapterById(id);
-      if (!adapter) return [];
-      if (kind === "mcp_server") {
-        const site = adapter.config?.(scope, { home: deps.home, projectRoot: deps.projectRoot });
-        return site ? [site.file] : [];
-      }
-      return adapter.targets(scope, { home: deps.home, projectRoot: deps.projectRoot }).map((t) => join(t.base, name));
-    });
-
   /**
    * A3.6/A3.6a: the use case's own `Decision`, or — when it throws before its inner `try` — the
-   * sentence in the same shape a refusal takes. The CLI's `main` catch printed that text through
-   * `deps.out`, which the tool collected into `lines`; calling the use case directly has to keep both
-   * fields. Both write use cases come through here — the directory copy and the registration — so no
-   * surface builds argv for either.
+   * sentence in the same shape a refusal takes. Only the codes the hub phrases become a refusal;
+   * anything else is a defect and belongs to the top-level caller.
    */
-  async function installInside(
-    answer: Allowed,
-    decide: () => Promise<{ code: number; lines: string[] }>,
-  ): Promise<{ code: number; lines: string[] } | { refusal: number; message: string }> {
+  async function safe(decide: () => Promise<Decision>): Promise<Decision> {
     try {
-      return await writeAllowed(answer, decide);
+      return await decide();
     } catch (error) {
-      // Only the six the hub phrases become a refusal; anything else is a defect and belongs to the
-      // caller, which is what the CLI's main catch does with it (S1.14).
       const code = exitFor(error);
       if (code === null) throw error;
-      return { refusal: code, message: (error as Error).message };
+      return { code, lines: [(error as Error).message] };
     }
   }
 
-  // D-130 (F6): a no-grant preview refusal speaks in lines like the CLI does - the preview
-  // head naming the destinations, then the authorize tail - instead of an empty channel
-  // with the payload only in data. The dialect stays in core (previewLines); the sentence
-  // after the head is the refusalLinesFor tail a tool surface keeps, minus rerun-with-confirm.
-  // D-133 (C-4): when the door refused on a grant axis, the CLI prints its grant-refused reason
-  // line between the head and the authorize tail; the tool surface keeps that line too, built by
-  // refusalLinesFor itself so the sentence cannot drift (the nothing-written middle line is the
-  // CLI rerun-with-confirm sentence, which a tool surface does not print).
-  const previewRefusalLines = (refusal: Refusal, grant: Grant | null, fill: { source?: string } = {}): string[] => [
-    previewLines(refusal.preview)[0]!,
-    ...refusalLinesFor(refusal, grant, "", deps.projectRoot, fill).filter((line) => line.length > 0),
-  ];
-
   async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
     const lines: string[] = [];
-    // D-33: refusal is the floor and a grant is the only authority. The caller is the agent, so an
-    // argument it sends cannot be the confirmation; a person confirms at the CLI, or grants here.
+    // Writes are authorised only by the native OS dialog asked at call time. A wire argument is
+    // never approval, and force is never taken from the call.
     switch (name) {
       case "hub_search": {
         const q = String(args["query"] ?? "").toLowerCase();
         const found = entries().filter((e) => e.name.toLowerCase().includes(q)).map((e) => ({ name: e.name, kind: e.kind, digest: e.digest, installedFor: e.targets }));
-        return { ok: true, exit: EXIT.clean, data: found, lines };
+        return { ok: true, exit: EXIT.clean, data: found, lines: [INSTALLED_LOCK_NOTE] };
       }
       case "hub_inspect": {
         const entry = entries().find((e) => e.name === args["name"]);
         return entry
-          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, surface, readRoots(surface), "all").data.filter((r) => r.name === entry.name) }, lines }
-          : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines: [`no such artifact: ${String(args["name"])}`] };
+          ? { ok: true, exit: EXIT.clean, data: { entry, trust: trustFor(entry), rows: list(adapters, surface, readRoots(surface), "all").data.filter((r) => r.name === entry.name) }, lines: [INSTALLED_LOCK_NOTE] }
+          : { ok: false, exit: EXIT.missing, data: { error: `no such artifact: ${String(args["name"])}` }, lines: [`no such artifact: ${String(args["name"])}`, INSTALLED_LOCK_NOTE] };
       }
       case "hub_install": {
         const dir = String(args["path"] ?? "");
         // D-136: a file (or a missing path) answers the CLI's sentence, not an ENOTDIR from the tree read.
         if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { ok: false, exit: EXIT.needsHuman, data: { error: "install requires an existing directory" }, lines: ["install requires an existing directory"] };
-        const targets = String(args["target"] ?? "");
+        const targets = typeof args["target"] === "string" ? args["target"] : "";
         const ids = [...new Set(targets.split(",").map((s) => s.trim()).filter(Boolean))];  // D-146: one harness once, in preview, journal and success alike
         // S1.12: the caller names the harness; a default would write into one nobody named.
         if (!ids.length) {
           const error = `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
           return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
+        if (ids.length > MAX_TARGET_COUNT) {
+          const error = `hub_install accepts at most ${MAX_TARGET_COUNT} targets; got ${ids.length}`;
+          return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+        }
         const unknown = ids.filter((id) => !adapterById(id));
         if (unknown.length) {
-          // D-137: name only the first unknown harness, as the CLI does; joining every one answered a
-          // different sentence for the same call.
+          // D-137: name only the first unknown harness, as the CLI does.
           const error = `unknown harness: ${unknown[0]}`;
           return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
-        // D-20: one name lives in one root. A second entry with the same name is deleted by the same
-        // `hub_remove` call as the first, so an install into the other root is refused and named.
-        // A directory that is both roots shares one lock, so there the reinstall is the same root.
+        // D-20: one name lives in one root.
         const elsewhere = scopes("all").find(
-          (s) => s !== scope && stateDir(s) !== stateDir(scope) && entries(s).some((e) => e.name === name),
+          (s) => s !== scope && canonicalPath(stateDir(s)) !== canonicalPath(stateDir(scope)) && entries(s).some((e) => e.name === name),
         );
         if (elsewhere) {
           return {
@@ -220,82 +229,157 @@ export function createHubTools(deps: HubDeps) {
             }
           }
         }
-        // S1.5: the preview says what the call puts down. A skill is its tree, read here with the one
-        // ceiling; an mcp_server is its launch, which is the manifest's payload and not the tree's.
-        const tree = artifact.server ? [] : readTree(dir, TREE_CEILING);
-        const content = artifact.server ? previewLaunch(artifact.server) : { tree: previewTree(tree, treeDigest(tree)) };
-        const answer = askDoor({ verb: "install", name, scope, destinations: destinationsFor(name, ids, artifact.kind, scope), source: canonical(dir), targets: ids, ...content }, { confirmed: false, grant: grantAt(scope) });
-        if (!answer.allowed) {
-          // A tool surface has no terminal, so the line the CLI would print comes back as a field, on
-          // every axis a grant can refuse on, not only the missing one (S1.14). The project root
-          // travels with the command, because a project grant is filed under the directory it runs in.
-          const authorize = authorizeCommand(answer.preview, { projectRoot: deps.projectRoot });
-          // The CLI writes this line inside the use case's own door; a tool that stops at its outer
-          // door writes it here, or the trail would say the hub is never refused over MCP.
-          appendEvent(surface, scope, { verb: "refusal", name, targets: ids });
-          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: answer.reason, preview: { path: dir, target: ids.join(","), ...answer.preview }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(answer, grantAt(scope)) };
+        // Plan only first: nothing is written and no OS dialog is shown until the plan exists.
+        const planInstall = async (): Promise<{ decision: Decision; server?: ReturnType<typeof readArtifact>["server"] }> => {
+          const fresh = manifestOf(dir);
+          if ("message" in fresh) return { decision: { code: EXIT.needsHuman, lines: [fresh.message] } };
+          const server = fresh.artifact.server;
+          const decision = await safe(() => server
+            ? installServer(adapters, surface, scope, { name, dir, server, targets: ids, approved: false, force: false, planOnly: true })
+            : installArtifact(adapters, surface, scope, { dir, name, targets: ids, approved: false, force: false, planOnly: true }));
+          // Core returns the launch parsed from the same snapshot as the planned digest.
+          return { decision, ...(decision.server ? { server: decision.server } : {}) };
+        };
+        const planned = await planInstall();
+        const planDecision = planned.decision;
+        const plan = planDecision.plan;
+        if (planDecision.code !== EXIT.clean || !plan) {
+          return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `install exited ${planDecision.code}` }, lines: planDecision.lines };
         }
-        // A3.6/A3.6a: both write use cases are called here, so no surface builds argv. The writer lock
-        // and the undo of a failed write live inside them, and each one's own door re-asks with the
-        // grant this one just answered — `confirmed: false`, because the agent's call is not the
-        // person's confirmation (D-33): the grant is the authority, and the "authorised by grant" line
-        // is only printed when the use case asks, as `hub_remove` does. A registration is a
-        // transaction of its own (`installServer`) — a config entry, not a copied tree.
-        // The agent's boolean is not a person's confirmation (D-33), so `force` is never taken from
-        // the call: a wire argument would make an overwrite of the person's files an agent decision.
-        const server = artifact.server;
-        const decision = await installInside(answer, () => server
-          ? installServer(adapters, surface, scope, { name, dir, server, targets: ids, confirmed: false })
-          : installArtifact(adapters, surface, scope, { dir, name, targets: ids, confirmed: false, force: false }));
-        if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir)));
+        if (!verdict.approved) {
+          await journalRefusal(scope, name, ids);
+          // S1.5: keep the launch in the preview, with env values reduced to byte lengths.
+          const launch = planned.server ? previewLaunch(planned.server) : {};
+          return {
+            ok: false,
+            exit: EXIT.needsHuman,
+            data: {
+              needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason,
+              preview: { path: dir, target: ids.join(","), ...plan, ...launch }, planDigest: plan.planDigest,
+            },
+            lines: [...planDecision.lines, osDeniedLine(verdict.reason)],
+          };
+        }
+        // After the person-approved dialog, plan again and bind execution to the exact digest shown.
+        const fresh = await planInstall();
+        const freshDecision = fresh.decision;
+        if (freshDecision.code !== EXIT.clean || !freshDecision.plan) {
+          await journalRefusal(scope, name, ids);
+          return { ok: false, exit: freshDecision.code, data: { error: freshDecision.lines.join("; ") || `install exited ${freshDecision.code}`, name, scope, needsConfirmation: freshDecision.needsConfirmation === true }, lines: freshDecision.lines };
+        }
+        if (freshDecision.plan.planDigest !== plan.planDigest) {
+          await journalRefusal(scope, name, ids);
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: { needsConfirmation: true, reason: "not-confirmed", error: PLAN_CHANGED, preview: { path: dir, target: ids.join(","), ...freshDecision.plan }, planDigest: freshDecision.plan.planDigest },
+            lines: [PLAN_CHANGED],
+          };
+        }
+        const decision = await safe(() => fresh.server
+          ? installServer(adapters, surface, scope, { name, dir, server: fresh.server, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest })
+          : installArtifact(adapters, surface, scope, { dir, name, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
           ? { ok: true, exit: decision.code, data: { installed: dir, targets: ids.join(","), scope }, lines }
-          // D-134: data.error carries the worded refusal lines, as hub_verify/hub_doctor join theirs,
-          // never a bare `install exited N` beside the sentence that explains it.
+          // D-134: data.error carries the worded refusal lines, never a bare `install exited N`.
           : { ok: false, exit: decision.code, data: { error: lines.join("; ") || `install exited ${decision.code}` }, lines };
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
-        // A name can live in either lock — `hub_update` already searches both — so a remove that
-        // read only the user root answered "not ours" about an entry `hub_list` had just shown.
         const found = foundFor(name);
         // D-124 (F7): the CLI remove answers exit 5 with this sentence for a name the lock does not know.
         if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
-        // S1.8: one answer per root that holds the artifact, in the order the roots are read, and no
-        // removal until every one of them is `Allowed` — a grant for the user root is not a grant to
-        // delete the project copy, and a refusal in the second root leaves the first intact.
-        const answers = new Map<Scope, Allowed>();
-        for (const { scope, entry } of found) {
-          // D-135: a named target outside the lock entry refuses here with the core sentence, before
-          // the door previews a removal of harnesses the entry never named. Core `remove` checks the
-          // same intersection after its door; a no-grant call stops at this door first.
-          // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
-          const askedRaw = args["targets"] as string[] | undefined;
-          const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
-          const plan = resolveRemoveTargets(adapters, surface, scope, name, entry, asked.length ? asked : undefined);
-          if (!plan.ok) {
-            const sentence = plan.lines.join("; ");
-            return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name, scope }, lines: plan.lines };
-          }
-          const { effective, destinations } = plan;
-          const door = askDoor({ verb: "remove", name, scope, destinations, targets: effective }, { confirmed: false, grant: grantAt(scope) });
-          if (!door.allowed) {
-            // remove names no source, so the command names the one the entry came from.
-            const authorize = authorizeCommand(door.preview, { source: canonical(entry.ref), projectRoot: deps.projectRoot });
-            appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, scope }, ...(authorize ? { authorize } : {}) }, lines: [...plan.lines, ...previewRefusalLines(door, grantAt(scope), { source: canonical(entry.ref) })] };
-          }
-          answers.set(scope, door);
-        }
+        // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
+        const askedRaw = args["targets"] as string[] | undefined;
+        const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
+        // Plan every physical root before any dialog: a failure in any root refuses with no prompt and no journal.
+        const planned: { scope: Scope; plan: Plan; lines: string[] }[] = [];
         for (const { scope } of found) {
-          // A3.1/A3.6: the verb is a core use case, so the tool calls it instead of building argv
-          // (D-9). Its own door re-asks with the same grant, which is what prints the authorising line.
-          const answer = await writeAllowed(answers.get(scope)!, () => remove(adapters, surface, scope, { name, confirmed: false, force: false, ...((() => { const a = args["targets"] as string[] | undefined; const n = Array.isArray(a) ? [...new Set(a.map((s) => String(s).trim()).filter(Boolean))] : []; return n.length ? { targets: n } : {}; })()) }));
-          lines.push(...answer.lines);
-          if (answer.code !== EXIT.clean) return { ok: false, exit: answer.code, data: { error: lines.join("; ") || `remove exited ${answer.code}`, name, scope }, lines };
+          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: false, force: false, planOnly: true, ...(asked.length ? { targets: asked } : {}) }));
+          if (decision.code !== EXIT.clean || !decision.plan) {
+            return { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `remove exited ${decision.code}`, name, scope }, lines: decision.lines };
+          }
+          planned.push({ scope, plan: decision.plan, lines: decision.lines });
         }
-        return { ok: true, exit: EXIT.clean, data: { name, scopes: found.map((f) => f.scope) }, lines };
+        const aggregate = planDigest({ verb: "remove", name, plans: planned.map((p) => ({ scope: p.scope, planDigest: p.plan.planDigest })) });
+        const osScope: Scope | "all" = planned.length > 1 ? "all" : planned[0]!.scope;
+        const unionTargets = [...new Set(planned.flatMap((p) => p.plan.targets))];
+        const unionDestinations = [...new Set(planned.flatMap((p) => p.plan.destinations))];
+        const preview = {
+          verb: "remove" as const, name, scope: osScope, targets: unionTargets, destinations: unionDestinations,
+          plans: planned.map((p) => ({ ...p.plan, scope: p.scope })),
+        };
+        const verdict = await askOs({
+          verb: "remove", name, scope: osScope, digest: aggregate,
+          summary: `remove ${planned[0]!.plan.kind} ${name} in ${osScope}`,
+          detail: [
+            ...(planned.some((p) => p.plan.recovered) ? [RECOVERED_NOTE] : []),
+            `targets: ${unionTargets.join(", ") || "none"}`,
+            `destinations: ${unionDestinations.join(", ") || "none"}`,
+            ...planned.flatMap((p) => [
+              `scope ${p.scope}: plan digest ${p.plan.planDigest}`,
+              `scope ${p.scope} targets: ${p.plan.targets.join(", ") || "none"}`,
+              `scope ${p.scope} destinations: ${p.plan.destinations.join(", ") || "none"}`,
+            ]),
+          ],
+        });
+        if (!verdict.approved) {
+          for (const p of planned) await journalRefusal(p.scope, name, p.plan.targets);
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: osScope, preview, planDigest: aggregate },
+            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict.reason)],
+          };
+        }
+        // Re-plan every root after approval and require every digest to match before executing ANY.
+        const fresh: { scope: Scope; decision: Decision }[] = [];
+        for (const p of planned) {
+          const decision = await safe(() => remove(adapters, surface, p.scope, { name, approved: false, force: false, planOnly: true, ...(asked.length ? { targets: asked } : {}) }));
+          fresh.push({ scope: p.scope, decision });
+        }
+        const failedIndex = fresh.findIndex((f) => f.decision.code !== EXIT.clean || !f.decision.plan);
+        if (failedIndex >= 0) {
+          for (const p of planned) await journalRefusal(p.scope, name, p.plan.targets);
+          const bad = fresh[failedIndex]!;
+          return {
+            ok: false, exit: bad.decision.code,
+            data: { error: bad.decision.lines.join("; ") || `remove exited ${bad.decision.code}`, needsConfirmation: bad.decision.needsConfirmation === true, name, scope: bad.scope },
+            lines: bad.decision.lines,
+          };
+        }
+        const freshPlans = fresh.map((f, i) => ({ ...f.decision.plan!, scope: planned[i]!.scope }));
+        const differs = freshPlans.some((plan, i) => plan.planDigest !== planned[i]!.plan.planDigest);
+        if (differs) {
+          for (const [i, p] of planned.entries()) await journalRefusal(p.scope, name, freshPlans[i]!.targets);
+          const freshTargets = [...new Set(freshPlans.flatMap((p) => p.targets))];
+          const freshDestinations = [...new Set(freshPlans.flatMap((p) => p.destinations))];
+          const freshAggregate = planDigest({ verb: "remove", name, plans: freshPlans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) });
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: {
+              needsConfirmation: true, reason: "not-confirmed", error: PLAN_CHANGED, name, scope: osScope,
+              preview: { verb: "remove", name, scope: osScope, targets: freshTargets, destinations: freshDestinations, plans: freshPlans },
+              planDigest: freshAggregate,
+            },
+            lines: [PLAN_CHANGED],
+          };
+        }
+        const completed: Scope[] = [];
+        for (let i = 0; i < planned.length; i++) {
+          const scope = planned[i]!.scope;
+          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked.length ? { targets: asked } : {}) }));
+          lines.push(...decision.lines);
+          if (decision.code !== EXIT.clean) {
+            return {
+              ok: false, exit: decision.code,
+              data: { error: lines.join("; ") || `remove exited ${decision.code}`, name, scope, completed, pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}) },
+              lines,
+            };
+          }
+          completed.push(scope);
+        }
+        return { ok: true, exit: EXIT.clean, data: { name, scopes: planned.map((p) => p.scope) }, lines };
       }
       case "hub_repair": {
         const name = String(args["name"] ?? "");
@@ -312,89 +396,221 @@ export function createHubTools(deps: HubDeps) {
           return { ok: false, exit: EXIT.needsHuman, data: { error, name, scope, foundScopes: found.map((f) => f.scope) }, lines: [error] };
         }
         const target = named ?? found[0]!;
-        // D-33: confirmed and force are never taken from the call — a wire argument is not the
-        // person's confirmation. A foreign destination refuses here, and the refusal names the
-        // CLI --force the person alone can give.
-        const decision = await repair(adapters, surface, target.scope, { name, confirmed: false, force: false });
+        // Plan only: a drift, manifest or casing refusal answers before any OS dialog is shown.
+        const planDecision = await safe(() => repair(adapters, surface, target.scope, { name, approved: false, force: false, planOnly: true }));
+        const plan = planDecision.plan;
+        if (planDecision.code !== EXIT.clean || !plan) {
+          // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
+          return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
+        }
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref)));
+        if (!verdict.approved) {
+          await journalRefusal(target.scope, name, plan.targets);
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: target.scope, preview: { ...plan }, planDigest: plan.planDigest },
+            lines: [...planDecision.lines, osDeniedLine(verdict.reason)],
+          };
+        }
+        const fresh = await safe(() => repair(adapters, surface, target.scope, { name, approved: false, force: false, planOnly: true }));
+        if (fresh.code !== EXIT.clean || !fresh.plan) {
+          await journalRefusal(target.scope, name, plan.targets);
+          return { ok: false, exit: fresh.code, data: { error: fresh.lines.join("; ") || `repair exited ${fresh.code}`, needsConfirmation: fresh.needsConfirmation === true, name, scope: target.scope }, lines: fresh.lines };
+        }
+        if (fresh.plan.planDigest !== plan.planDigest) {
+          await journalRefusal(target.scope, name, plan.targets);
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: { needsConfirmation: true, reason: "not-confirmed", error: PLAN_CHANGED, name, scope: target.scope, preview: { ...fresh.plan }, planDigest: fresh.plan.planDigest },
+            lines: [PLAN_CHANGED],
+          };
+        }
+        const decision = await safe(() => repair(adapters, surface, target.scope, { name, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
           ? { ok: true, exit: decision.code, data: { repaired: name, scope: target.scope }, lines }
-          // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           : { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `repair exited ${decision.code}`, needsConfirmation: decision.needsConfirmation === true, name, scope: target.scope }, lines };
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
-        // A name can live in both locks now; reinstall into each root that holds it, so an update
-        // never writes a project artifact into the caller's home.
         const found = foundFor(name);
-        // D-124 (F7): as in hub_remove, an unknown name mirrors the CLI exit 5 and sentence.
         if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
-        // S1.7's protection is the `--name` handed to the install below, not a comparison here: the
-        // entry's own ref IS the artifact it names, whatever its directory is called. D-102: the
-        // basename guard refused every artifact installed with `install --name`, so it could never be
-        // updated at all.
-        // Decision 16: the new digest is read from the source the entry's ref points at, before
-        // anything is written, so an unchanged tree is answered rather than reinstalled.
-        // D-124 (F4): a deleted or unreadable ref refuses here, naming the entry
-        // itself, never the raw StoreError the top-level catch answers with lines=[].
-        const plan: { scope: Scope; entry: LockEntry; from: string; to: string }[] = [];
-        for (const { scope, entry } of found) {
-          try {
-            plan.push({ scope, entry, from: entry.digest, to: treeDigest(readTree(entry.ref, TREE_CEILING)) });
-          } catch (error) {
-            if (!(error instanceof StoreError)) throw error;
-            const cause = error.message.match(/: ([A-Z][A-Z0-9_]*)$/)?.[1] ?? error.message;
-            const sentence = "cannot update " + entry.name + ": the source at " + entry.ref + " cannot be read (" + cause + ")";
-            return { ok: false, exit: EXIT.needsHuman, data: { error: sentence, name: entry.name, scope }, lines: [sentence] };
-          }
-        }
-        const from = plan.map((p) => p.from);
-        const to = plan.map((p) => p.to);
-        const unchanged = plan.every((p) => p.to === p.from);
-        if (unchanged) return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
-        // S1.12: an entry that names no harness has nothing to update into, and a guess would be a
-        // write into a harness nobody named.
-        const untargeted = plan.find((p) => p.entry.targets.length === 0);
-        if (untargeted) {
-          const error = `hub_update needs the harnesses ${untargeted.entry.name} was installed for, and the lock names none; the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
+        const rawTargets = args["targets"];
+        if (rawTargets !== undefined && (!Array.isArray(rawTargets) || rawTargets.some((t) => typeof t !== "string"))) {
+          const error = "update targets must be an array of harness ids";
           return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
-        // D-33: the grant is read from the root each write lands in, so a project entry is not
-        // judged against the user root's grant — and one root's refusal does not stop the other.
-        const moving = plan.filter((p) => p.to !== p.from);
-        const doors: Allowed[] = [];
-        for (const p of moving) {
-          // The source axis is the entry's own ref, canonical: an update reads that tree, so it is
-          // the path a grant has to cover.
-          const door = askDoor({ verb: "update", name, scope: p.scope, destinations: destinationsFor(name, p.entry.targets, p.entry.kind, p.scope), source: canonical(p.entry.ref), targets: p.entry.targets }, { confirmed: false, grant: grantAt(p.scope) });
-          if (!door.allowed) {
-            // The same refusal `hub_install` gives: the door's own preview, which names the
-            // destinations, plus the digests this move takes the entry from and to.
-            const authorize = authorizeCommand(door.preview, { projectRoot: deps.projectRoot });
-            appendEvent(surface, p.scope, { verb: "refusal", name, targets: p.entry.targets });
-            return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: door.reason, preview: { ...door.preview, from, to }, ...(authorize ? { authorize } : {}) }, lines: previewRefusalLines(door, grantAt(p.scope)) };
+        const requested = rawTargets as string[] | undefined;
+        if (requested !== undefined) {
+          if (!requested.length) {
+            const error = "update needs at least one harness target";
+            return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
           }
-          doors.push(door);
+          for (const id of requested) {
+            if (!id.trim()) {
+              const error = "update targets must be non-empty harness ids";
+              return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+            }
+            if (requested.indexOf(id) !== requested.lastIndexOf(id)) {
+              const error = `duplicate target: ${id}`;
+              return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+            }
+            if (!adapters.some((a) => a.id === id)) {
+              const error = `unknown harness: ${id}`;
+              return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
+            }
+          }
         }
-        for (const [i, p] of moving.entries()) {
-          // S1.7: the entry's own name, never the ref's basename — `install` would otherwise create a
-          // second entry called `secret` and leave `notes` where it was. A name the lock already holds
-          // as another kind is `install`'s own conflict answer (exit 2).
-          // A3.6/A3.6a: both write use cases are called here, so the tool builds no argv. D-108: the
-          // lock field says what the last install was; the ref says what it is now. A ref that became
-          // an `mcp_server` is a registration, and one whose manifest no longer parses is a refusal
-          // rather than a silent reinstall as a skill.
-          const read = manifestOf(p.entry.ref);
-          if ("message" in read) return { ok: false, exit: EXIT.needsHuman, data: { error: [...lines, read.message].join("; "), name: p.entry.name, scope: p.scope }, lines: [...lines, read.message] };
-          const server = read.artifact.server;
-          const decision = await installInside(doors[i]!, () => server
-            ? installServer(adapters, surface, p.scope, { name: p.entry.name, dir: p.entry.ref, server, targets: p.entry.targets, confirmed: false, verb: "update" })
-            : installArtifact(adapters, surface, p.scope, { dir: p.entry.ref, name: p.entry.name, targets: p.entry.targets, confirmed: false, force: false, verb: "update" }));
-          if ("refusal" in decision) return { ok: false, exit: decision.refusal, data: { error: decision.message }, lines: [...lines, decision.message] };
+        type Moving = { scope: Scope; unchanged: false; plan: Plan; update: UpdateOutcome; lines: string[] };
+        type Still = { scope: Scope; unchanged: true; outcome: UpdateOutcome; lines: string[] };
+        type PlannedUpdate = Moving | Still;
+        const updateRequest = (scope: Scope): { name: string; targets?: readonly string[]; approved: boolean; force: boolean } =>
+          ({ name, ...(requested !== undefined ? { targets: requested } : {}), approved: false, force: false });
+        // Plan every physical root first; unchanged roots need no dialog, and any failure refuses before writes.
+        const planned: PlannedUpdate[] = [];
+        for (let i = 0; i < found.length; i++) {
+          const scope = found[i]!.scope;
+          const decision = await safe(() => planUpdate(adapters, surface, scope, updateRequest(scope)));
+          if (decision.code !== EXIT.clean || !decision.update || (!decision.update.unchanged && !decision.plan)) {
+            return {
+              ok: false, exit: decision.code,
+              data: { error: decision.lines.join("; ") || `update exited ${decision.code}`, name, scope, completed: [], pending: found.slice(i).map((f) => f.scope) },
+              lines: decision.lines,
+            };
+          }
+          if (decision.update.unchanged) planned.push({ scope, unchanged: true, outcome: decision.update, lines: decision.lines });
+          else planned.push({ scope, unchanged: false, plan: decision.plan!, update: decision.update, lines: decision.lines });
+        }
+        const moving = planned.filter((p): p is Moving => !p.unchanged);
+        const from = planned.map((p) => (p.unchanged ? p.outcome.from : p.update.from));
+        const to = planned.map((p) => (p.unchanged ? p.outcome.to : p.update.to));
+        // All-unchanged is a clean read-only no-op: no OS dialog and no writes.
+        if (!moving.length) {
+          return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged: true }, lines: planned.flatMap((p) => p.lines) };
+        }
+        const osScope: Scope | "all" = found.length > 1 ? "all" : moving[0]!.scope;
+        const aggregate = planDigest({ verb: "update", name, plans: moving.map((m) => ({ scope: m.scope, planDigest: m.plan.planDigest })) });
+        const preview = {
+          verb: "update" as const, name, scope: osScope,
+          destinations: [...new Set(planned.flatMap((p) => (p.unchanged ? [] : p.plan.destinations)))],
+          targets: [...new Set(planned.flatMap((p) => (p.unchanged ? [] : p.plan.targets)))],
+          from, to,
+          plans: moving.map((m) => ({ ...m.plan, scope: m.scope })),
+        };
+        const verdict = await askOs({
+          verb: "update", name, scope: osScope, digest: aggregate,
+          summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
+          detail: [
+            ...(moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
+            `targets: ${preview.targets.join(", ") || "none"}`,
+            `destinations: ${preview.destinations.join(", ") || "none"}`,
+            `from: ${from.join(", ") || "absent"}`,
+            `to: ${to.join(", ") || "absent"}`,
+            ...moving.flatMap((m) => [
+              `scope ${m.scope}: plan digest ${m.plan.planDigest}`,
+              ...(osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref), false).detail ?? []).map((line) => `scope ${m.scope} ${line}`),
+            ]),
+          ],
+        });
+        if (!verdict.approved) {
+          for (const m of moving) await journalRefusal(m.scope, name, m.plan.targets);
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, from, to, scope: osScope, preview, planDigest: aggregate },
+            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict.reason)],
+          };
+        }
+        // Re-plan every found root after approval, including ones reported unchanged, so a success
+        // report and every returned digest describe fresh state. Any change blocks execution in all roots.
+        const fresh: { scope: Scope; decision: Decision }[] = [];
+        for (const p of planned) {
+          const decision = await safe(() => planUpdate(adapters, surface, p.scope, updateRequest(p.scope)));
+          fresh.push({ scope: p.scope, decision });
+        }
+        const failedIndex = fresh.findIndex((f) => f.decision.code !== EXIT.clean || !f.decision.update);
+        if (failedIndex >= 0) {
+          for (let i = 0; i < planned.length; i++) {
+            const entry = planned[i]!;
+            if (!entry.unchanged || i === failedIndex) await journalRefusal(entry.scope, name, (fresh[i]!.decision.plan ?? (entry.unchanged ? undefined : entry.plan))?.targets ?? []);
+          }
+          const bad = fresh[failedIndex]!;
+          return {
+            ok: false, exit: bad.decision.code,
+            data: { error: bad.decision.lines.join("; ") || `update exited ${bad.decision.code}`, needsConfirmation: bad.decision.needsConfirmation === true, name, scope: bad.scope },
+            lines: bad.decision.lines,
+          };
+        }
+        const outcomes = fresh.map((f) => f.decision.update!);
+        const stillUnchanged = planned.map((entry, i) => entry.unchanged && outcomes[i]!.unchanged);
+        const sameApproved = planned.map((entry, i) => !entry.unchanged
+          && !outcomes[i]!.unchanged
+          && fresh[i]!.decision.plan?.planDigest === entry.plan.planDigest);
+        if (planned.some((_, i) => !stillUnchanged[i] && !sameApproved[i])) {
+          for (let i = 0; i < planned.length; i++) {
+            const entry = planned[i]!;
+            if (!stillUnchanged[i]) await journalRefusal(entry.scope, name, (fresh[i]!.decision.plan ?? (entry.unchanged ? undefined : entry.plan))?.targets ?? []);
+          }
+          const freshFrom = outcomes.map((u) => u.from);
+          const freshTo = outcomes.map((u) => u.to);
+          const freshPlans = fresh.flatMap((f, i) => !outcomes[i]!.unchanged && f.decision.plan ? [{ ...f.decision.plan, scope: f.scope }] : []);
+          const freshTargets = [...new Set(freshPlans.flatMap((p) => p.targets))];
+          const freshDestinations = [...new Set(freshPlans.flatMap((p) => p.destinations))];
+          const freshAggregate = planDigest({ verb: "update", name, plans: freshPlans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) });
+          return {
+            ok: false, exit: EXIT.needsHuman,
+            data: {
+              needsConfirmation: true, reason: "not-confirmed", error: PLAN_CHANGED, name,
+              from: freshFrom, to: freshTo, scope: osScope, planDigest: freshAggregate,
+              preview: { verb: "update", name, scope: osScope, destinations: freshDestinations, targets: freshTargets, from: freshFrom, to: freshTo, plans: freshPlans },
+            },
+            lines: [PLAN_CHANGED],
+          };
+        }
+        // An initially unchanged root stayed unchanged: it has no fresh plan digest and is not written.
+        for (let i = 0; i < planned.length; i++) {
+          if (!stillUnchanged[i]) continue;
+          const check = verify(adapters, surface, readRoots(surface), planned[i]!.scope, name);
+          if (check.code !== EXIT.clean) {
+            await journalRefusal(planned[i]!.scope, name, found[i]!.entry.targets);
+            return {
+              ok: false, exit: check.code,
+              data: { error: check.lines.join("; ") || `update exited ${check.code}`, name, scope: planned[i]!.scope, completed: [], pending: planned.map((p) => p.scope) },
+              lines: check.lines,
+            };
+          }
+        }
+        const digestFor = new Map(fresh.map((f) => [f.scope, f.decision.plan?.planDigest]));
+        const completed: { scope: Scope; from: string; to: string; unchanged: boolean }[] = [];
+        const doneFrom: string[] = [];
+        const doneTo: string[] = [];
+        const flags: boolean[] = [];
+        for (let i = 0; i < planned.length; i++) {
+          const entry = planned[i]!;
+          const scope = entry.scope;
+          if (entry.unchanged) {
+            const done = outcomes[i]!;
+            lines.push(...fresh[i]!.decision.lines);
+            completed.push({ scope, from: done.from, to: done.to, unchanged: true });
+            doneFrom.push(done.from); doneTo.push(done.to); flags.push(true);
+            continue;
+          }
+          const decision = await safe(() => updateArtifact(adapters, surface, scope, { name, ...(requested !== undefined ? { targets: requested } : {}), approved: true, force: false, expectedPlanDigest: digestFor.get(scope)! }));
           lines.push(...decision.lines);
-          if (decision.code !== EXIT.clean) return { ok: false, exit: decision.code, data: { error: lines.join("; ") || `update exited ${decision.code}` }, lines };
+          if (decision.code !== EXIT.clean || !decision.update) {
+            return {
+              ok: false, exit: decision.code,
+              data: {
+                error: lines.join("; ") || `update exited ${decision.code}`, name, scope, completed,
+                pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}),
+              },
+              lines,
+            };
+          }
+          const done = decision.update;
+          completed.push({ scope, from: done.from, to: done.to, unchanged: done.unchanged });
+          doneFrom.push(done.from); doneTo.push(done.to); flags.push(done.unchanged);
         }
-        return { ok: true, exit: EXIT.clean, data: { name, from, to, unchanged }, lines };
+        return { ok: true, exit: EXIT.clean, data: { name, from: doneFrom, to: doneTo, unchanged: flags.every(Boolean) }, lines };
       }
       case "hub_verify": {
         // A3.1: the same use case the CLI answers from, so the tool and the verb cannot disagree.
@@ -410,8 +626,7 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_list": {
         // A3.1: one use case for both surfaces, so the two cannot disagree about what is installed.
-        // `data` is the row array; the `{ grant, rows }` envelope is `list --json`'s own, and the
-        // grant stays out of a tool that cannot ask for a scope (`inputSchema` is empty).
+        // `data` is the row array; the `{ rows }` envelope is `list --json`'s own.
         const which = (args.scope as Scope | "all" | undefined) ?? "all";
         // D-124 (F5): the CLI refuses a scope it does not know rather than reading it as "all"; mirror it.
         if (which !== "user" && which !== "project" && which !== "all") {
@@ -437,9 +652,7 @@ export function createHubTools(deps: HubDeps) {
           const why = error instanceof Error ? error.message : String(error);
           return { ok: false, exit: EXIT.needsHuman, data: { error: why }, lines: [why] };
         }
-        // D-125 (F1): ok mirrors hub_verify - true only on a clean diagnosis, so the two health
-        // tools cannot disagree and an agent keying on ok/isError does not skip repair on
-        // missing (1) or drift (3). The finding lines still travel in lines and data.error.
+        // D-125 (F1): ok mirrors hub_verify - true only on a clean diagnosis.
         return { ok: answer.code === EXIT.clean, exit: answer.code, data: answer.code === EXIT.clean ? {} : { error: answer.lines.join("; ") || `doctor exited ${answer.code}` }, lines: answer.lines };
       }
       default: return { ok: false, exit: EXIT.needsHuman, data: { error: `unknown tool ${name}` }, lines: [`unknown tool ${name}`] };

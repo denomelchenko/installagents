@@ -8,7 +8,7 @@ The normative design contract for the **installagents public catalog**: the page
 | Status | normative. Where this document and a rendered page disagree, the page is the defect, or this document is, and the difference is recorded in the project's defect register, which is kept outside this repository |
 | Surface | public catalog (`hub export`, GitHub Pages) and the local console (`hub serve`, loopback), which share one renderer and therefore one visual system |
 | Audience | the implementing agent, the reviewing evaluator, and the person who owns the name and the palette |
-| Revision measured | HEAD `daacae7` plus the working tree of 2026-10-16 19:11, node `v24.19.0` |
+| Revision measured | uncommitted remediation tree of 2026-12-21 against `e55d717`, node `v24.19.0`; earlier visual measurements keep the dates and commits stated where they appear |
 | Written against | the site specification, section 3, section 4, section 6 criteria 5, 6, 8, 10, section 10 and 10.1; the P1 plan, Task 10 and its global constraints; the proposal, section 5.1 and 5.3. All three are maintained outside this repository, and their numbering is cited as it stands there |
 
 ### Where the sibling design artefacts live
@@ -328,15 +328,16 @@ Container 1120px, centred, gutters from section 6. A 12-column grid at 1024px an
 from 768px, one column below. Every page has: one `h1`, one `<main id="content">`, a skip link as the
 first focusable element, and a footer. Every page's DOM order equals its reading order.
 
-Site-wide chrome, identical on all six pages:
+Site-wide chrome, shared by every rendered page:
 
 - **Nav** (one line, 64px tall while the six nav anchors fit; below that width it wraps to a second
   line and the bar grows to 72px, re-measured on 2026-12-12 with the sixth anchor in headless Chrome
   for Testing at 1440, 768, 485 and 390: 64px at 1440 and 768, 72px at 485 and 390 in served mode,
   and the exported nav holds 64px down to 485 and is 72px at 390; the 2026-10-24 figure of 76px at
   485 and 390 was not reproduced): the
-  wordmark `installagents` as a link to `/`, then the links `Journal`, `Catalog`, `Installed matrix`,
-  `llms.txt`, and, in served mode only, `Doctor`. Below 768px the nav keeps the wordmark and the same links in one
+  wordmark `installagents` as a link to `/`, then the links `Catalog`, `Installed matrix`,
+  `llms.txt`, and, in served mode only, `Doctor`. The `Journal` link sits before `Catalog` in
+  served mode and in an export made with `--include-journal`; a default export omits it. Below 768px the nav keeps the wordmark and the same links in one
   wrapping row rather than collapsing them into a menu; there is no hamburger, because there is no
   script to open one.
 - **Footer**: one line: `Apache-2.0` and the sentence `No analytics, no cookies, no network calls.`
@@ -346,8 +347,8 @@ One label per destination: the label `Catalog` is used for the catalog page in t
 hero's primary call to action, and in the footer. Two different verbs for one destination is a
 defect.
 
-**Page names are a closed vocabulary.** Each page is one function named for it — `overviewPage`,
-`installedPage`, `catalogPage`, `artifactPage`, `doctorPage`, `journalPage` — and the name in the
+**Page names are a closed vocabulary.** Each page is one function named for it (`overviewPage`,
+`installedPage`, `catalogPage`, `artifactPage`, `doctorPage`, `journalPage`), and the name in the
 table below is the unit a caller and a route share:
 
 | Name | Page | Written by `hub export` | Served at |
@@ -357,12 +358,15 @@ table below is the unit a caller and a route share:
 | `catalog` | 8.3 | yes, as `catalog.html` | `/catalog.html` |
 | `artifact` | 8.4 | yes, one page per entry, as `a/<name>.html`, plus `a/<name>.json` | `/a/<name>.html` |
 | `doctor` | 8.5 | **no** | `/doctor.html` |
-| `journal` | 8.7 | yes, as `journal.html`, plus the raw `journal.jsonl` | `/journal.html` |
+| `journal` | 8.7 | only with `--include-journal`, as `journal.html`, plus the raw `journal.jsonl` | `/journal.html` |
 
 The doctor page is served only, and that is a rule with a reason: repair acts on the machine the page
 is read from, and a published doctor page would name the publisher's drift and offer actions a reader
-cannot take. The exported site is the six public pages plus `llms.txt`, the per-artifact JSON data
-and the journal's raw trail. An address no page matches is not a crash and not a redirect: it is answered by the 404
+cannot take. The exported site is the five public pages (`index.html`, `installed.html`, `catalog.html`,
+one `a/<name>.html` per entry, `404.html`) plus `llms.txt`, `catalog.json`, `sitemap.xml`, `robots.txt`,
+the per-artifact JSON data and `.export-manifest.json`. `journal.html` and `journal.jsonl` are written
+only when `--include-journal` is passed; without the flag the Journal nav link and the artifact card
+History are omitted too. An address no page matches is not a crash and not a redirect: it is answered by the 404
 document of section 10.3.4.
 
 
@@ -440,10 +444,12 @@ The page that answers "what is on this machine, where did it land, what drifted"
    767px the table fits the column, so the region does not scroll there; the rule that the table stays
    a table below 768px is unchanged at every width in that range.
 
-Privacy rule, and it is a rule, not a nicety: an **exported** page renders the path relative to the
-home directory (`~/.agents/skills/demo`). A **served** page renders the absolute path, because the
-reader is looking at the machine it names. Publishing a publisher's home directory is an information
-disclosure, not a detail.
+Privacy rule, and it is a rule, not a nicety: an **exported** page replaces paths with markers
+(D12). A path under the home directory renders as `~/...`, one under the project root as `./...`;
+a filesystem root or any other absolute or home-relative path renders as `(external path)`, an
+empty or trailing-slash path as `(path)`, and a non-http(s) link target as `(external link)`. A
+**served** page renders the absolute path, because the reader is looking at the machine it names.
+Publishing a publisher's home directory is an information disclosure, not a detail.
 
 Empty state: the table is not rendered at all. Instead: the sentence `No artifacts are installed in
 any harness root on this machine.` and, in served mode, one plain sentence naming the command that
@@ -455,7 +461,9 @@ installs one. A header-only table reads as a broken page and is banned.
 2. **Served mode**: a filter form, submitted with `GET` to the same page, so it works with no script.
    Controls, all labelled above the control, all 44px tall, all `--radius-control`:
    - `Search by name` (text input, `--border-input`).
-   - `Kind` (select: any, skill, mcp_server, plugin).
+   - `Kind` (select: any, skill, mcp_server). `plugin` is not a supported kind in this surface:
+     the lock reader refuses it, the export groups only `Skills` and `MCP servers`, and an unknown
+     kind filter in a served query string is ignored.
    - `Harness` (select: any, then one entry per adapter registry id).
    - One select per trust axis: `Format`, `Provenance`, `Scanned`, `Signed`, each offering its own
      closed state vocabulary (section 9.3) plus `any`.
@@ -464,7 +472,7 @@ installs one. A header-only table reads as a broken page and is banned.
    pretends not to is banned.
 3. **Exported mode**: no form is rendered. A control that cannot act is a lie, and a static page
    cannot process a query string. Instead the page renders the complete list, grouped by kind with an
-   `h2` per group (`Skills`, `MCP servers`, `Plugins`), alphabetical inside each group, plus one line
+   `h2` per group (`Skills`, `MCP servers`), alphabetical inside each group, plus one line
    at step -1: `Search and filters are available in the local console.`
 4. **Result rows.** One row per artifact, `--radius-container`, `--border-separator`, padding 16px.
    - Line 1: the name as a link (the only link in the row), then the kind and the licence at
@@ -519,11 +527,13 @@ about it.
      (`installagents-mcp`, `dist/mcp/src/bin.js`). The MCP surface has no network address; printing
      one would be fiction.
    - **Command truth rule.** Every command printed here must be a command the tree implements at the
-     time the page is rendered, and it is data, never copy. At HEAD `7652a0e` the CLI implements
-     `install <dir> --target <ids> [--confirm]` and `package.json` is `"private": true`, so no
+     time the page is rendered, and it is data, never copy. On this tree the CLI implements
+     `install <dir> --target <ids> [--confirm]` and `package.json` is still `"private": true`, so no
      `npx installagents ...` line may be rendered, and the spec's criterion 10 wording
      (`npx <name> add <artifact>`) is the target of the publication decision Q15, not a licence to
-     print a command that does not run. Divergence D-9 records the measurement.
+     print a command that does not run. Divergence D-9 records the measurement. `--confirm` only
+     requests the native OS approval dialog of section 8.8 at action time; it never authorizes a
+     write by itself, and a refused dialog exits `5` and applies no new changes.
 4. **Trust, as four axes** (`h2`): the component of section 9, four elements, in the fixed order
    format, provenance, scanned, signed.
 5. **Where it came from** (`h2`): a definition list of source kind, reference, revision and licence,
@@ -561,7 +571,8 @@ reader leaves with a command rather than with alarm.
 
 1. `h1`: `Doctor`.
 2. One caption line at step -1, `--text-muted`: `Rows that need repair on this machine.`
-3. **The list contains repair rows only.** A row appears when its state is `drift` or `missing`.
+3. **The list contains repair rows only.** A row appears when its state fails (`failingState`:
+   `drift`, `missing`, or unreadable state).
    `symlink` and `copy` rows are not rendered, not counted and not named: a page that lists healthy
    rows buries the two that matter, and the name of a healthy artifact on this page would read as a
    fault. This is the one page where omission is the correct behaviour, and it is safe here only
@@ -569,9 +580,33 @@ reader leaves with a command rather than with alarm.
    - Columns: `Artifact`, `Harness`, `State`, `Path`, `Next step`, the last carrying the command that
      repairs that row, in mono, one line, `user-select: all`, and the same command-truth rule as
      section 8.4: the printed command must be one the CLI implements.
+   - **The next step must be a command that can act, never one known to refuse (target rule).** A
+     drift or missing row that the hub can prove is its own prints
+     `run repair <name> --confirm`, with ` --force` when ownership cannot be proven and ` --project`
+     for a project-scope row. An MCP server whose ownership depends on a signed claim follows the
+     same rule; an unproven one prints the force-repair command. An entry the store cannot replay
+     (a skill tree or a server manifest it no longer holds) is never told to run repair: a skill
+     row says `the store cannot replay its tree; reinstall it from a source`, and a server row
+     says `the store cannot replay <name>; reinstall it from the original source with installagents
+     install --force --confirm after removing any unowned manual entry, or manually remove <name>
+     from <config file>`. A project-scope server entry that is unclaimed or whose signed claim does
+     not match prints the same manual removal or reinstall guidance. When ownership cannot be
+     proven a second line states it: `cannot prove <path> is ours - the hub cannot prove the
+     destination is its own; --force replaces it anyway`.
+   - **Measured divergence at this revision.** This rule is implemented in the core `doctor`
+     command, whose output carries the scope-aware `--project` suffix and the unreplayable
+     reinstall guidance above. The served page is not yet wired to that guidance:
+     `repairTable` in `packages/web/src/components.ts` prints the `install <path/to/artifact>
+     --target <harness> --confirm` command for a row marked `proven`, and
+     `run repair <name> --confirm --force; cannot prove <path or name> is ours` for every other
+     failing row, with no scope suffix, no separate unproven note and no unreplayable branch. The
+     page is the defect under this document's status rule; the target is to render the core
+     guidance verbatim.
    - The drift row's state word uses `--status-drift` on the page ground and `--status-drift-text`
      where the row sits on `--surface-raised`; the state word is always present, so colour is
      redundant.
+   - Every printed repair or reinstall command that carries `--confirm` asks the native OS approval
+   dialog of section 8.8 when run; a refused dialog exits `5` and applies no new changes.
 4. **The empty state is a sentence, not an empty table**: when no row needs repair, the page renders
    the literal text `Nothing to repair` at step 1 in `--text-primary`, one supporting line at step -1
    (`Nothing has drifted and nothing is missing.`), and a link to the matrix page. The list is not
@@ -616,22 +651,90 @@ The page that answers "what has this hub written, and when". It is the trail, no
 per committed write, kept beside `state.json` in each root.
 
 1. `h1`: `Journal`.
-2. One table, newest first, with the caption `The last N events, since <first at>.`, where N is what
-   the read returned and the instant is the oldest event it holds. The window is stated and never
-   implied wider: the file plus one rotated generation is all a reader is promised.
+2. One table, newest first, with the caption `The last N events, since <first at>.` when the table
+   holds every event the read returned, or `Showing the newest N of T events, since <first at>.`
+   when the page holds the newest 100 of a larger total T. The instant is the oldest event shown.
+   The window is stated and never implied wider: the file plus one rotated generation is all a
+   reader is promised.
 3. Columns: `At`, `Verb`, `Artifact`, `Targets`, `Surface`, `Result`. `At` is the ISO instant as the
-   line carries it, in mono. A verb with no artifact (`grant`, `revoke`) prints `none` in the
-   Artifact cell and an event with no targets prints `none` in Targets, so no cell reads as broken.
+   line carries it, in mono. A legacy verb with no artifact (`grant`, `revoke`, read only from
+   existing journals; no new ones are written) prints `none` in the Artifact cell and an event with
+   no targets prints `none` in Targets, so no cell reads as broken.
 4. **Empty state**: one sentence, `The journal holds no events.` The table is not rendered.
 5. No script, no filter, no pagination.
-6. Exported, the page sits at `journal.html` beside `journal.jsonl`: the merged lines themselves,
-   the rotated generation first and then the current file, the user root then the project root,
-   copied and never re-serialised. Served, the page is a route and the raw file is not: the console
-   answers `/journal.html`, and `/journal.jsonl` is a 404, because the export is where the file is
-   published and a second door to the same bytes was not asked for.
+6. Exported, the journal is opt-in (D12): only `installagents export --include-journal` writes
+   `journal.html` beside `journal.jsonl`, adds the Journal nav link and renders artifact History.
+   A default export writes neither file and omits the link and History. When requested, both files
+   carry the newest 100 validated events merged across roots and rotated generations, newest first;
+   `journal.jsonl` holds one canonical JSON object per line with `name`, `targets`, `source`, `ref`
+   and `tx` sanitised, and `journal.html` shows the same events through the export path sanitizer.
+   Served, the page is a route and the raw file is not: the console answers `/journal.html`, and
+   `/journal.jsonl` is a 404, because the export is where the file is published and a second door
+   to the same bytes was not asked for.
 7. A damaged journal is a `500` at that route, carrying the sentence `the hub could not read its
    journal`, while every other route keeps rendering: the state itself was readable. An export of a
    damaged journal exits `5` and writes no file.
+
+### 8.8 Write approval model
+
+Writes are approved by a native OS dialog at action time, not by a flag, a terminal prompt or a
+stored grant.
+
+- **Scope.** Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) run
+  with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
+  `hub_repair`), requests one native OS approval at action time. The dialog shows a concise action
+  summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
+  `from`/`to`, `force` and replacements. Planning is recovery-first: an interrupted transaction
+  already on disk is recovered before the prompt and the preview carries a recovery note. Apart
+  from that recovery and hub-private lock or state bookkeeping needed to plan, nothing is written
+  before approval, and the plan digest is rechecked immediately before execution. A changed plan
+  applies no new changes to installed targets or lock, state or store content. Denials and
+  changed-plan refusals are detailed under Denied cases fail closed.
+- **CLI.** `--confirm` only requests the dialog. It never authorizes a write by itself, and there
+  is no stdin or TTY `yes` prompt. Without `--confirm` a write prints its preview and exits `5`.
+- **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
+  (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
+  digest. `hub_install` asks
+  once. `hub_remove` plans every affected physical root and asks once with an aggregate digest
+  bound to each planned affected root's digest; after approval it re-plans each of them and
+  refuses if any digest changed. `hub_update` plans every physical root but asks once only when at
+  least one root is moving, with an aggregate digest over the moving roots; roots that are already
+  unchanged need no dialog. After approval it re-plans every physical root, including roots shown
+  unchanged, and refuses if any digest changed or a previously unchanged root no longer matches.
+  `hub_repair` never forces, and an `update` whose every scope is unchanged asks no dialog and
+  applies no new changes. A refusal applies no new changes and answers as described under Denied
+  cases fail closed.
+- **Providers.** macOS uses `/usr/bin/osascript` with an argv dialog, fixed title
+  `installagents approval`, buttons `Cancel` and `Approve`, default and cancel button `Cancel`,
+  icon caution, and a giving-up timeout. Linux uses `/usr/bin/zenity`, then `/usr/bin/kdialog` if
+  zenity is unavailable, cannot launch or fails to start its toolkit, with the same fixed title
+  and `Cancel` as the default. Any other platform
+  has no dialog and fails closed. Providers use absolute binary paths, pass each value as one argv
+  item, use no shell, and have no environment variable bypass. The timeout is 120 seconds; the
+  outer process kill fires slightly later.
+- **Denied cases fail closed.** Cancelled, timed out, unavailable (no graphical dialog or
+  unsupported platform) and failed dialogs all fail closed: the CLI prints one sentence and exits
+  `5`; MCP returns `needsConfirmation` with the preview, plan and approval reason. A denial
+  applies no new changes to installed targets, lock, state or store content and appends no journal
+  success event; recovery of an interrupted transaction already on disk, disclosed in the preview,
+  is the only earlier work completed. MCP records only the refusal journal entry (verb
+  `refusal`, with the artifact name, targets and scope); if the state root is fresh, the refusal
+  creates nothing. A plan whose digest changed after approval is refused the same way: the CLI
+  exits `5` with its plan-changed sentence; MCP records only the refusal journal entry, when the
+  state root already exists, and returns `needsConfirmation` with the new preview, plan digest and
+  plan-changed error. Planning an export may create hub-private lock or state bookkeeping; a
+  refused export writes no export files.
+- **No persistent grants.** There is no `authorize` command and no grant authority anywhere.
+  `list --json` prints `{ "rows": [...] }` only, with no grant field. A `grant.json` or
+  `projects/*.json` left by an earlier version is inert: never read as authority, authorizes
+  nothing, and is never deleted automatically. The journal still reads legacy `grant` and
+  `revoke` events if an existing journal holds them, and writes no new ones.
+- **Threat boundary.** OS approval separates the approve or deny decision from the CLI/MCP
+  protocol and from agent-supplied arguments, so an agent cannot confirm a write by passing a flag
+  or a tool argument. It is not a boundary against arbitrary code already running as the same OS
+  user: that code can edit config and state files, invoke the CLI, or call the library directly. OS
+  account, container or VM isolation is required to contain adversarial same-user code; choosing
+  that isolation remains a deployment decision for the owner.
 
 ## 9. The trust axis component
 
@@ -753,18 +856,80 @@ There is no loading state, and this is a decision rather than an omission.
    "nothing installed" is the single worst failure mode this surface can have, because it tells a
    reader their machine is clean when the tool simply could not look.
 2. **Page-level failure (served).** HTTP 500 with a complete document: `h1` `The hub could not read
-   its state`, the error message verbatim (escaped like any other string), one sentence saying that
-   nothing was installed, changed or removed by the render, and the next command to run
-   (`hub doctor`). No stack trace is printed into the page: it leaks local paths and tells a reader
+   its state`, the error message verbatim (escaped like any other string), the sentence `Nothing
+   was installed, changed or removed by this render.`, and a `Next command` definition carrying
+   `node dist/cli/src/bin.js doctor`. No stack trace is printed into the page: it leaks local paths and tells a reader
    nothing they can act on. The stack stays on the terminal.
 3. **Item-level failure.** An artifact whose manifest cannot be parsed still renders: its format axis
-   is in the failed state with the parser's message as evidence, and the rest of the page renders
+   is in the failed state with fixed parser evidence (a reason and, for SKILL.md frontmatter, the line number only, never the raw line), and the rest of the page renders
    normally. A broken artifact is never dropped from a list, because a list that silently omits an
    entry is a false statement about the machine.
 4. **404 (served).** Status 404, `h1` `No such page`, one line of explanation, one link to the
    catalog.
 5. **Exported.** The exporter writes only complete pages. If any page fails to build, the export
    aborts and the directory is not published; a half-written site is never left behind.
+
+### 10.4 Export ownership, replacement and recovery
+
+An export writes to an explicit `--out <dir>`; there is no default destination. The output is refused,
+with or without `--replace`, when it is a symbolic link, a non-directory, or overlaps a hub-private
+root (the user or project state root, keys, exports directory and store) or its parents or children,
+or when it equals or is a parent of the home directory or project root. Refusal creates, moves and
+deletes nothing.
+
+Ownership is recorded in the hub-private registry at `~/.installagents/exports/registry.json` and in
+the exported manifest `.export-manifest.json`. The registry maps a canonical output directory to its
+device, inode, manifest digest and entries digest. The manifest lists every regular file, including
+the manifest itself, in `files`; its `entries` are one `{path, size, sha256}` record per rendered
+file, sorted by path and excluding `.export-manifest.json` itself. The entries digest is the sha256
+of the canonical JSON of that sorted array. Both digests travel in the write-ahead marker for the
+staged tree and the desired registry entry.
+
+1. **Without `--replace`.** A new or empty real directory is accepted. An existing non-empty output
+   is owned only when the registry matches the canonical path, the directory still has the recorded
+   device and inode, the no-follow manifest matches its recorded digest and parses with exact keys
+   and consistent `files` and `entries`, the tree has exactly the listed regular files and
+   directories with no extras, missing entries or type changes, and only then are every file size
+   checked and its contents hashed against the manifest and the entries
+   digest checked against the registry. Anything else, including an edited file, changed inode,
+   forged or incomplete manifest, and a legacy or unregistered export, is foreign and refused
+   without reading its contents. A legacy export needs `--replace`.
+2. **With `--replace`.** For every existing non-empty output, owned or foreign or unregistered, the
+   preview states exactly
+   `the existing tree will be moved wholesale to backup and replaced; contents not enumerated`.
+   No extras list or verified-manifest claim is shown, and planning does not enumerate, traverse,
+   read, hash or size the old tree. The old tree is moved wholesale to a sibling backup and replaced
+   by the verified stage; any failure or recovery conflict keeps the marker and its evidence.
+3. **Nested outputs.** Missing parents are created privately one at a time under the nearest
+   existing canonical ancestor and recorded in the marker. The marker is written before any parent
+   or stage exists; each parent starts `created:false` and becomes `created:true` only after its
+   mkdir succeeds. A kill between those two steps leaves a conservative empty `created:false`
+   orphan that recovery deliberately does not remove. Only `created:true` empty directories are
+   removed on rollback or recovery. Successful publication keeps the created parents and applies
+   public modes; the old root's mode is preserved when an output is replaced.
+4. **Recovery before snapshot.** Export recovers authenticated pending project transactions under
+   the project writer lock when a project state root exists, takes the project snapshot, then holds
+   the user writer lock for the rest: user recovery, snapshot, marker, stage build, swap, registry,
+   backup cleanup and marker deletion. The user writer lock is held for the entire export; a
+   concurrent export or user-scope writer waits and then fails with `LockError`, while project
+   writers are independent during the stage build. Recovery of unfinished exports runs under that
+   lock before planning, so it never meets a live export. The marker records phases ahead of each
+   rename, and recovery either restores the old output and removes the stage or keeps the placed
+   output and its registry entry, depending on what it finds. A conflict keeps the marker.
+5. **Backup cleanup.** Cleanup verifies the backup root's kind, device and inode before and while
+   traversing. It uses no-follow `lstat` at every child, unlinks symlinks, FIFOs and sockets as
+   entries without touching their targets, never reads file contents, and never crosses into a
+   child directory on another device. Any unreadable child, unexpected type or identity mismatch
+   stops cleanup and retains the marker and remaining backup for manual inspection. The marker is
+   deleted last, after the registry entry, stage, backup and any rollback cleanup of `created:true`
+   directories are complete.
+6. **Crash handoff.** A killed writer leaves a stale lock that the next writer does not take over.
+   A person runs `installagents unlock` (user default) or `installagents unlock --project`; unlock
+   clears only a confirmed-dead owner and holds the break file
+   `<stateRoot>/lock.json.writer.unlock` while working. If unlock itself crashed, inspect that no
+   unlock is running, remove that exact break file by hand, then retry unlock. After the writer is
+   unlocked, the next explicit export recovers the interrupted work before taking its snapshot.
+   The journal is omitted unless `--include-journal` is passed, as section 8.7 states.
 
 ## 11. Focus, keyboard and motion
 
@@ -823,7 +988,7 @@ palette, and all are checkable in the stylesheet:
 
 | Surface | Rule | Measured |
 | --- | --- | --- |
-| Colour scheme | `color-scheme: dark` on the root so native widgets, scrollbars and form controls render dark | one theme, dark, on every page: there is no light variant and no `prefers-color-scheme` switch in this version |
+| Colour scheme | `color-scheme: light` on `:root`; dark behind `@media (prefers-color-scheme: dark)` and `[data-theme="dark"]`, with an explicit `[data-theme="light"]` override | two themes from one token sheet: light by default, dark by system preference or explicit `data-theme`; both mappings state the same nineteen roles, and emitted pages ship no script |
 | Text selection | `--accent` background with `--text-on-accent` text | 7.83:1, where white on the accent would be 2.18:1 |
 | Caret | `caret-color: var(--accent)` | 7.83:1 on the page ground |
 | Form controls | `accent-color: var(--accent)` for checkboxes and radios, when any exist | 7.83:1 |
@@ -870,8 +1035,10 @@ list; a new disagreement is recorded in the project's defect register, not here.
 
 Not this document, and not this surface, in this revision:
 
-1. **A light theme, and any theme switch.** The confirmed palette is one dark theme (spec section 3,
-   Q16). A second theme would double every ratio in section 4.2 and is a separate document.
+1. **An in-page theme switch.** The stylesheet ships both themes: light on `:root` by default, dark
+   behind the system preference or `data-theme="dark"`, and an explicit light override. Emitted pages
+   ship no script, so this document specifies no interactive control for changing the theme; both
+   mappings are measured in `packages/web/tests/tokens.test.ts`.
 2. **Self-hosted webfonts.** A subsetted face shipped as a local file is not a network call and is
    therefore permitted by Q17, but it adds binary assets to the repository, and choosing the face is
    an owner decision. Until that decision is recorded, the stacks of section 5.1 stand.
@@ -880,11 +1047,12 @@ Not this document, and not this surface, in this revision:
 4. **Publication.** Whether the package reaches a registry, and therefore whether an `npx` form
    exists, is decision Q15 and defect D-9. This document specifies only that the printed command must
    run.
-5. **JavaScript, in any quantity.** Filters, confirmations and live updates belong to the served
-   console only if they can be built as form submits; anything else is out of scope for this
-   revision (spec Q11, criterion 6).
+5. **JavaScript, in any quantity.** Filters, interactive dialogs and live updates belong to the
+   served console only if they can be built as form submits; anything else is out of scope for this
+   revision (spec Q11, criterion 6). Approving a write is never an in-page action: it is the native
+   OS dialog of section 8.8, requested by the CLI or an MCP write tool.
 6. **The local console's own pages** that are not part of the six named pages of section 8:
-   `settings` and the confirmation flows (spec section 4). They inherit this document's tokens,
+   `settings` and the other console pages (spec section 4). They inherit this document's tokens,
    components and rules, but their page map is not specified here.
 7. **Cloud harnesses** (Q8), **scanning as a gate** (Q5), **ratings, accounts and telemetry** (Q17):
    named by the spec as outside P1, and therefore absent from every page this document describes.
@@ -927,4 +1095,9 @@ The checks were renumbered on 2026-10-24, when the table floor was added as item
    and ringed, the table's scroll region is reachable below 768px, and nothing obscures a focused
    element.
 10. **Error versus empty.** Force a state read failure in the served console and confirm the page
-    says so in the error presentation, not as an empty matrix.
+   says so in the error presentation, not as an empty matrix.
+11. **Export journal opt-in and path privacy.** Export without `--include-journal` and confirm
+   neither `journal.html` nor `journal.jsonl` exists, no page links to `journal.html`, and no
+   artifact card renders History. Export with the flag and confirm both files exist, the JSONL has
+   one canonical object per line, and no exported byte carries the absolute home or project path
+   (`~/...`, `./...`, `(external path)`, `(path)` and `(external link)` are the only markers).

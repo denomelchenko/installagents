@@ -1,0 +1,17 @@
+$ installagents update demo-skill --confirm
+--- stdout ---
+plan: update skill demo-skill in user
+  targets: codex
+  destinations: $FIXTURE/update-preview/home/.agents/skills/demo-skill
+  source: $FIXTURE/update-preview/demo-skill
+  digest: 5e6cad61bfce955a2b7d89798d0141f39fe71e9a3264df30a120cddca5eea705
+  from: 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569
+  to: 5e6cad61bfce955a2b7d89798d0141f39fe71e9a3264df30a120cddca5eea705
+  force: false
+  replacement: dir -> dir (adapter codex, skill, before 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569, after 5e6cad61bfce955a2b7d89798d0141f39fe71e9a3264df30a120cddca5eea705)
+  summary: update skill demo-skill in user for codex
+  plan digest $PLAN_DIGEST
+updated demo-skill → codex (5e6cad61bfce)
+--- stderr ---
+
+--- exit code: 0

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { Allowed, WRITE_VERBS, askDoor, authorizeCommand, writeAllowed, type WriteRequest } from "../src/authorise.js";
-import { GrantError, canonical, readGrant, writeGrant, type Grant } from "../src/grant.js";
+import { isAbsolute, join } from "node:path";
+import { Allowed, WRITE_VERBS, askDoor, refusalLinesFor, writeAllowed, type WriteRequest } from "../src/authorise.js";
+import {
+  canonical, formatOsApprovalText, osDialogCommand, requestOsApproval, runOsApproval,
+  type OsApprovalDecision, type OsApprovalRequest, type OsCommandResult, type OsCommandRunner,
+} from "../src/approval.js";
 
 const request: WriteRequest = {
   verb: "install",
@@ -14,70 +17,44 @@ const request: WriteRequest = {
   targets: ["openhands"],
 };
 
-const tempDir = (): string => mkdtempSync(join(tmpdir(), "grant-"));
-const grantFor = (sources: string[], over: Partial<Grant> = {}): Grant => ({
-  version: 1,
-  sources,
-  targets: ["codex"],
-  operations: ["install", "update"],
-  expiresAt: null,
-  grantedAt: "2026-10-29T00:00:00.000Z",
-  projectRoot: null,
-  ...over,
-});
-const write = (source: string, targets: string[] = ["codex"], verb: WriteRequest["verb"] = "install"): WriteRequest => ({
-  verb,
+const approval: OsApprovalRequest = {
+  verb: "install",
   name: "alpha",
   scope: "user",
-  destinations: ["/h/.codex/skills/alpha"],
-  source,
-  targets,
-});
-
-// D-148: readGrant dedupes a hand-edited duplicate targets/operations on read.
-  it("dedupes hand-edited duplicate grant targets and operations (D-148)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "ia-grant-"));
-    const path = join(dir, "grant.json");
-    writeFileSync(path, JSON.stringify({ version: 1, sources: [dir], targets: ["codex", "codex"], operations: ["install", "install"], expiresAt: null, grantedAt: "2026-01-01T00:00:00.000Z", projectRoot: null }));
-    const grant = readGrant(path);
-    expect(grant?.targets).toEqual(["codex"]);
-    expect(grant?.operations).toEqual(["install"]);
-  });
-  // D-154: canonical-equivalent sources dedupe after canonicalising, grant bytes untouched.
-  it("dedupes canonical-equivalent grant sources (D-154)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "ia-grant-"));
-    const path = join(dir, "grant.json");
-    writeFileSync(path, JSON.stringify({ version: 1, sources: [dir, dir + "/"], targets: ["codex"], operations: ["install"], expiresAt: null, grantedAt: "2026-01-01T00:00:00.000Z", projectRoot: null }));
-    const before = readFileSync(path, "utf8");
-    expect(readGrant(path)?.sources).toEqual([canonical(dir)]);
-    expect(readFileSync(path, "utf8")).toBe(before);
-  });
+  digest: "a".repeat(64),
+  summary: "install skill alpha in user",
+  detail: ["/home/u/.agents/skills/alpha (12 bytes)", "/home/u/.claude/skills/alpha (12 bytes)"],
+};
 
 describe("askDoor", () => {
-  it("refuses a write the call did not confirm, and names what would change", () => {
-    const answer = askDoor(request, { confirmed: false });
+  it("refuses a write the call did not approve, and names what would change", () => {
+    const answer = askDoor(request, { approved: false });
     expect(answer.allowed).toBe(false);
     if (answer.allowed) return;
     expect(answer.reason).toBe("not-confirmed");
     expect(answer.preview.destinations).toEqual(request.destinations);
     expect(answer.preview.name).toBe("alpha");
   });
-  it("allows a confirmed write and says what allowed it", () => {
-    const answer = askDoor(request, { confirmed: true });
+
+  it("allows an approved write and carries the preview", () => {
+    const answer = askDoor(request, { approved: true });
     expect(answer.allowed).toBe(true);
     if (!answer.allowed) return;
-    expect(answer.by).toBe("confirmation");
+    expect(answer.preview).toEqual(request);
+    expect(answer).not.toHaveProperty("by");
   });
+
   it("lists every writing verb in the order the usage line names them", () => {
     expect([...WRITE_VERBS]).toEqual(["install", "remove", "repair", "update", "prune"]);
   });
+
   it("mints an answer only through the door", () => {
-    const answer = askDoor(request, { confirmed: true });
+    const answer = askDoor(request, { approved: true });
     expect(answer.allowed).toBe(true);
     // The guard is the compiler: make the constructor public and this directive becomes unused,
     // which fails `pnpm typecheck`. The runtime tail only keeps the case from being empty.
     // @ts-expect-error -- a private constructor cannot be called from outside the module
-    const forged = (): Allowed => new Allowed("confirmation", request);
+    const forged = (): Allowed => new Allowed(request);
     expect(forged).not.toBe(answer);
   });
 
@@ -86,14 +63,13 @@ describe("askDoor", () => {
   // answer — a refusal, or a request that never met the door, has nothing it may pass. A verb that
   // calls `rmSync` itself bypasses all of this and compiles; only review and the tests catch that.
   it("lets nothing but the door's answer start a write", () => {
-    const answer = askDoor(request, { confirmed: true });
+    const answer = askDoor(request, { approved: true });
     expect(answer.allowed).toBe(true);
     if (!answer.allowed) return;
-    // The answer carries the preview it was asked about, which is what a surface renders (S1.5).
     expect(answer.preview).toEqual(request);
     expect(writeAllowed(answer, (allowed) => allowed.preview.name)).toBe("alpha");
 
-    const refusal = askDoor(request, { confirmed: false, grant: null });
+    const refusal = askDoor(request, { approved: false });
     // @ts-expect-error -- a refusal is not an answer: only `Allowed` reaches a write
     const refusedWrite = (): number => writeAllowed(refusal, () => 0);
     // @ts-expect-error -- a request is not an answer either: nobody has allowed it
@@ -102,138 +78,295 @@ describe("askDoor", () => {
     expect(refusedWrite).toBeTypeOf("function");
     expect(unaskedWrite).toBeTypeOf("function");
   });
-});
 
-// S1.14: the command is only a fix if `authorize` would run it. It requires an existing *directory*
-// as its source, so a path that is a file, or is gone, has no command to print.
-describe("authorizeCommand", () => {
-  it("mints a command only for a source authorize would accept", () => {
-    const dir = tempDir();
-    const file = join(dir, "not-a-directory");
-    writeFileSync(file, "x");
-    expect(authorizeCommand({ ...request, source: dir })).toContain(`--source ${dir} `);
-    expect(authorizeCommand({ ...request, source: file })).toBeNull();
-    expect(authorizeCommand({ ...request, source: join(dir, "gone") })).toBeNull();
-  });
-
-  // A project grant is filed under the directory `authorize` runs in, so a project-scope line that
-  // named no project would grant whatever checkout the person happens to be in.
-  it("moves a project-scope command to its project, and none at all without one", () => {
-    const source = tempDir();
-    const project = tempDir();
-    const command = authorizeCommand({ ...request, source, scope: "project" }, { projectRoot: project });
-    // `shellWord` quotes only what the shell would split, so a plain temp path stays bare.
-    expect(command).toBe(`cd ${canonical(project)} && installagents authorize --source ${source} --targets openhands --operations install --scope project`);
-    expect(authorizeCommand({ ...request, source, scope: "project" })).toBeNull();
+  it("renders only the nothing sentence on refusal, with no grant or authorize tail", () => {
+    const refused = askDoor(request, { approved: false });
+    if (refused.allowed) throw new Error("expected a refusal");
+    const sentence = "nothing was written; the lock is /home/u/.installagents/lock.json. rerun with --confirm to write";
+    const lines = refusalLinesFor(refused, sentence);
+    expect(lines).toEqual([sentence]);
+    expect(lines.join("\n")).not.toMatch(/grant|authorize|authorised/);
   });
 });
 
-describe("askDoor with a grant", () => {
-  it("covers an unconfirmed write on all four axes", () => {
-    const source = tempDir();
-    const answer = askDoor(write(source), { confirmed: false, grant: grantFor([source]) });
-    expect(answer.allowed).toBe(true);
-    if (!answer.allowed) return;
-    expect(answer.by).toBe("grant");
-  });
-  it("names the source axis when the source is outside every granted root", () => {
-    const source = tempDir();
-    const outside = tempDir();
-    const answer = askDoor(write(outside), { confirmed: false, grant: grantFor([source]) });
-    expect(answer.allowed).toBe(false);
-    if (answer.allowed) return;
-    expect(answer.reason).toBe("grant-source");
-    expect(answer.detail).toContain(outside);
-  });
-  it("names the target axis when a harness is not granted", () => {
-    const source = tempDir();
-    const answer = askDoor(write(source, ["openhands"]), { confirmed: false, grant: grantFor([source]) });
-    expect(answer.allowed).toBe(false);
-    if (answer.allowed) return;
-    expect(answer.reason).toBe("grant-target");
-    expect(answer.detail).toContain("openhands");
-  });
-  it("names the operation axis when the verb is not granted", () => {
-    const source = tempDir();
-    const answer = askDoor(write(source, ["codex"], "remove"), { confirmed: false, grant: grantFor([source]) });
-    expect(answer.allowed).toBe(false);
-    if (answer.allowed) return;
-    expect(answer.reason).toBe("grant-operation");
-    expect(answer.detail).toContain("remove");
-  });
-  it("names the expiry axis, before it judges the bytes", () => {
-    const source = tempDir();
-    const outside = tempDir();
-    const expired = grantFor([source], { expiresAt: "2000-01-01T00:00:00.000Z" });
-    const answer = askDoor(write(outside), { confirmed: false, grant: expired });
-    expect(answer.allowed).toBe(false);
-    if (answer.allowed) return;
-    expect(answer.reason).toBe("grant-expired");
-    expect(answer.detail).toContain("2000-01-01");
-  });
-  it("a confirmation still works with an expired grant, because it is the floor", () => {
-    const source = tempDir();
-    const expired = grantFor([source], { expiresAt: "2000-01-01T00:00:00.000Z" });
-    const answer = askDoor(write(source), { confirmed: true, grant: expired });
-    expect(answer.allowed).toBe(true);
-    if (!answer.allowed) return;
-    expect(answer.by).toBe("confirmation");
-  });
-  it("refuses a grant file it cannot read, and a version or verb it does not know", () => {
-    const path = join(tempDir(), "grant.json");
-    writeFileSync(path, "{");
-    expect(() => readGrant(path)).toThrow(GrantError);
-    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
-    writeFileSync(path, JSON.stringify({ ...grantFor(["/a"]), version: 2 }));
-    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
-    writeGrant(path, grantFor(["/a"]));
-    const raw = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
-    writeFileSync(path, JSON.stringify({ ...raw, operations: ["fly"] }));
-    expect(() => readGrant(path)).toThrow(/cannot read the grant/);
-  });
-  // The old `.tmp` assertion is gone: the pre-change code never created a `.tmp` name, so the filter
-  // answered `[]` whatever the writer did. `store.test.ts` now carries that property as a case that can
-  // fail; what is left here is the one thing this case really checks.
-  it("writes the grant whole", () => {
-    const dir = tempDir();
-    const path = join(dir, "grant.json");
-    writeGrant(path, grantFor(["/work/skills"]));
-    expect(JSON.parse(readFileSync(path, "utf8")).sources).toEqual(["/work/skills"]);
-  });
-  it("canonicalises a source, so a symlink cannot smuggle a write out of the granted root", () => {
-    const target = tempDir();
-    const link = join(tempDir(), "link");
+describe("canonical", () => {
+  it("resolves an existing symlink to its target and resolves a path that does not exist yet", () => {
+    const target = mkdtempSync(join(tmpdir(), "approval-"));
+    const link = join(mkdtempSync(join(tmpdir(), "approval-")), "link");
     symlinkSync(target, link);
     expect(canonical(link)).toBe(canonical(target));
-    const path = join(tempDir(), "grant.json");
-    writeGrant(path, grantFor([link]));
-    expect(readGrant(path)?.sources).toEqual([canonical(target)]);
-  });
-
-  it("reports a grant it cannot read as that, not as bad JSON", () => {
-    const path = join(tempDir(), "grant.json");
-    writeGrant(path, grantFor(["/work/skills"]));
-    chmodSync(path, 0o000);
-    expect(() => readGrant(path)).toThrow(GrantError);
-    expect(() => readGrant(path)).toThrow(/EACCES/);
-    chmodSync(path, 0o600);
-  });
-
-  it("refuses a bare date as an expiry, because Date.parse reads it as 00:00 UTC", () => {
-    const file = join(tempDir(), "grant.json");
-    writeGrant(file, grantFor(["/home/u/src/alpha"], { expiresAt: "2026-11-01" }));
-    expect(() => readGrant(file)).toThrowError(/ISO 8601 instant/);
+    expect(canonical(join(target, "missing", "..", "x"))).toBe(join(target, "x"));
   });
 });
 
-describe("readGrant on an unreadable parent (D-155)", () => {
-  it("names EACCES from the parent instead of answering absent", () => {
-    const dir = tempDir();
-    mkdirSync(join(dir, "sub"), { recursive: true });
-    chmodSync(dir, 0o000);
-    try {
-      expect(() => readGrant(join(dir, "sub", "grant.json"))).toThrow(GrantError);
-      expect(() => readGrant(join(dir, "sub", "grant.json"))).toThrow(/EACCES/);
-    } finally { chmodSync(dir, 0o700); }
+describe("formatOsApprovalText", () => {
+  it("shows the concise summary, scope, the full plan digest and bounded details", () => {
+    const text = formatOsApprovalText(approval);
+    expect(text).toContain("install skill alpha in user");
+    expect(text).toContain("scope: user");
+    expect(text).toContain(`plan digest: ${approval.digest}`);
+    expect(text).toContain("  /home/u/.agents/skills/alpha (12 bytes)");
+    expect(text).toContain("  /home/u/.claude/skills/alpha (12 bytes)");
+    expect(text.length).toBeLessThanOrEqual(1800);
+  });
+
+  it("cleans control characters, collapses whitespace and drops blank details", () => {
+    const text = formatOsApprovalText({
+      ...approval,
+      summary: "install\u0007 skill\n  alpha",
+      detail: ["\t", "  path\u0000 one  ", "path\\two"],
+    });
+    expect(text.split("\n")).toEqual([
+      "install skill alpha",
+      "scope: user",
+      `plan digest: ${approval.digest}`,
+      "  path one",
+      "  path\\two",
+    ]);
+  });
+
+  it("bounds the whole dialog text and documents the cut with an ellipsis", () => {
+    const fromDetails = formatOsApprovalText({ ...approval, detail: Array.from({ length: 100 }, (_, i) => `file-${i} ${"x".repeat(60)}`) });
+    expect(fromDetails.length).toBeLessThanOrEqual(1800);
+    expect(fromDetails.split("\n").at(-1)).toBe("  ...");
+    expect(fromDetails).toContain(`plan digest: ${approval.digest}`);
+
+    const fromSummary = formatOsApprovalText({ ...approval, summary: "s".repeat(3000) });
+    expect(fromSummary.length).toBeLessThanOrEqual(1800);
+    expect(fromSummary.split("\n")[0]).toBe(`${"s".repeat(497)}...`);
+    expect(fromSummary.split("\n")[0]).toHaveLength(500);
+    expect(fromSummary).toContain(`plan digest: ${approval.digest}`);
+  });
+
+  it("strips bidi controls, isolates and C1 controls from caller-controlled paths", () => {
+    const text = formatOsApprovalText({
+      ...approval,
+      summary: "install‮⁦ alpha؜‏",
+      detail: ["⁩/home/‪ hidden"],
+    });
+    expect(text).not.toMatch(/[\u0080-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/);
+    expect(text).toContain("install alpha");
+    expect(text).toContain("  /home/ hidden");
+  });
+});
+
+describe("osDialogCommand", () => {
+  const text = "install alpha; $(touch /tmp/x) && rm -rf / 'quoted' \"double\"";
+  const seconds = (timeoutMs: number): string => String(Math.max(1, Math.ceil(timeoutMs / 1000)));
+
+  it("builds an absolute osascript argv dialog on macOS with no shell and the text as one argv item", () => {
+    const commands = osDialogCommand("darwin", text, 120_000);
+    expect(commands).toHaveLength(1);
+    const [command] = commands;
+    expect(command!.kind).toBe("macos");
+    expect(command!.command).toBe("/usr/bin/osascript");
+    expect(isAbsolute(command!.command)).toBe(true);
+    expect(command!.command).not.toMatch(/sh$/);
+    expect(command!.args[0]).toBe("-e");
+    expect(command!.args[1]).toContain('with title "installagents approval"');
+    expect(command!.args[1]).toContain('buttons {"Cancel", "Approve"}');
+    expect(command!.args[1]).toContain('default button "Cancel"');
+    expect(command!.args[1]).toContain("cancel button \"Cancel\"");
+    expect(command!.args[1]).toContain("giving up after secondsToWait");
+    expect(command!.args[1]).toContain("on error number -128");
+    expect(command!.args[1]).toContain('return "gaveup"');
+    expect(command!.args[2]).toBe(text);
+    expect(command!.args[3]).toBe("120");
+    expect(command!.args).toHaveLength(4);
+    expect(command!.args).not.toContain("-c");
+  });
+
+  it("tries absolute zenity then kdialog argv dialogs on Linux with the same text and timeout", () => {
+    const commands = osDialogCommand("linux", text, 120_000);
+    expect(commands.map((c) => [c.kind, c.command])).toEqual([
+      ["zenity", "/usr/bin/zenity"],
+      ["kdialog", "/usr/bin/kdialog"],
+    ]);
+    for (const command of commands) {
+      expect(isAbsolute(command.command)).toBe(true);
+      expect(command.args.some((arg) => arg === text || arg === `--text=${text}`)).toBe(true);
+      expect(command.args).toContain("installagents approval");
+      expect(command.args).not.toContain("-c");
+    }
+    const [zenity, kdialog] = commands;
+    expect(zenity!.args).toContain("--question");
+    expect(zenity!.args).toContain("--no-markup");
+    expect(zenity!.args).toContain("--default-cancel");
+    expect(zenity!.args).toContain("--timeout");
+    expect(zenity!.args).toContain("120");
+    expect(zenity!.args).toContain(`--text=${text}`);
+    expect(kdialog!.args).toContain("--yesno");
+    expect(kdialog!.args).toContain("Approve");
+    expect(kdialog!.args).toContain("Cancel");
+    expect(kdialog!.args).toContain("--default");
+    expect(kdialog!.args).toContain("no");
+  });
+
+  it("rounds the timeout up to whole seconds with a minimum of one", () => {
+    expect(osDialogCommand("darwin", text, 120_000)[0]!.args.at(-1)).toBe("120");
+    expect(osDialogCommand("darwin", text, 1_500)[0]!.args.at(-1)).toBe("2");
+    expect(osDialogCommand("darwin", text, 0)[0]!.args.at(-1)).toBe("1");
+    expect(osDialogCommand("linux", text, 2_500)[0]!.args).toContain(seconds(2_500));
+  });
+
+  it("fails closed on unsupported platforms by naming no dialog", () => {
+    expect(osDialogCommand("win32", text, 120_000)).toEqual([]);
+    expect(osDialogCommand("freebsd", text, 120_000)).toEqual([]);
+  });
+});
+
+describe("runOsApproval", () => {
+  const fake = (result: OsCommandResult | ((command: string, args: readonly string[]) => OsCommandResult | Promise<OsCommandResult>)): {
+    calls: { command: string; args: readonly string[]; timeoutMs: number }[];
+    run: OsCommandRunner;
+  } => {
+    const calls: { command: string; args: readonly string[]; timeoutMs: number }[] = [];
+    const run: OsCommandRunner = async (command, args, timeoutMs) => {
+      calls.push({ command, args, timeoutMs });
+      return typeof result === "function" ? result(command, args) : result;
+    };
+    return { calls, run };
+  };
+
+  const darwinResult = async (result: OsCommandResult): Promise<{ decision: OsApprovalDecision; calls: { command: string; args: readonly string[]; timeoutMs: number }[] }> => {
+    const { calls, run } = fake(result);
+    const decision = await runOsApproval(approval, { platform: "darwin", run });
+    return { decision, calls };
+  };
+
+  const linuxResult = async (
+    results: OsCommandResult[],
+  ): Promise<{ decision: OsApprovalDecision; calls: { command: string; args: readonly string[]; timeoutMs: number }[] }> => {
+    const calls: { command: string; args: readonly string[]; timeoutMs: number }[] = [];
+    const run: OsCommandRunner = async (command, args, timeoutMs) => {
+      calls.push({ command, args, timeoutMs });
+      const next = results.shift();
+      if (!next) throw new Error(`unexpected extra dialog: ${command}`);
+      return next;
+    };
+    const decision = await runOsApproval(approval, { platform: "linux", run });
+    return { decision, calls };
+  };
+
+  it("asks macOS with the default 120s timeout and approves only an explicit Approve", async () => {
+    const { decision, calls } = await darwinResult({ code: 0, stdout: "Approve\n" });
+    expect(decision).toEqual({ approved: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ command: "/usr/bin/osascript", timeoutMs: 120_000 });
+    expect(calls[0]!.args).toContain(formatOsApprovalText(approval));
+    expect(calls[0]!.args).toContain("120");
+  });
+
+  it("treats any other macOS answer as cancelled", async () => {
+    for (const result of [{ code: 0, stdout: "Cancel" }, { code: 1, stdout: "" }, { code: 0, stdout: "Approve" }] as OsCommandResult[]) {
+      if (result.code === 0 && result.stdout === "Approve") continue;
+      const { decision } = await darwinResult(result);
+      expect(decision.approved).toBe(false);
+      if (!decision.approved) expect(decision.reason).toBe("cancelled");
+    }
+  });
+
+  it("maps an AppleScript gave-up to timeout, half-closed never approves", async () => {
+    for (const stdout of ["gaveup", "gave up", "gave  UP\n"]) {
+      const { decision } = await darwinResult({ code: 0, stdout });
+      expect(decision.approved).toBe(false);
+      if (!decision.approved) {
+        expect(decision.reason).toBe("timeout");
+        expect(decision.detail).toContain("timed out");
+      }
+    }
+  });
+
+  it("maps runner timeout and error on macOS to denied decisions with detail", async () => {
+    const timedOut = await darwinResult({ code: null, timedOut: true, stdout: "Approve" });
+    expect(timedOut.decision).toMatchObject({ approved: false, reason: "timeout" });
+    const errored = await darwinResult({ code: 2, stdout: "" });
+    expect(errored.decision).toMatchObject({ approved: false, reason: "error" });
+    if (!errored.decision.approved) expect(errored.decision.detail).toContain("osascript exited with code 2");
+  });
+
+  it("maps zenity exit codes: 0 approved, 1 cancelled, 5 timeout, other error", async () => {
+    const approved = await linuxResult([{ code: 0 }]);
+    expect(approved.decision).toEqual({ approved: true });
+    expect(approved.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity"]);
+
+    const cancelled = await linuxResult([{ code: 1 }]);
+    expect(cancelled.decision).toMatchObject({ approved: false, reason: "cancelled" });
+    expect(cancelled.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity"]);
+
+    const timedOut = await linuxResult([{ code: 5 }]);
+    expect(timedOut.decision).toMatchObject({ approved: false, reason: "timeout" });
+    if (!timedOut.decision.approved) expect(timedOut.decision.detail).toContain("timed out");
+    expect(timedOut.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity"]);
+
+    const errored = await linuxResult([{ code: 2 }, { code: 2 }]);
+    expect(errored.decision).toMatchObject({ approved: false, reason: "error" });
+    if (!errored.decision.approved) expect(errored.decision.detail).toContain("kdialog exited with code 2");
+    expect(errored.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity", "/usr/bin/kdialog"]);
+  });
+
+  it("falls back to kdialog when zenity is unavailable, cannot launch or cannot start its toolkit", async () => {
+    const approved = await linuxResult([{ code: null, unavailable: true, detail: "ENOENT" }, { code: 0 }]);
+    expect(approved.decision).toEqual({ approved: true });
+    expect(approved.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity", "/usr/bin/kdialog"]);
+    expect(approved.calls[1]!.args).toContain(formatOsApprovalText(approval));
+
+    const cancelled = await linuxResult([{ code: null, unavailable: true, detail: "ENOENT" }, { code: 1 }]);
+    expect(cancelled.decision).toMatchObject({ approved: false, reason: "cancelled" });
+
+    const errored = await linuxResult([{ code: null, unavailable: true, detail: "ENOENT" }, { code: 2 }]);
+    expect(errored.decision).toMatchObject({ approved: false, reason: "error" });
+    if (!errored.decision.approved) expect(errored.decision.detail).toContain("kdialog exited with code 2");
+
+    const eacces = await linuxResult([{ code: null, detail: "EACCES" }, { code: 0 }]);
+    expect(eacces.decision).toEqual({ approved: true });
+    expect(eacces.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity", "/usr/bin/kdialog"]);
+
+    const startupFailure = await linuxResult([{ code: 127 }, { code: 0 }]);
+    expect(startupFailure.decision).toEqual({ approved: true });
+    expect(startupFailure.calls.map((c) => c.command)).toEqual(["/usr/bin/zenity", "/usr/bin/kdialog"]);
+
+    const bothBroken = await linuxResult([{ code: 127 }, { code: null, unavailable: true, detail: "ENOENT" }]);
+    expect(bothBroken.decision).toMatchObject({ approved: false, reason: "unavailable" });
+    if (!bothBroken.decision.approved) expect(bothBroken.decision.detail).toContain("zenity exited with code 127");
+  });
+
+  it("denies with unavailable when no Linux dialog exists, including ENOENT on both", async () => {
+    const { decision, calls } = await linuxResult([
+      { code: null, unavailable: true, detail: "ENOENT" },
+      { code: null, unavailable: true, detail: "ENOENT" },
+    ]);
+    expect(calls.map((c) => c.command)).toEqual(["/usr/bin/zenity", "/usr/bin/kdialog"]);
+    expect(decision).toMatchObject({ approved: false, reason: "unavailable" });
+    if (!decision.approved) expect(decision.detail).toBe("ENOENT");
+  });
+
+  it("fails closed on unsupported platforms without running any command", async () => {
+    const { calls, run } = fake({ code: 0 });
+    const decision = await runOsApproval(approval, { platform: "win32", run });
+    expect(decision).toMatchObject({ approved: false, reason: "unavailable" });
+    if (!decision.approved) expect(decision.detail).toContain("win32");
+    expect(calls).toEqual([]);
+  });
+
+  it("fails closed as error when the runner throws, and never approves", async () => {
+    const run: OsCommandRunner = async () => { throw new Error("boom"); };
+    const decision = await runOsApproval(approval, { platform: "darwin", run });
+    expect(decision).toEqual({ approved: false, reason: "error", detail: "boom" });
+  });
+
+  it("passes the configured timeout through to both dialog argv and runner", async () => {
+    const { calls, run } = fake({ code: 0, stdout: "Approve" });
+    const decision = await runOsApproval(approval, { platform: "darwin", run, timeoutMs: 2_500 });
+    expect(decision).toEqual({ approved: true });
+    expect(calls[0]).toMatchObject({ timeoutMs: 2_500 });
+    expect(calls[0]!.args.at(-1)).toBe("3");
+  });
+
+  it("exposes no options or environment override on the production entrypoint", () => {
+    expect(requestOsApproval.length).toBe(1);
+    // @ts-expect-error -- production always asks the native OS; only runOsApproval accepts test seams
+    const withOptions = (): Promise<OsApprovalDecision> => requestOsApproval(approval, { platform: "linux" });
+    expect(withOptions).toBeTypeOf("function");
   });
 });

@@ -1,0 +1,15 @@
+$ installagents remove demo-skill --project --confirm
+--- stdout ---
+plan: remove skill demo-skill in project
+  targets: codex
+  destinations: $FIXTURE/remove-project-preview/project/.agents/skills/demo-skill
+  source: $FIXTURE/remove-project-preview/demo-skill
+  digest: 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569
+  force: false
+  replacement: dir -> absent (adapter codex, skill, before 0bc32c58db244948fd5a0fd010d27bc11cbf0e66fc29818eae1e3fdc1bfea569, after absent)
+  summary: remove skill demo-skill in project for codex
+  plan digest $PLAN_DIGEST
+removed demo-skill from: $FIXTURE/remove-project-preview/project/.agents/skills/demo-skill
+--- stderr ---
+
+--- exit code: 0

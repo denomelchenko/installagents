@@ -6,7 +6,7 @@
 | Consumed by | `packages/web/src/render.ts` (the strings) and `packages/cli/src/site.ts` (which pages exist). The renderer cites a row by its ID |
 | Governed by | `docs/DESIGN.md`: section 8 page map, section 8.6 hero budget, section 9 trust component, section 10 state presentations, section 13 copy rules. Also `docs/superpowers/specs/2026-10-14-agents-mcp-site-design.md` section 4 and section 6 criteria 5, 6, 8 and 10 |
 | Vocabulary | `CONTEXT.md`: artifact, harness, install target, materialization, drift, trust axis, provenance. The page word is spelled `catalog` everywhere, matching the route and the page name |
-| Surface | the five exported pages (`index.html`, `installed.html`, `catalog.html`, `a/<name>.html`, `journal.html`) plus `llms.txt` and `journal.jsonl`, and the same pages served on loopback |
+| Surface | four pages exported by default (`index.html`, `installed.html`, `catalog.html`, `a/<name>.html`) plus `llms.txt`; `journal.html` with `journal.jsonl` is exported only with `--include-journal`, and the same pages are served on loopback with the journal always present |
 | Pages in this deck | overview, installed matrix, catalog, artifact card, journal. The doctor page and the failure documents are served only and are listed in section 10 |
 | Revision measured | HEAD `cebfda9` plus the working tree of 2026-10-16, node `v24.19.0` |
 
@@ -50,7 +50,7 @@ The wording of the two bans above is deliberate: the strings and the tokens a re
 
 ## 1. Shared chrome
 
-The nav, the footer and the skip link are identical on all five pages. The footer carries no version number, no build stamp and no year.
+The nav, the footer and the skip link are shared by every rendered page. The journal nav link appears in served mode and in an export made with `--include-journal`; a default export omits it. The footer carries no version number, no build stamp and no year.
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
@@ -64,11 +64,13 @@ The nav, the footer and the skip link are identical on all five pages. The foote
 | `CHR-08` | Footer, licence id, mono | `Apache-2.0` | 24 | 10 | 1 |
 | `CHR-09` | Footer sentence, after the licence id | `No analytics, no cookies, no network calls.` | 60 | 43 | 7 |
 | `CHR-10` | Footer link, llms.txt | `llms.txt` | 24 | 8 | 1 |
+| `CHR-11` | Nav link, journal page, served mode or exported with --include-journal | `Journal` | 24 | 7 | 1 |
 
 **Notes for the renderer.**
 
 - One label per destination covers spelling: `Catalog`, not `catalogue`, not `Browse`.
 - The nav keeps the wordmark and the four links on one row while they fit, and it wraps to a second line below that width rather than becoming a menu. There is no menu button, because no script exists to open one.
+- `Journal` is the fifth link in served mode and in an opt-in export. A default export renders no journal nav link, no journal page, no artifact History section and no journal sitemap entry; nothing in its chrome claims that a journal is absent.
 - `<html lang="en">` is on every document. It is an attribute, not a string, and it is listed here because a reviewer checks it with the copy.
 - The footer sentence means what DESIGN section 3.2 says it means: the page requests the document and its stylesheet and nothing else. It is not a claim that the browser reached the page without a network.
 
@@ -83,8 +85,8 @@ The document title is read in the browser tab and in a search result. It is the 
 | `TIT-03` | Document title, installed page | `Installed - installagents` | 64 | 25 | 3 |
 | `TIT-04` | Document title, artifact page, name from the manifest | `{artifact name} - installagents` | 64 | 31 | 4 |
 | `TIT-05` | Document title, doctor page, served mode only | `Doctor - installagents` | 64 | 22 | 3 |
-| `TIT-06` | Document title, journal page | `Journal - installagents` | 64 | 23 | 3 |
-| `TIT-07` | Meta description, journal page | `Every write the hub committed, newest first.` | 160 | 44 | 7 |
+| `TIT-06` | Document title, journal page, served mode or exported with --include-journal | `Journal - installagents` | 64 | 23 | 3 |
+| `TIT-07` | Meta description, journal page, served mode or exported with --include-journal | `Every write the hub committed, newest first.` | 160 | 44 | 7 |
 
 ## 3. Overview page
 
@@ -109,7 +111,7 @@ The page that answers what this is and where to start, in one viewport. The hero
 
 **Hero budget, against DESIGN section 8.6.** The headline is 52 characters and 8 words against a cap of 52 characters and 8 words. The subtext is 75 characters and 13 words against a cap of 110 characters and 20 words. The button label is 7 characters against a cap of 24. The state line template is within its cap of 60 and is one line of running text, never three numbers with three labels, never a card.
 
-**The state line is data.** `{n}` three times is one template, filled from the matrix: the number of distinct artifacts, the number of harnesses represented, and the number of rows whose state is drift or missing — the rows the doctor page lists, so the two pages cannot disagree. The singular form for a count of one is `1 artifact`, `1 harness`, `1 drifted`. When the counts are all zero the line is the fixed string in row `OV-04`, and the rest of the page renders unchanged, because an empty catalog is not an error on this page.
+**The state line is data.** `{n}` three times is one template, filled from the matrix: the number of distinct artifacts, the number of harnesses represented, and the number of rows whose state is drift or missing, the rows the doctor page lists, so the two pages cannot disagree. The singular form for a count of one is `1 artifact`, `1 harness`, `1 drifted`. When the counts are all zero the line is the fixed string in row `OV-04`, and the rest of the page renders unchanged, because an empty catalog is not an error on this page.
 
 **Axis definitions.** `OV-06` to `OV-10` define the vocabulary that the artifact card's component then uses. They are a definition list: the axis name is the term, the sentence is the definition. They are not a summary and they carry no state, so they render the same on a page whose artifact count is zero.
 
@@ -143,7 +145,7 @@ The page that answers what is on this machine, where it landed, and what drifted
 **Notes for the renderer.**
 
 - `IN-18`, `foreign (not ours)`, is the visible form of the origin vocabulary. Foreign is neutral and is never rendered in the failure colour: an artifact somebody else put there is not a defect.
-- The two captions in `IN-02` and `IN-03` are mutually exclusive. Exported pages render paths relative to the home directory and served pages render the absolute path (DESIGN section 8.2, privacy rule). The command in `IN-12` comes from the README and is the only command this page prints.
+- The two captions in `IN-02` and `IN-03` are mutually exclusive. Exported pages render paths relative to the configured home (`~/...`) or project root (`./...`) and render every other absolute POSIX, Windows or UNC path as the fixed marker `(external path)`; an empty or trailing-separator path renders as `(path)`. A served page keeps its current absolute location display (DESIGN section 8.2, privacy rule). The command in `IN-12` comes from the README and is the only command this page prints.
 - The state and origin words are always present as words. The colour mark beside them is redundant by design, which is what keeps the table readable in a single colour.
 
 ## 5. Catalog page
@@ -167,11 +169,9 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 | `CA-13` | Exported mode, one line where the form would be | `Search and filters are available in the local console.` | 90 | 54 | 9 |
 | `CA-14` | Exported mode, group heading for kind skill | `Skills` | 32 | 6 | 1 |
 | `CA-15` | Exported mode, group heading for kind mcp_server | `MCP servers` | 32 | 11 | 2 |
-| `CA-16` | Exported mode, group heading for kind plugin | `Plugins` | 32 | 7 | 1 |
 | `CA-17` | Result row, label before the twelve-character digest handle | `sha256` | 16 | 6 | 1 |
 | `CA-18` | Result row, kind word for kind skill | `Skill` | 24 | 5 | 1 |
 | `CA-19` | Result row, kind word for kind mcp_server | `MCP server` | 24 | 10 | 2 |
-| `CA-20` | Result row, kind word for kind plugin | `Plugin` | 24 | 6 | 1 |
 | `CA-21` | Result row, licence value when the source declares none | `not declared` | 24 | 12 | 2 |
 | `CA-22` | Result count above the rows, more than one match | `{n} artifacts match.` | 60 | 20 | 3 |
 | `CA-23` | Result count above the rows, exactly one match | `1 artifact matches.` | 60 | 19 | 3 |
@@ -189,7 +189,7 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 
 | Select | Options after `Any` | Option value |
 | --- | --- | --- |
-| Kind | `Skill`, `MCP server`, `Plugin` (rows `CA-18`, `CA-19`, `CA-20`) | `skill`, `mcp_server`, `plugin` |
+| Kind | `Skill`, `MCP server` (rows `CA-18`, `CA-19`) | `skill`, `mcp_server` |
 | Harness | one per adapter registry id, rendered as the id itself: `claude-code`, `codex`, `cursor`, `opencode`, `dsh`, `windsurf-devin`, `openhands` | the registry id |
 | Format | `parsed`, `not parsed`, `unreadable` | the state word |
 | Provenance | `declared`, `not declared`, `mismatch` | the state word |
@@ -197,6 +197,8 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 | Signed | `attested`, `no attestation` | the state word |
 
 The harness labels are the registry ids because the adapter interface carries no display name, and because the matrix column shows the same token: one label per thing. The kind option values are the manifest ids and the visible labels are the two words a reader uses, which is the one place in this deck where a value and its label differ, and it is deliberate.
+
+**Plugin is not a supported kind.** This revision supports two kinds, `skill` and `mcp_server`. No Plugin option, group heading or row word is rendered, a lock that declares kind `plugin` is refused, and the catalog ignores an unknown kind query filter (including `plugin`) rather than showing an empty or failed result.
 
 **The row handle.** The twelve-character digest beside the label in `CA-17` is a handle for telling two entries apart in a list, and the visible ellipsis is what says so. It is never the value a reader verifies against; the artifact card prints all 64 characters under the same label.
 
@@ -220,8 +222,8 @@ The page a reader lands on with one artifact in mind, and the page an agent fetc
 | `AR-10` | Where it came from, label before the full 64-character digest | `sha256` | 24 | 6 | 1 |
 | `AR-11` | h2 over the artifact's own matrix rows, served mode only | `Local state` | 60 | 11 | 2 |
 | `AR-12` | Link to the matrix page, in Local state and in both notices | `Installed matrix` | 32 | 16 | 2 |
-| `AR-13` | h2 over the recorded observations | `History` | 60 | 7 | 1 |
-| `AR-14` | History when no observation is recorded for the artifact | `Nothing has been recorded for this artifact yet.` | 90 | 48 | 8 |
+| `AR-13` | h2 over the recorded observations, served mode or exported with --include-journal | `History` | 60 | 7 | 1 |
+| `AR-14` | History when no observation is recorded for the artifact, served mode or exported with --include-journal | `Nothing has been recorded for this artifact yet.` | 90 | 48 | 8 |
 | `AR-15` | Drift notice above the handoff block, the state word alone | `drift` | 16 | 5 | 1 |
 | `AR-16` | Drift notice, sentence after the word | `These bytes no longer match the recorded digest.` | 90 | 48 | 8 |
 | `AR-17` | Missing notice above the handoff block, the state word alone | `missing` | 16 | 7 | 1 |
@@ -240,6 +242,8 @@ The page a reader lands on with one artifact in mind, and the page an agent fetc
 **No copy button.** The command line is selectable in one click by CSS, and there is no button beside it, because a button without a script cannot copy and a control that cannot act is a lie. The same rule leaves the doctor page without a repair button.
 
 **No filler for an absent value.** `AR-03` renders only when the manifest carries a version, and `AR-14` is the History section with nothing recorded. Where the data carries nothing, the line goes; a line is never rendered with a stand-in word.
+
+**History is opt-in on an export.** In served mode the card renders `AR-13`, then the newest 100 matching observations, and a paragraph `Showing the newest {shown} of {total} events.` when more exist. A default export omits the History heading and section entirely, so it makes no empty-history claim and carries no event timestamps. An export with `--include-journal` renders the same newest-100 window and the same paragraph. Exported History values pass through the export sanitizer.
 
 ## 7. The trust axis component
 
@@ -270,7 +274,7 @@ Four axes, always four, always in the order format, provenance, scanned, signed,
 
 **The closed vocabulary.** Eleven state phrases and no twelfth. The unfilled column is the honest default in this product, not a fault: a scan that has not been run and a signature the source never made are ordinary, so those marks and words are neutral and the word for a fault appears nowhere near them.
 
-**Evidence lines.** `AX-16` to `AX-20` are the fixed sentences. When the axis is reached, or when it failed, the evidence line is the data string verbatim, printed as the source carries it, never shortened and never paraphrased. `AX-20` is the last resort: it is what any axis renders when the source says nothing about it at all.
+**Evidence lines.** `AX-16` to `AX-20` are the fixed sentences. When the axis is reached, or when it failed, the evidence line is the data string as the source carries it, never shortened and never paraphrased. Served mode prints it verbatim; exported mode passes evidence, source, reference, revision and licence through the export sanitizer (D12): configured home and project-root prefixes become `~/...` and `./...`, other absolute POSIX, Windows or UNC paths become `(external path)`, URLs lose credentials, query and path and keep only scheme and host, and an unparseable URL becomes `(external link)`. `AX-20` is the last resort: it is what any axis renders when the source says nothing about it at all.
 
 Two limits hold in every state (DESIGN section 9.1, both visible on the page): an attestation is reported only when the source itself publishes one, and explaining is not attesting. The evidence describes who ran what, against which bytes, and when.
 
@@ -321,8 +325,10 @@ args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
 | Overview | the fixed state line `OV-04`, `0 artifacts, 0 harnesses, 0 drifted`; every other section unchanged | nothing is hidden, and no section is dropped |
 | Installed matrix | the sentence `IN-10`; in served mode, the line `IN-11` and the command `IN-12` | the table is not rendered at all. A header-only table reads as a broken page |
 | Catalog | the sentence `CA-27`; in served mode, the line `CA-28` and the command `IN-12`; in exported mode, the line `CA-32` | no zero-row list; in exported mode, no filter form, because a static page cannot process a query string |
-| Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document | a blank card, a card with no name and no axes, and a redirect to the catalog |
-| Journal | the sentence `The journal holds no events.` and no table and no caption | a header-only table, and a caption over zero rows: the window sentence would state a range the trail does not hold |
+| Artifact card | nothing: this page has no empty state. An artifact that is not in the data is answered by the 404 document. A default export omits the History section entirely | a blank card, a card with no name and no axes, a History heading with no events on a default export, and a redirect to the catalog |
+| Journal | served mode or exported with --include-journal: the sentence `The journal holds no events.` and no table and no caption. A default export has no journal page and no journal nav link | a header-only table, and a caption over zero rows: the window sentence would state a range the trail does not hold. A default export writes no `journal.html` or `journal.jsonl` |
+
+**Journal window.** Served mode and an export with `--include-journal` render at most the newest 100 events, newest first. When more exist the caption reads `Showing the newest {shown} of {total} events, since {oldest}.`; otherwise it reads `The last {counted} event(s), since {oldest}.` The `total` is the true count across the contributing trails, not the rendered window. `journal.jsonl` on an opt-in export carries the same canonical validated newest-100 events, one JSON object per line, newest first; a default export emits neither journal file.
 
 An empty state never carries the accent colour and never carries the failure colour. Emptiness is not failure, and no page spends its alarm colour on a normal state. An error is never rendered as an empty state in the other direction either: a page that could not read the state renders the failure document of section 10, not a clean machine.
 
@@ -360,9 +366,11 @@ The machine-readable index, linked from the nav and the footer on every page. It
 | --- | --- | --- | --- | --- | --- |
 | `LLM-01` | llms.txt, first line | `# installagents` | 64 | 15 | 2 |
 | `LLM-02` | llms.txt, line before the list | `Artifacts known to this hub:` | 64 | 28 | 5 |
-| `LLM-03` | llms.txt, template for one artifact line | `- {name} ({kind}) - {first 12 hex of sha256}...` | 90 | 47 | 9 |
+| `LLM-03` | llms.txt, template for one artifact line | `- [{name}](./a/{name}.html) ({kind}) - {first 12 hex of sha256}...` | 90 | 66 | 9 |
 
-The per-artifact JSON-LD is data, not copy: its `@context`, `@type` and `identifier` values are serialized from the manifest and no sentence in it is authored here.
+An artifact line links to its card with a site-relative URL beginning `./a/`, so the exported site works from any subpath; the name in the address is percent-encoded and the visible name, kind and digest are data. The default export has no journal line and no journal sitemap entry; an export with `--include-journal` adds `journal.html` to the sitemap. `sitemap.xml` and `robots.txt` carry site-relative addresses for the same reason, and every exported text field passes through the sanitizer.
+
+The per-artifact JSON-LD is data, not copy: its `@context`, `@type` and `identifier` values are serialized from the manifest and no sentence in it is authored here. `catalog.json` and JSON-LD carry no local paths.
 
 ## 12. Accessible names for every interactive control
 
@@ -375,7 +383,7 @@ The full set. Every row is a control a reader can reach with the Tab key.
 | Nav link, catalog | all five pages | `a` | `Catalog` | visible text |
 | Nav link, matrix | all five pages | `a` | `Installed matrix` | visible text |
 | Nav link, index file | all five pages | `a` | `llms.txt` | visible text |
-| Nav link, journal | all five pages, first after the wordmark | `a` | `Journal` | visible text |
+| Nav link, journal | served mode, and exported with --include-journal; first after the wordmark | `a` | `Journal` | visible text |
 | Nav link, doctor | served mode only | `a` | `Doctor` | visible text |
 | Footer link, index file | all five pages | `a` | `llms.txt` | visible text |
 | Primary nav landmark | all five pages | `nav` | `Primary` | `aria-label`; no visible text carries this |
@@ -423,6 +431,8 @@ Each of these is emitted by `packages/web/src/render.ts` and none of them surviv
 5. **The harness facet shows the registry ids**, because no display name exists in the adapter interface and the matrix column shows the same token.
 6. **The artifact command's path is data.** `HND-01` fixes the words and the spacing; the path is the reference the manifest carries, and the source reference is subject to the privacy rule of DESIGN section 8.2 wherever it is a home-relative path.
 7. **`docs/DESIGN.md` section 8.6's worked example is illustrative.** Its three counts are not strings and must not be rendered as literal values.
+8. **Journal and History are opt-in on an export, and plugin is not a supported kind.** A default export omits the journal page, its nav link, artifact History and its sitemap entry; `--include-journal` restores the canonical validated newest-100 view with the true total. Served mode always carries the journal. The Plugin option, heading, row word and kind filter value are removed; locks declaring `plugin` are refused and unknown kind filters are ignored.
+9. **Exported text uses path markers and relative links.** D12 sanitization replaces external absolute paths with `(external path)`, empty or trailing-separator paths with `(path)`, and unparseable URLs with `(external link)`; `llms.txt`, `sitemap.xml`, `robots.txt` and page links are relative to the site root so an export works under a subpath.
 
 ## 15. How to check this deck
 
@@ -438,10 +448,103 @@ Each check is mechanical and is meant to run against this file, not to be read.
 3. **Every row is inside its cap.** No `Ch` value exceeds its `Cap` value, and the two counts are recomputable from the String cell by splitting on whitespace and counting code points:
 
    ```bash
-   node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
+   node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
    ```
 
-   The last run of it reports `rows 139, rows outside their cap or miscounted: 0`.
+   The last run of it reports `rows 174, rows outside their cap or miscounted: 0`.
 4. **Every control has a name.** The control list in section 12 is complete for the four pages, and each name in it appears as a visible string in the page sections or is one of the three landmarks labelled by `aria-label`.
 5. **No capability that the README and the spec do not state.** Every claim in a string traces to `README.md` or to the spec, and the four claims spec section 10 forbids appear nowhere.
 6. **The banned tokens.** The gate's own pattern runs over this file and over every emitted string, and this file is written so that the pattern finds nothing in it.
+
+## 16. CLI diagnostics and export handoff (not page copy)
+
+These strings are printed to the terminal by the CLI, not rendered into a page, and they are
+normative here for the same reason as the served-only rows: a reader meets them in the same
+vocabulary. Counts follow the rule above. The doctor CLI rows `DR-01` to `DR-11` are emitted by
+the core doctor command; the served web doctor page is not wired to them and still renders
+`ER-16` and the install command for a proven row (DESIGN section 8.5 records the measured
+divergence).
+
+| ID | Where it appears | String | Cap | Ch | Wd |
+| --- | --- | --- | --- | --- | --- |
+| `EX-01` | Export preview, output line, no existing output | `no existing output; a new directory will be created` | 90 | 51 | 9 |
+| `EX-02` | Export preview, output line, existing empty directory | `the existing empty directory will be used` | 90 | 41 | 7 |
+| `EX-03` | Export preview, output line, verified owned output without --replace | `existing output verified as an installagents export and will be replaced` | 110 | 72 | 11 |
+| `EX-04` | Export preview, output line, any existing non-empty output with --replace | `the existing tree will be moved wholesale to backup and replaced; contents not enumerated` | 140 | 89 | 14 |
+| `EX-05` | Export preview or export, foreign, edited, legacy or unregistered non-empty output without --replace | `export output is not owned by installagents or does not match its verified manifest; use export --replace to move it wholesale to backup` | 200 | 136 | 23 |
+| `EX-06` | Export preview or export, refused outDir overlapping a hub-private path | `refusing to export into a hub-private path or one of its parents/children: {target}` | 120 | 83 | 13 |
+| `EX-07` | Export preview or export, refused outDir equal to or above a home or project root | `refusing to export over a home or project root: {target}` | 120 | 56 | 10 |
+| `EX-08` | Export, missing --out | `export needs --out <dir>: the site is written there, never ./dist by surprise` | 120 | 77 | 13 |
+| `EX-09` | Export, OS approval refused because the plan digest changed | `the plan changed since it was previewed; rerun the command to preview the current plan` | 120 | 86 | 15 |
+| `EX-10` | Export, OS approval without a previewed plan | `approval needs the previewed plan; run export again to preview` | 100 | 62 | 10 |
+| `EX-11` | Export, success line | `exported {count} files to {outDir}` | 90 | 34 | 5 |
+| `EX-12` | Export preview, first plan line | `plan: export {scope} to {outDir}` | 90 | 32 | 5 |
+| `EX-13` | Export preview or export, symlink or non-directory output | `export output must be a real directory` | 90 | 38 | 7 |
+| `EX-14` | Stale writer lock after a crash, retry guidance | `the {scope} writer lock at {path} belongs to a dead writer (pid {pid}, started {started}); run '{command}' to clear it, then retry` | 180 | 130 | 22 |
+| `EX-15` | Manual unlock, holder still alive | `refused to unlock {scope} scope: the writer lock at {path} holder pid {pid} is still running; it was left intact` | 180 | 112 | 20 |
+| `EX-16` | Manual unlock, unreadable or unknown owner | `refused to unlock {scope} scope: the writer lock at {path} has an unreadable or unknown owner ({reason}); it was left intact; inspect it by hand, then retry` | 200 | 156 | 27 |
+| `EX-17` | Manual unlock, break file already held | `another unlock is already in progress for {scope} scope; if no unlock is running, inspect and remove {breakPath} by hand, then retry` | 180 | 132 | 22 |
+| `EX-18` | Manual unlock, writer changed during unlock | `the writer lock changed while unlocking; the quarantined file is at {quarantine}; inspect it by hand` | 140 | 100 | 16 |
+| `EX-19` | Manual unlock, break file cannot be created | `cannot create the unlock break at {breakPath}: {message}` | 140 | 56 | 8 |
+| `EX-20` | CLI write, native OS approval cancelled | `OS approval was cancelled; no new changes were applied` | 80 | 54 | 9 |
+| `EX-21` | CLI write, native OS approval timed out | `OS approval timed out; no new changes were applied` | 80 | 50 | 9 |
+| `EX-22` | CLI write, native OS approval unavailable (no graphical dialog or unsupported platform) | `OS approval is unavailable; no new changes were applied` | 80 | 55 | 9 |
+| `EX-23` | CLI write, native OS approval failed | `OS approval failed; no new changes were applied` | 80 | 47 | 8 |
+| `DR-01` | Doctor CLI, provable user-scope drift or missing row | `run repair {name} --confirm` | 90 | 27 | 4 |
+| `DR-02` | Doctor CLI, unproven user-scope skill drift or missing row | `run repair {name} --confirm --force` | 90 | 35 | 5 |
+| `DR-03` | Doctor CLI, provable project-scope drift or missing row | `run repair {name} --confirm --project` | 90 | 37 | 5 |
+| `DR-04` | Doctor CLI, unproven project-scope skill drift or missing row | `run repair {name} --confirm --force --project` | 90 | 45 | 6 |
+| `DR-05` | Doctor CLI, unproven user-scope MCP server row | `installagents repair {name} --force --confirm` | 90 | 45 | 5 |
+| `DR-06` | Doctor CLI, unproven project-scope MCP server row | `installagents repair {name} --force --confirm --project` | 90 | 55 | 6 |
+| `DR-07` | Doctor CLI, second line after an unproven row | `cannot prove {path} is ours - the hub cannot prove the destination is its own; --force replaces it anyway` | 160 | 105 | 19 |
+| `DR-08` | Doctor CLI, skill row the store cannot replay | `the store cannot replay its tree; reinstall it from a source` | 120 | 60 | 11 |
+| `DR-09` | Doctor CLI, server row the store cannot replay, files are data | `the store cannot replay {name}; reinstall {name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove {name} from {files}` | 300 | 198 | 28 |
+| `DR-10` | Doctor CLI, project server entry unclaimed or claim mismatch, files are data | `the entry is unclaimed or its signed claim does not match; reinstall {name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove {name} from {files}` | 300 | 225 | 34 |
+| `DR-11` | Doctor CLI, server row with no stored entry | `the entry is unclaimed; reinstall {name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove {name} from the config file` | 320 | 198 | 29 |
+
+**Export handoff and recovery notes.**
+
+- `installagents export --out <dir>` prints the preview first and exits `5` until `--confirm` is
+  passed. `--confirm` only requests the native OS approval dialog at action time; it never
+  authorizes a write by itself. The dialog shows a concise action summary and the full plan
+  digest, and the hub rechecks the digest under the writer lock before exporting. The preview
+  lists the plan digest and every file the export will write; a changed plan between preview and
+  approval is refused with `EX-09`.
+- Every CLI write run with `--confirm` and every MCP write tool asks for the native OS approval
+  dialog at action time. Planning is recovery-first: an interrupted transaction already on disk
+  is recovered before the prompt and the preview carries a recovery note. Cancelled, timed out,
+  unavailable and failed dialogs fail closed. A denial applies no new changes to installed
+  targets, lock, state or store content and appends no journal success event. On the CLI a denial
+  exits `5` and prints `EX-20` to `EX-23`; on MCP a denial
+  records only the refusal journal entry (verb `refusal`, artifact name, targets, scope) and
+  returns `needsConfirmation` with the preview, plan and approval reason. If the state root is
+  fresh, the refusal creates nothing. Planning an export may create hub-private lock or state
+  bookkeeping; a refused export writes no export files. An unavailable dialog covers a platform
+  with no graphical dialog and a platform the hub does not support. A plan whose digest changed
+  is refused without applying new changes to installed targets or writing export files. There
+  are no persistent grants and no `authorize` command; a legacy
+  `grant.json` or `projects/*.json` file is inert, never read as authority and never deleted
+  automatically. OS approval is not a boundary against code running as the same OS user.
+- Ownership comes from the hub-private registry at `~/.installagents/exports/registry.json` and
+  the per-file manifest inside the exported tree. Without `--replace`, a new or empty directory
+  is accepted, a registered owned export is verified and every file hashed before replacement
+  (`EX-03`), and any other non-empty tree, including a legacy export without a registry entry, is
+  refused with `EX-05` without reading its file contents.
+- With `--replace`, preview states `EX-04` for any existing non-empty output, owned or foreign:
+  the old tree is moved wholesale to backup and replaced, its contents are never enumerated,
+  read, hashed or listed. The refusal rules `EX-06` and `EX-07` apply with and without `--replace`.
+- The journal is opt-in: only `--include-journal` writes `journal.html` and `journal.jsonl` and
+  adds the Journal nav link and artifact History. A default export writes neither file.
+- Nested output directories are created as needed. If an export is interrupted, the next export
+  or console run recovers from the write-ahead marker before reading state: it restores an
+  interrupted swap or removes a stage and the directories it created, including a parent created
+  before the marker was updated (tracked conservatively as not yet created, so recovery leaves a
+  surviving empty parent in place rather than removing a directory someone else may now use).
+- A crashed writer leaves a stale writer lock. `installagents unlock` clears the user lock and
+  `installagents unlock --project` clears the project lock, refusing a live or unknown owner and
+  holding the exact break file `<stateRoot>/lock.json.writer.unlock` while it works. If an unlock
+  itself crashed and the break file remains, `EX-17` names it: inspect that no unlock is running,
+  remove that exact break file by hand, then retry the unlock and then the export. The next
+  export after unlock recovers the interrupted export before taking its snapshot.
+- `EX-14` through `EX-19` are the lock and unlock diagnostics a reader acts on; exit `5` means
+  the hub needs a human decision or repair, not that the requested write was applied.

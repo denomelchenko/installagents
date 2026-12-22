@@ -1,11 +1,12 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
-import { readStoredServer, UnreadableBlobError } from "./manifest.js";
-import { ownership, type UserState } from "./state.js";
-import { StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
+import { readStoredServer, stable, UnreadableBlobError } from "./manifest.js";
+import { canonicalPath, isTxSlotName, ownership, type UserState } from "./state.js";
+import { assertTreeReadable, StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
 /**
  * Every state a row can carry, in the type's own order, and the type read off the list: a surface
@@ -66,70 +67,135 @@ export function buildMatrix(
     projectRoot?: string;
     locks: { user: LockLike | null; project: LockLike | null };
     states?: { user: UserState | null; project: UserState | null };
+    /** Which scope states passed whole-state verification; project ownership never trusts the lock alone. */
+    authenticated?: { user?: boolean; project?: boolean };
+    /** Restrict the rows to these scopes; omitted means both, in the usual order. */
+    scopes?: readonly Scope[];
+    /** Restrict artifact and config rows to these names; missing rows for other names are omitted too. */
+    names?: ReadonlySet<string>;
   },
 ): MatrixRow[] {
   const rows: MatrixRow[] = [];
   const scopeOpts = { home: opts.home, ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}) };
+  const scopes = (["user", "project"] as const).filter((scope) => !opts.scopes || opts.scopes.includes(scope));
+  const wanted = opts.names;
+  const canon = new Map<string, string>();
+  const canonical = (path: string): string => {
+    let found = canon.get(path);
+    if (found === undefined) { found = canonicalPath(path); canon.set(path, found); }
+    return found;
+  };
+  // Indexes are built once per request: a shared root or a shared config file is read once, not once
+  // per adapter, and lock lookups no longer scan every entry for every name.
+  const lockByName = new Map<Scope, Map<string, LockLike["entries"][number]>>();
+  const recordsByScope = new Map<Scope, { committedTargets: Set<string>; anyTargets: Set<string>; projectDigests: Map<string, Set<string>> }>();
+  for (const scope of ["user", "project"] as const) {
+    const entries = new Map<string, LockLike["entries"][number]>();
+    for (const entry of opts.locks[scope]?.entries ?? []) entries.set(entry.name, entry);
+    lockByName.set(scope, entries);
+    const dated = opts.states?.[scope] ?? null;
+    const committedTargets = new Set<string>();
+    const anyTargets = new Set<string>();
+    const projectDigests = new Map<string, Set<string>>();
+    for (const record of dated?.records ?? []) {
+      anyTargets.add(record.target);
+      if (record.state !== "committed") continue;
+      committedTargets.add(record.target);
+      if (scope === "project" && record.digest !== undefined) {
+        const key = canonical(record.target);
+        let digests = projectDigests.get(key);
+        if (!digests) { digests = new Set<string>(); projectDigests.set(key, digests); }
+        digests.add(record.digest);
+      }
+    }
+    recordsByScope.set(scope, { committedTargets, anyTargets, projectDigests });
+  }
+  // A base listing is shared by every adapter whose target resolves to the same directory.
+  const listings = new Map<string, string[] | StoreError>();
+  const listBase = (base: string): string[] => {
+    const key = canonical(base);
+    let found = listings.get(key);
+    if (found === undefined) {
+      try { found = readdirSync(base).sort(); }
+      catch (error) {
+        const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+        found = new StoreError(`cannot read the base at ${base}: ${cause}`);
+      }
+      listings.set(key, found);
+    }
+    if (found instanceof StoreError) throw found;
+    return found;
+  };
+  // A directory named by a lock is hashed; an unowned one is only proved readable (D-59 reasons stay).
+  const digestProbes = new Map<string, { digest: string | null; reason?: string }>();
+  const metaProbes = new Map<string, string | undefined>();
+  const probeDigest = (path: string): { digest: string | null; reason?: string } => {
+    const key = canonical(path);
+    let found = digestProbes.get(key);
+    if (found === undefined) {
+      try { found = { digest: treeDigest(readTree(path, TREE_CEILING)) }; }
+      catch (error) {
+        if (!(error instanceof StoreError)) throw error;
+        found = { digest: null, reason: error.message };
+      }
+      digestProbes.set(key, found);
+    }
+    return found;
+  };
+  const probeMeta = (path: string): string | undefined => {
+    const key = canonical(path);
+    if (metaProbes.has(key)) return metaProbes.get(key);
+    let reason: string | undefined;
+    try { assertTreeReadable(path, TREE_CEILING); } catch (error) {
+      if (!(error instanceof StoreError)) throw error;
+      reason = error.message;
+    }
+    metaProbes.set(key, reason);
+    return reason;
+  };
   for (const adapter of adapters) {
-    for (const scope of ["user", "project"] as const) {
-      // Both roots are read on every call: a project install is an install, and a matrix built from
-      // the home lock alone made it invisible to a plain `verify` (finding 6).
-      const lock = opts.locks[scope];
+    for (const scope of scopes) {
+      const lock = lockByName.get(scope)!;
+      const recordIndex = recordsByScope.get(scope)!;
       const dated = opts.states?.[scope] ?? null;
+      const trusted = scope !== "project" || opts.authenticated?.project === true;
       for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
         if (!existsSync(target.base)) continue;
-        let names: string[];
-        try {
-          names = readdirSync(target.base).sort();
-        } catch (error) {
-          // A base the hub cannot read is the same fact as a tree it cannot read: one named error,
-          // which is what every caller already turns into a sentence.
-          const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
-          throw new StoreError(`cannot read the base at ${target.base}: ${cause}`);
-        }
+        const names = listBase(target.base);
         for (const name of names) {
+          if (isTxSlotName(name)) continue;
+          if (wanted && !wanted.has(name)) continue;
           const path = join(target.base, name);
           const stat = lstatSync(path);
           const isLink = stat.isSymbolicLink();
-          // A base is shared with the harness that owns it, so a plain file beside the artifacts is
-          // not one: `~/.agents/skills` carries a sources note, and reading it as a tree crashed
-          // every verb that builds the matrix. Anything else that is not a directory or a link — a
-          // fifo, a socket, a device — cannot be read, and skipping it was the one answer `list` may
-          // not give: it reported nothing where the base holds something unreadable (S1.10).
           if (!isLink && !stat.isDirectory()) {
             if (!stat.isFile()) {
-              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: ownership(dated, path) === "hub" ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
+              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: recordIndex.committedTargets.has(path) ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
             }
             continue;
           }
-          // D-59: bounded, and the failure lands on the row. One directory the hub cannot read (over the
-          // ceiling, or a permission it does not have) used to throw out of `buildMatrix` and remove the
-          // whole view, including rows that were perfectly readable.
+          const entry = lock.get(name);
           let digest: string | null = null;
           let reason: string | undefined;
           if (!isLink) {
-            try {
-              digest = treeDigest(readTree(path, TREE_CEILING));
-            } catch (error) {
-              if (!(error instanceof StoreError)) throw error;
-              reason = error.message;
+            if (entry) {
+              const probed = probeDigest(path);
+              digest = probed.digest;
+              reason = probed.reason;
+            } else {
+              reason = probeMeta(path);
             }
           }
-          // Ownership is by DESTINATION (the state) and health by DIGEST: a shared base
-          // (.agents/skills) makes our bytes visible to several harnesses, a same-name directory the
-          // hub never wrote there is somebody else's (finding 7), and changed bytes must read as
-          // drift, not as a foreign artifact.
-          const entry = lock?.entries.find((e) => e.name === name);
-          // Rule 25: an install made before the state existed has no record, so its bytes matching
-          // the lock are the evidence that the destination is ours — reconciled on read, never written.
-          const owned = ownership(dated, path) === "hub" || (!hasRecord(dated, path) && !!entry && digest === entry.digest);
-          // A link at a destination the lock names is not the hub's work: install writes copies, so a
-          // link there is a swap. It reads as drift, never as a healthy third state (finding 3).
+          // Ownership is by destination and health by digest: shared bases and same-name foreign
+          // directories keep the meaning they had before memoization (findings 6, 7).
+          const owned = scope === "project"
+            ? trusted && recordIndex.committedTargets.has(canonical(path))
+            : recordIndex.committedTargets.has(path) || (!recordIndex.anyTargets.has(path) && !!entry && digest === entry.digest);
           const link = entry ? "drift" : "symlink";
           const state: RowState =
             reason !== undefined
               ? "unreadable"
-              : lstatSync(path).isSymbolicLink()
+              : isLink
                 ? link
                 : !entry
                   ? "copy"
@@ -141,42 +207,93 @@ export function buildMatrix(
       }
     }
   }
-  // Config entries are rows too: the file is read, never readdir'd, and the store's copy of the
-  // manifest is the only thing that can say an entry still matches what the hub wrote.
+  // Config entries are rows too: the file is read once per physical site per request.
+  const configCache = new Map<string, ReturnType<typeof readConfigEntries>>();
+  const storedServers = new Map<string, { server: ReturnType<typeof readStoredServer>; reason?: string }>();
+  const readServer = (scope: Scope, digest: string): { server: ReturnType<typeof readStoredServer>; reason?: string } => {
+    const storeRoot = join(scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd()), ".installagents", "store");
+    const key = `${scope}\u0000${canonical(storeRoot)}\u0000${digest}`;
+    let found = storedServers.get(key);
+    if (found === undefined) {
+      try { found = { server: readStoredServer(storeRoot, digest) }; }
+      catch (error) {
+        if (!(error instanceof UnreadableBlobError)) throw error;
+        found = { server: null, reason: error.message };
+      }
+      storedServers.set(key, found);
+    }
+    return found;
+  };
   for (const adapter of adapters) {
-    for (const scope of ["user", "project"] as const) {
+    for (const scope of scopes) {
       const site = adapter.config?.(scope, scopeOpts);
       if (!site) continue;
-      const lock = opts.locks[scope];
-      const storeRoot = join(scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd()), ".installagents", "store");
-      const entries = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+      const lock = lockByName.get(scope)!;
+      const dated = opts.states?.[scope] ?? null;
+      const siteFile = canonical(site.file);
+      const configKey = `${siteFile}\u0000${site.format}\u0000${site.key}`;
+      let entries = configCache.get(configKey);
+      if (entries === undefined) {
+        entries = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+        configCache.set(configKey, entries);
+      }
       for (const [name, value] of Object.entries(entries)) {
-        const owned = lock?.entries.find((e) => e.name === name && e.targets.includes(adapter.id));
-        const hub = owned?.kind === "mcp_server";
-        // D-152: a blob the store cannot read is one unreadable row, not an abort of the whole matrix.
+        if (wanted && !wanted.has(name)) continue;
+        const owned = lock.get(name);
+        const ownsHere = !!owned && owned.targets.includes(adapter.id);
+        let hub: boolean = ownsHere && owned?.kind === "mcp_server";
         let server: ReturnType<typeof readStoredServer> = null;
         let reason: string | undefined;
-        if (hub) {
-          try { server = readStoredServer(storeRoot, owned.digest); } catch (error) {
-            if (!(error instanceof UnreadableBlobError)) throw error;   // a damaged tree record still aborts, named
-            reason = error.message;
-          }
+        if (hub && owned) {
+          const stored = readServer(scope, owned.digest);
+          server = stored.server;
+          reason = stored.reason;
+        }
+        if (hub && scope === "project") {
+          const claim = owned && opts.authenticated?.project === true
+            ? dated?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === name && c.adapterId === adapter.id && c.artifactDigest === owned.digest && c.siteFile === siteFile)
+            : undefined;
+          const fragment = server ? createHash("sha256").update(stable(site.entry(server))).digest("hex") : null;
+          if (!claim || fragment === null || claim.expectedFragmentDigest !== fragment) hub = false;
         }
         const state: RowState = !hub ? "copy" : reason ? "unreadable" : server && sameJson(site.entry(server), value) ? "copy" : "drift";
         rows.push({ name, harness: adapter.id, path: site.file, state, origin: hub ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: hub ? "mcp_server" : undefined, ...(reason ? { reason } : {}) });
       }
     }
   }
-  for (const scope of ["user", "project"] as const) {
+  const seen = new Set(rows.map((r) => `${r.name}\u0000${r.harness}\u0000${r.scope}\u0000${r.kind ?? ""}`));
+  const adaptersById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
+  for (const scope of scopes) {
+    const trusted = scope !== "project" || opts.authenticated?.project === true;
+    const recordIndex = recordsByScope.get(scope)!;
+    const validClaim = (entry: { name: string; digest: string; kind?: LockEntry["kind"] }, adapter: Adapter): boolean => {
+      if (scope !== "project") return true;
+      if (!trusted || entry.kind !== "mcp_server") return false;
+      const site = adapter.config?.("project", scopeOpts);
+      if (!site) return false;
+      const claim = recordIndex && opts.states?.project?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === entry.name && c.adapterId === adapter.id && c.artifactDigest === entry.digest && c.siteFile === canonical(site.file));
+      if (!claim) return false;
+      try {
+        const stored = readServer("project", entry.digest);
+        return !!stored.server && claim.expectedFragmentDigest === createHash("sha256").update(stable(site.entry(stored.server))).digest("hex");
+      } catch { return false; }
+    };
     for (const entry of opts.locks[scope]?.entries ?? []) {
+      if (wanted && !wanted.has(entry.name)) continue;
       for (const harness of entry.targets) {
-        // The scope is part of the key: a name installed in both roots is two rows, and a missing
-        // row belongs to the lock that named it, not to whichever row was seen first. The kind is
-        // part of it too: a foreign config entry cannot hide a missing skill of the same name.
-        if (!rows.some((r) => r.name === entry.name && r.harness === harness && r.scope === scope && r.kind === entry.kind)) {
-          const adapter = adapters.find((a) => a.id === harness);
-          if (adapter) rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", scope, conformance: adapter.conformance, kind: entry.kind });
+        // The scope and kind belong to the key: a foreign config entry cannot hide a missing skill,
+        // and a name installed in both roots is two rows.
+        if (seen.has(`${entry.name}\u0000${harness}\u0000${scope}\u0000${entry.kind ?? ""}`)) continue;
+        const adapter = adaptersById.get(harness);
+        if (!adapter) continue;
+        if (scope === "project") {
+          if (entry.kind === "mcp_server") { if (!validClaim(entry, adapter)) continue; }
+          else {
+            const committed = (adapter.targets(scope, scopeOpts) as InstallTarget[]).some((t) => recordIndex.projectDigests.get(canonical(join(t.base, entry.name)))?.has(entry.digest));
+            if (!trusted || !committed) continue;
+          }
         }
+        rows.push({ name: entry.name, harness, path: "", state: "missing", origin: "hub", scope, conformance: adapter.conformance, kind: entry.kind });
       }
     }
   }

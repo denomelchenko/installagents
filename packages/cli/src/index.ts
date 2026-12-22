@@ -1,30 +1,24 @@
-import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
-import { Store, StoreError, TREE_CEILING, assertNoLink, listStore, privateDir, readTree, readTreeRecordAt, treeDigest, type TreeFile } from "../../core/src/store.js";
-import { LockError, assertArtifactName, assertDirectChild, isInstant, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { diagnose, installArtifact, installServer, list, remove, repair, verify } from "../../core/src/usecases.js";
-import { ManifestError, readArtifact, readMetadata, type Kind, type McpServer } from "../../core/src/manifest.js";
-import { ConfigError, readConfigEntries, writeConfigEntry } from "../../core/src/config.js";
-import { RecordError, grantPath, lockPath, readScopeGrant, readState, statePath, stateRoot, type UserState } from "../../core/src/state.js";
+import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { StoreError, listStore, readTreeRecordAt, type TreeFile } from "../../core/src/store.js";
+import { LockError, assertArtifactName, readLock, unlockWriterLock, withWriterLock, type Lockfile } from "../../core/src/lock.js";
+import { RECOVERED_NOTE, diagnose, installArtifact, installServer, list, planDigest, planUpdate, recoverPendingUnderLock, remove, repair, updateArtifact, verify, type Decision, type PlanInfo, type TransactionPlanInfo } from "../../core/src/usecases.js";
+import { ManifestError, readArtifact, type Kind, type McpServer } from "../../core/src/manifest.js";
+import { ConfigError } from "../../core/src/config.js";
+import { RecordError, lockPath, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
-import { WRITE_VERBS, askDoor, authorizeCommand, grantedLineFor, previewLines, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal, type WriteVerb } from "../../core/src/authorise.js";
-import { GrantError, canonical, writeGrant, type Grant } from "../../core/src/grant.js";
-import { appendEvent, openJournal } from "../../core/src/journal.js";
-import type { InstallTarget, Scope } from "../../core/src/adapter.js";
-import { adapters, adapterById } from "../../adapters/src/registry.js";
+import { askDoor, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
+import { canonical, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { appendEvent, appendEventLocked, openJournal } from "../../core/src/journal.js";
+import type { Scope } from "../../core/src/adapter.js";
+import { adapters } from "../../adapters/src/registry.js";
 
 export interface CliDeps {
   home: string;
   projectRoot: string;
   out: (line: string) => void;
-  /**
-   * The terminal a person grants from. A real run reads the process; a test that cannot allocate a
-   * pty (this harness has none) injects the two facts it would have observed, so the branch that
-   * writes a permission file is exercised rather than described.
-   */
-  isTTY?: boolean;
-  ask?: (question: string) => Promise<string>;
+  /** Test seam: production asks the native OS dialog through requestOsApproval. */
+  approveOs?: OsApprover;
 }
 export { EXIT } from "../../core/src/exit.js";
 
@@ -36,18 +30,71 @@ function named(error: unknown): error is Error {
   return isNamedError(error);
 }
 
+type Plan = PlanInfo;
+
+/** D3 full preview: every field a person confirms, then the digest bound to that plan. */
+function previewPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string): string[] {
+  const lines = [
+    `plan: ${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
+    `  targets: ${plan.targets.join(", ") || "none"}`,
+    `  destinations: ${plan.destinations.join(", ") || "none"}`,
+    `  source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
+    `  digest: ${plan.digest ?? "not applicable"}`,
+    ...(update ? [`  from: ${update.from || "absent"}`, `  to: ${update.to || "absent"}`] : []),
+    `  force: ${plan.force}`,
+  ];
+  if (!plan.replacements.length) lines.push("  replacement: none");
+  for (const r of plan.replacements) {
+    lines.push(`  replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`);
+  }
+  lines.push(`  summary: ${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope} for ${plan.targets.join(", ") || "no targets"}`);
+  lines.push(`  plan digest ${plan.planDigest}`);
+  return lines;
+}
+
+/** Warnings core gathered before the plan line, followed by the full preview. */
+function planPreview(answer: Decision, canonicalSource?: string): string[] {
+  if (!answer.plan) return answer.lines;
+  const at = answer.lines.findIndex((line) => line.startsWith("plan: "));
+  return [...(at > 0 ? answer.lines.slice(0, at) : []), ...previewPlan(answer.plan as Plan, answer.update, canonicalSource)];
+}
+
+/** The sentence a refused OS dialog prints; every reason fails closed with exit 5. */
+function osDeniedLine(reason: Extract<OsApprovalDecision, { approved: false }>["reason"]): string {
+  const sentences: Record<typeof reason, string> = {
+    cancelled: "OS approval was cancelled; no new changes were applied",
+    timeout: "OS approval timed out; no new changes were applied",
+    unavailable: "OS approval is unavailable; no new changes were applied",
+    error: "OS approval failed; no new changes were applied",
+  };
+  return sentences[reason];
+}
+
+/** The native OS dialog's request for a planned transaction: summary, digest and bounded detail. */
+function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string): OsApprovalRequest {
+  return {
+    verb: plan.verb,
+    name: plan.name,
+    scope: plan.scope,
+    digest: plan.planDigest,
+    summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
+    detail: [
+      `targets: ${plan.targets.join(", ") || "none"}`,
+      `destinations: ${plan.destinations.join(", ") || "none"}`,
+      `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
+      ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
+      `force: ${plan.force}`,
+      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+    ],
+  };
+}
+
 /**
  * Everything the hub records for a scope lives under one directory: the lock that says what was
  * installed, and the store that holds the bytes it was built from. They move together — a project
  * install whose lock sat in the project while its store sat in `$HOME` would be half-scoped, and
  * would still write into the caller's home, which is the one thing `--project` exists to prevent.
  */
-/**
- * A project grant is the user root's record, not the project's: a permission sitting inside the
- * project would be a permission the project grants itself, so a clone would arrive carrying it
- * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
- */
-
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const [cmd, ...rest] = argv;
   // D-121: both spellings carry the value. `--target codex` and `--target=codex` read alike.
@@ -117,15 +164,12 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     deps.out(`unknown scope: ${asked}; the scopes are user, project and all`);
     return EXIT.needsHuman;
   }
-  /**
-   * D-28: a writing verb acts only when the call says so. The preview below runs before any byte
-   * moves; GR-1 replaces this flag with a live grant, not with a different default.
-   */
+  /** D-28: a writing verb acts only when the call says so; --confirm asks the native OS dialog. */
   const confirmed = bool("--confirm");
   // A writing verb touches one root, so `--scope` answers it exactly as `--project` does. `--scope
   // all` names two roots and a write has one, so it is refused rather than narrowed in silence.
-  const writes = cmd === "install" || cmd === "remove" || cmd === "repair" || cmd === "authorize";
-  if (writes && asked === "all") {
+  const writes = cmd === "install" || cmd === "remove" || cmd === "repair" || cmd === "update" || cmd === "prune";
+  if ((writes || cmd === "unlock") && asked === "all") {
     deps.out(`a writing verb touches one root: name it with --project or --scope project`);
     return EXIT.needsHuman;
   }
@@ -161,27 +205,36 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const projectLock = readLockOrRefuse("project");
   if (!userLock || !projectLock) return EXIT.needsHuman;
   const locks = { user: userLock, project: projectLock };
-  /**
-   * The grant is read for the scope a verb writes, and a file the door cannot parse is refused like a
-   * malformed lock: one sentence, exit 5, never a stack trace. A read verb that does not write does
-   * not read it, so a damaged grant does not cost visibility.
-   */
-  const grantAt = (which: Scope): Grant | null | undefined => {
+  /** The tail every refusal shares — core's `refusalLinesFor` with this CLI's nothing sentence. */
+  const refusalLines = (answer: Refusal, nothing: string): string[] => refusalLinesFor(answer, nothing);
+  /** Ask the native OS dialog once; any refusal prints its sentence and never falls through to a write. */
+  const approveOs = deps.approveOs ?? requestOsApproval;
+  const askOs = async (request: OsApprovalRequest): Promise<boolean> => {
+    let decision: OsApprovalDecision;
     try {
-      return readScopeGrant(deps, which);
-    } catch (error) {
-      if (error instanceof GrantError) { deps.out(error.message); return undefined; }
-      throw error;
+      decision = await approveOs(request);
+    } catch {
+      decision = { approved: false, reason: "error" };
     }
+    if (decision.approved) return true;
+    deps.out(osDeniedLine(decision.reason));
+    return false;
   };
-  /** What allowed a write that was not confirmed, printed by the caller (core returns the sentence). */
-  const grantedLine = (answer: Allowed, grant: Grant | null): void => {
-    const line = grantedLineFor(answer, grant);
-    if (line) deps.out(line);
+  /** After OS approval, re-plan before core executes; a fresh root stays pure (no key, state root or journal). */
+  const recheckedPlan = (planned: Decision, fresh: Decision): number | null => {
+    if (fresh.plan && fresh.plan.planDigest === planned.plan?.planDigest) return null;
+    if (fresh.plan) {
+      deps.out("the plan changed since it was previewed; rerun the command to preview the current plan");
+      return EXIT.needsHuman;
+    }
+    for (const line of fresh.lines) deps.out(line);
+    return fresh.code;
   };
-  /** The tail every refusal shares — core's `refusalLinesFor`, with this CLI's project root. */
-  const refusalLines = (answer: Refusal, grant: Grant | null, nothing: string, fill: { source?: string; targets?: readonly string[] } = {}): string[] =>
-    refusalLinesFor(answer, grant, nothing, deps.projectRoot, fill);
+  /** D3: the preview names the artifact's canonical source directory, not the journal's "local" tag. */
+  const lockedSource = (name: string): string | undefined => {
+    const entry = locks[scope].entries.find((e) => e.name === name);
+    return entry ? canonical(entry.ref) : undefined;
+  };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
   const stateAt = (which: Scope): UserState | null | undefined => {
     try {
@@ -205,82 +258,11 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // lock, which two installs cannot hold at once.
 
   switch (cmd) {
-    case "authorize": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--revoke', '--source', '--targets', '--operations', '--expires']), 0);
+    case "unlock": {
+      const bad = parseGuard(new Set(['--project', '--scope']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
-      const file = grantPath(deps, scope);
-      if (bool("--revoke")) {
-        if (!existsSync(file)) { deps.out(`no grant to revoke at ${file}`); return EXIT.clean; }
-        await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
-          openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-          rmSync(file, { force: true });
-          // §3: the revoke's last act. Its own verb, because a line that says `grant` for both
-          // directions cannot be read; the targets went with the file, so none are named.
-          appendEvent(deps, scope, { verb: "revoke", name: "", targets: [] });
-        });
-        deps.out(`revoked the grant at ${file}`);
-        return EXIT.clean;
-      }
-      // A grant is a person's decision: an automated call can never write one through this verb.
-      if (!(deps.isTTY ?? process.stdin.isTTY)) {
-        deps.out("authorize requires a terminal: a grant is a person's decision, not an automated call");
-        return EXIT.needsHuman;
-      }
-      const source = flag("--source");
-      if (!source || !existsSync(source) || !statSync(source).isDirectory()) {
-        deps.out("authorize requires --source <dir> naming an existing directory");
-        return EXIT.needsHuman;
-      }
-      // S1.12: a grant covers the harnesses the person names, and a default covers one they did not.
-      const targets = [...new Set((flag("--targets") ?? "").split(",").map((s) => s.trim()).filter(Boolean))];
-      if (!targets.length) {
-        deps.out(`authorize requires --targets: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
-        return EXIT.needsHuman;
-      }
-      const unknownTarget = targets.filter((id) => !adapterById(id));
-      if (unknownTarget.length) { deps.out(`unknown harness: ${unknownTarget.join(",")}`); return EXIT.needsHuman; }
-      const operations = [...new Set((flag("--operations") ?? "install,update").split(",").map((s) => s.trim()).filter(Boolean))];
-      const unknownOperation = operations.filter((op) => !(WRITE_VERBS as readonly string[]).includes(op));
-      if (unknownOperation.length) {
-        deps.out(`unknown operation: ${unknownOperation.join(",")}; writing verbs are ${WRITE_VERBS.join(", ")}`);
-        return EXIT.needsHuman;
-      }
-      const expiresAt = flag("--expires") ?? null;
-      if (expiresAt !== null && !isInstant(expiresAt)) {
-        deps.out("--expires must be an ISO 8601 instant with a time and a zone, like 2030-01-01T00:00:00Z; a bare date expires at 00:00 UTC on the day it names");
-        return EXIT.needsHuman;
-      }
-      const root = canonical(resolve(source));
-      const question = `type the source path to grant ${root}: `;
-      let reply: string;
-      if (deps.ask) {
-        reply = await deps.ask(question);
-      } else {
-        const { createInterface } = await import("node:readline/promises");
-        const rl = createInterface({ input: process.stdin, output: process.stdout });
-        reply = await rl.question(question);
-        rl.close();
-      }
-      if (canonical(resolve(reply.trim())) !== root) { deps.out("the answer did not match; no grant was written"); return EXIT.needsHuman; }
-      const value: Grant = {
-        version: 1, sources: [root], targets, operations: operations as WriteVerb[], expiresAt,
-        grantedAt: new Date().toISOString(),
-        // The record says which project it was granted for: the file sits in the user root, and the
-        // path it is filed under is what a write into that project is checked against (S1.1).
-        projectRoot: scope === "project" ? canonical(deps.projectRoot) : null,
-      };
-      // C2.2: the grant file is written under the same writer lock as the lock and the state, so a
-      // re-issue cannot interleave with a verb reading it, and two grants to one project cannot merge
-      // half of each. It is a transaction like any other write.
-      await withWriterLock(join(stateRoot(deps, scope), "lock.json"), async () => {
-        openJournal(deps, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-        writeGrant(file, value);
-        // §3: after the grant write, inside the same lock. The targets are the harness ids it grants;
-        // the source is a path, which the journal drops rather than copies (§1).
-        appendEvent(deps, scope, { verb: "grant", name: "", targets: value.targets });
-      });
-      deps.out(`granted ${operations.join(",")} from ${root} to ${targets.join(",")} (${expiresAt === null ? "until revoked" : `until ${expiresAt}`})`);
-      deps.out("a grant on a directory covers whatever is put in it later");
+      const result = unlockWriterLock(lockPath(deps, scope), { scope });
+      deps.out(result.cleared ? `cleared the dead writer lock at ${lockFile}.writer` : `no writer lock to clear at ${lockFile}.writer`);
       return EXIT.clean;
     }
     case "install": {
@@ -329,31 +311,50 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
       // A3.6a: a registration is a transaction of its own (`installServer`), so it is a core use case
       // too and no surface builds argv for it. A3.1: the directory copy is `installArtifact`.
+      const force = bool("--force");
       if (artifact.kind === "mcp_server" && artifact.server) {
-        const answer = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, confirmed, showEnv: bool("--show-env") });
+        const showEnv = bool("--show-env");
+        if (!confirmed) {
+          const answer = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: false, force, showEnv });
+          for (const line of answer.lines) deps.out(line);
+          return answer.code;
+        }
+        const planned = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: false, force, showEnv, planOnly: true });
+        if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
+        for (const line of planPreview(planned, canonical(dir))) deps.out(line);
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir))))) return EXIT.needsHuman;
+        const changed = recheckedPlan(planned, await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: false, force, showEnv, planOnly: true }));
+        if (changed !== null) return changed;
+        const answer = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: true, force, showEnv, expectedPlanDigest: planned.plan.planDigest });
         for (const line of answer.lines) deps.out(line);
         return answer.code;
       }
-      const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, confirmed, force: bool("--force") });
+      if (!confirmed) {
+        const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, approved: false, force });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      }
+      const planned = await installArtifact(adapters, deps, scope, { dir, name, targets, approved: false, force, planOnly: true });
+      if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
+      for (const line of planPreview(planned, canonical(dir))) deps.out(line);
+      if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir))))) return EXIT.needsHuman;
+      const changed = recheckedPlan(planned, await installArtifact(adapters, deps, scope, { dir, name, targets, approved: false, force, planOnly: true }));
+      if (changed !== null) return changed;
+      const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, approved: true, force, expectedPlanDigest: planned.plan.planDigest });
       for (const line of answer.lines) deps.out(line);
       return answer.code;
     }
     case "list": {
       const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--json']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
-      // A3.1: the rows come from the use case, so `hub_list` cannot answer differently. The grant is
-      // this verb's own: only `--json` prints it, and reading it earlier cost a person their rows.
+      // A3.1: the rows come from the use case, so `hub_list` cannot answer differently.
       const user = stateAt("user");
       const project = stateAt("project");
       if (user === undefined || project === undefined) return EXIT.needsHuman;
       try {
         const answer = list(adapters, deps, { locks, states: { user, project } }, readScope);
-        // The envelope `list --json` documents, built here: only this branch needs the grant, and a
-        // damaged one must not cost a person the rows they asked for.
         if (rest.includes("--json")) {
-          const grant = grantAt(scope);
-          if (grant === undefined) return EXIT.needsHuman;
-          deps.out(JSON.stringify({ grant, rows: answer.data }, null, 2));
+          deps.out(JSON.stringify({ rows: answer.data }, null, 2));
         }
         else for (const line of answer.lines) deps.out(line);
         return answer.code;
@@ -390,7 +391,20 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
       // (D-9, 2026-12-09). The verb answers 0 or 5, and refuses before the first delete.
       const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-      const answer = await remove(adapters, deps, scope, { name, confirmed, force: bool("--force"), ...(targets.length ? { targets } : {}) });
+      const force = bool("--force");
+      const planRequest = { name, force, ...(targets.length ? { targets } : {}) };
+      if (confirmed) {
+        const planned = await remove(adapters, deps, scope, { ...planRequest, approved: false, planOnly: true });
+        if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
+        for (const line of planPreview(planned, lockedSource(name))) deps.out(line);
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name))))) return EXIT.needsHuman;
+        const changed = recheckedPlan(planned, await remove(adapters, deps, scope, { ...planRequest, approved: false, planOnly: true }));
+        if (changed !== null) return changed;
+        const answer = await remove(adapters, deps, scope, { ...planRequest, approved: true, expectedPlanDigest: planned.plan.planDigest });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      }
+      const answer = await remove(adapters, deps, scope, { ...planRequest, approved: false });
       for (const line of answer.lines) deps.out(line);
       return answer.code;
     }
@@ -420,44 +434,84 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!name) return EXIT.needsHuman;
       // A3.6b: the repair is a core use case, as install and remove already are (D-9); both shapes
       // live in usecases.ts, and this case parses, calls, and prints the Decision.
-      const answer = await repair(adapters, deps, scope, { name, confirmed, force: bool("--force") });
+      const force = bool("--force");
+      if (confirmed) {
+        const planned = await repair(adapters, deps, scope, { name, approved: false, force, planOnly: true });
+        if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
+        for (const line of planPreview(planned, lockedSource(name))) deps.out(line);
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name))))) return EXIT.needsHuman;
+        const changed = recheckedPlan(planned, await repair(adapters, deps, scope, { name, approved: false, force, planOnly: true }));
+        if (changed !== null) return changed;
+        const answer = await repair(adapters, deps, scope, { name, approved: true, force, expectedPlanDigest: planned.plan.planDigest });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      }
+      const answer = await repair(adapters, deps, scope, { name, approved: false, force });
+      for (const line of answer.lines) deps.out(line);
+      return answer.code;
+    }
+    case "update": {
+      const name = positional("update", "an artifact name");
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--force']), 1);
+      if (bad) { deps.out(bad); return EXIT.needsHuman; }
+      if (!name) return EXIT.needsHuman;
+      const force = bool("--force");
+      if (confirmed) {
+        const planned = await planUpdate(adapters, deps, scope, { name, approved: false, force });
+        if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
+        for (const line of planPreview(planned, lockedSource(name))) deps.out(line);
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name))))) return EXIT.needsHuman;
+        const changed = recheckedPlan(planned, await planUpdate(adapters, deps, scope, { name, approved: false, force }));
+        if (changed !== null) return changed;
+        const answer = await updateArtifact(adapters, deps, scope, { name, approved: true, force, expectedPlanDigest: planned.plan.planDigest });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
+      }
+      const answer = await updateArtifact(adapters, deps, scope, { name, approved: false, force });
       for (const line of answer.lines) deps.out(line);
       return answer.code;
     }
     case "prune": {
       const bad = parseGuard(new Set(['--project', '--scope', '--confirm']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
-      // The store keeps a version nothing names any more, and no read path will ever ask for it:
-      // `repair` and `replay` resolve a digest only out of a lock. A digest one scope's lock still
-      // names is reachable from the other root's readers (`meta` is read in both), so the reference
-      // set is both locks even when only one store is visited.
-      const visited: Scope[] = readScope === "all" ? ["user", "project"] : [readScope];
-      // A store that does not exist holds nothing and its lock file lives under the state root, so
-      // taking that lock would write a directory into a home a preview promised to leave alone.
-      const stores = visited.filter((which) => existsSync(join(stateRoot(deps, which), "store")));
-      /** The preview and the record of a prune: every path it takes with its size, then the total. */
-      const pruneLines = (files: readonly PreviewDelete[], total: string): string[] =>
-        [...files.map((f) => `  ${f.path} (${f.size} bytes)`), total];
-      const run = async (): Promise<number> => {
-        // Re-read behind the lock: an install that finished since the top of the verb has named a
-        // digest this prune would otherwise delete.
+      const shared = resolveAuthIdentity(deps, "user").stateRoot === resolveAuthIdentity(deps, "project").stateRoot;
+      const visited: Scope[] = shared ? ["user"] : readScope === "all" ? ["user", "project"] : [readScope];
+      const lockOrder: Scope[] = shared ? ["user"] : readScope === "all" ? ["user", "project"] : [readScope];
+      type PruneUnit = { scope: Scope; files: PreviewDelete[]; answer: Allowed | Refusal; targets: string[] };
+      type PrunePlan = {
+        digest: string; scope: Scope | "all"; files: { scope: Scope; path: string; size: number }[];
+        targets: string[]; lines: string[]; units: PruneUnit[]; refused: (PruneUnit & { answer: Refusal })[]; unreadable: string | null;
+      };
+      const runLocked = async <T>(body: () => Promise<T> | T): Promise<T> => {
+        const toLock = lockOrder.filter((which) => existsSync(stateRoot(deps, which)));
+        const step = async (index: number): Promise<T> => {
+          if (index >= toLock.length) return await body();
+          const which = toLock[index]!;
+          const lockScope: Scope = shared ? "user" : which;
+          return await withWriterLock(lockPath(deps, which), () => step(index + 1), { scope: lockScope });
+        };
+        return await step(0);
+      };
+      const compute = async (doorApproved: boolean): Promise<{ failed: true } | { failed: false; plan: PrunePlan }> => {
+        let recovered = false;
+        for (const which of visited) {
+          if (existsSync(stateRoot(deps, which))) recovered = (await recoverPendingUnderLock(adapters, deps, which)) || recovered;
+        }
         const user = readLockOrRefuse("user");
         const project = readLockOrRefuse("project");
-        if (!user || !project) return EXIT.needsHuman;
+        if (!user || !project) return { failed: true };
         const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
-        // A state record, committed or not, names the digest the hub put down, and it outlives the
-        // lock entry it was written beside: that copy is the only one `repair` could ever replay, so
-        // it is a reference too (S1.6).
         for (const which of ["user", "project"] as const) {
-          const state = stateAt(which);
-          if (state === undefined) return EXIT.needsHuman;
-          for (const record of state?.records ?? []) namedDigests.add(record.digest);
+          const trusted = readTrustedState(deps, which);
+          for (const record of trusted.state.records) namedDigests.add(record.digest);
+          for (const claim of trusted.state.serverClaims ?? []) namedDigests.add(claim.artifactDigest);
         }
-        const records: { scope: Scope; path: string }[] = []; // trees and meta: what nothing names
-        const blobs: { scope: Scope; path: string }[] = []; // blobs: what no readable tree names
+        const doomedByScope = new Map<Scope, PreviewDelete[]>();
         let unreadable: string | null = null;
-        for (const which of stores) {
-          const root = join(stateRoot(deps, which), "store");
+        for (const which of visited) {
+          const stateRootAt = stateRoot(deps, which);
+          const root = join(stateRootAt, "store");
+          if (!existsSync(root)) continue;
           const held = listStore(root);
           const own = (which === "user" ? user : project).entries.map((e) => e.digest);
           const readable = new Set<string>();
@@ -468,100 +522,137 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
             readable.add(digest);
             for (const f of record) if (f.digest) reachable.add(f.digest);
           }
-          // A digest this store's own lock names has to be replayable here: absent or damaged, its
-          // blobs are unknown, so the blob half would be a guess. The other lock's digests are the
-          // other store's business — it is where that entry's records live.
           for (const digest of own) if (!readable.has(digest)) unreadable ??= digest;
-          for (const digest of held.meta) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "meta", `${digest}.json`) });
-          for (const digest of held.trees) if (!namedDigests.has(digest)) records.push({ scope: which, path: join(root, "trees", digest) });
-          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push({ scope: which, path: join(root, "blobs", digest) });
+          const records: { path: string }[] = [];
+          const blobs: { path: string }[] = [];
+          for (const digest of held.meta) if (!namedDigests.has(digest)) records.push({ path: join(root, "meta", `${digest}.json`) });
+          for (const digest of held.trees) if (!namedDigests.has(digest)) records.push({ path: join(root, "trees", digest) });
+          for (const digest of held.blobs) if (!reachable.has(digest)) blobs.push({ path: join(root, "blobs", digest) });
+          // A tree names blobs and never the reverse: trees and meta go first, and a missing named tree keeps blobs.
+          const doomed = (unreadable ? records : [...records, ...blobs])
+            .map((f) => ({ path: f.path, size: statSync(f.path).size }));
+          if (doomed.length) doomedByScope.set(which, doomed);
         }
-        // A tree names blobs and never the reverse, so trees and meta go first and an interrupted
-        // prune leaves extra bytes, never a record pointing at a blob that is gone. A named record
-        // that cannot be read hides the blobs it would name, so the blob half is a guess: keep it.
-        const doomed = (unreadable ? records : [...records, ...blobs])
-          .map((f) => ({ scope: f.scope, path: f.path, size: statSync(f.path).size }));
-        // S1.6: `prune` is its own verb, asked once per scope that holds bytes, each against its own
-        // root's grant, and nothing is deleted until every one of them has answered. The source axis
-        // is the store it would empty — this write names no single artifact to name instead.
-        // Only a scope with something doomed is asked: a store an earlier prune left behind holds
-        // bytes every lock still names, and its refusal ended a prune another root's grant allowed.
-        // With nothing doomed the named scope keeps the floor.
-        const answering = doomed.length ? [...new Set(doomed.map((f) => f.scope))] : [scope];
-        const answers: { answer: Allowed; grant: Grant | null; which: Scope }[] = [];
-        for (const which of answering) {
-          const files = doomed.filter((f) => f.scope === which).map(({ path, size }) => ({ path, size }));
-          const grant = grantAt(which);
-          if (grant === undefined) return EXIT.needsHuman;
+        const targetsFor = (which: Scope): string[] => [...new Set((which === "user" ? user : project).entries.flatMap((e) => e.targets))];
+        const defaultScope: Scope = shared ? "user" : readScope === "all" ? "user" : readScope;
+        const unitScopes: Scope[] = doomedByScope.size ? visited.filter((which) => doomedByScope.has(which)) : [defaultScope];
+        const units: PruneUnit[] = [];
+        for (const which of unitScopes) {
+          const files = doomedByScope.get(which) ?? [];
           const answer = askDoor(
             { verb: "prune", name: "", scope: which, source: canonical(join(stateRoot(deps, which), "store")), destinations: files.map((f) => f.path), deletes: files },
-            { confirmed, grant },
+            { approved: doorApproved },
           );
-          if (!answer.allowed) {
-            const owed = answer.preview.deletes ?? [];
-            const targets = [...new Set((which === "user" ? user : project).entries.flatMap((e) => e.targets))];
-            const total = `would delete ${owed.length} files (${owed.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune`;
-            // A prune that would delete nothing asked for nothing: appending here would create the very
-            // state root its own sentence promises to leave alone (S1.6's "creates nothing"). The line
-            // lands before the sentence is printed, so a journal failure is what the person reads (§3.2).
-            if (owed.length) appendEvent(deps, which, { verb: "refusal", name: "", targets });
-            for (const line of pruneLines(owed, total).slice(0, -1)) deps.out(line);   // every file, then the sentence
-            for (const line of refusalLines(answer, grant, total, { targets })) deps.out(line);
-            return EXIT.needsHuman;
-          }
-          answers.push({ answer, grant, which });
+          units.push({ scope: which, files, answer, targets: targetsFor(which) });
         }
-        for (const { answer, grant, which } of answers) {
-          // A destructive verb that ran by itself answers why it was allowed, as install, remove and
-          // repair do.
-          grantedLine(answer, grant);
-          writeAllowed(answer, (allowed) => {
-            const deleted = allowed.preview.deletes ?? [];
-            // §4: the root this sweep is about to change is read first, under this root's lock, so damage
-            // refuses the prune instead of deleting past a trail it cannot append to. It sits here and not
-            // at the top of the verb: a preview deletes nothing, and a root with nothing doomed writes
-            // nothing — refusing those on damage would answer a question the run never asked.
-            if (deleted.length) openJournal(deps, which);
-            for (const file of deleted) rmSync(file.path, { force: true });
-            // §2/§3: one line per root this sweep changed — `prune` is the verb that touches both. A
-            // root whose store held nothing is not a change and appends none.
-            if (deleted.length) appendEvent(deps, which, { verb: "prune", name: "", targets: [] });
-          });
-        }
-        // The record of what went is the list the doors allowed, not a second count of the same bytes.
-        const taken = answers.flatMap(({ answer }) => answer.preview.deletes ?? []);
-        for (const line of pruneLines(taken, `pruned ${taken.length} files (${taken.reduce((sum, f) => sum + f.size, 0)} bytes)`)) deps.out(line);
-        if (unreadable) {
-          deps.out(`the store cannot read a tree a lock names (${unreadable.slice(0, 12)}); the blobs were left alone`);
-          return EXIT.needsHuman;
-        }
-        return EXIT.clean;
+        const allFiles = units.flatMap((u) => u.files.map((f) => ({ scope: u.scope, path: f.path, size: f.size })));
+        const bytes = allFiles.reduce((sum, f) => sum + f.size, 0);
+        const targets = [...new Set(units.flatMap((u) => u.targets))];
+        const base = { verb: "prune", scope: readScope, files: allFiles, targets, force: false, summary: `delete ${allFiles.length} files (${bytes} bytes)` };
+        const digest = planDigest(base);
+        const lines = [
+          ...(recovered ? [RECOVERED_NOTE] : []),
+          `plan: prune ${readScope} (${allFiles.length} files)`,
+          `  targets: ${targets.join(",") || "none"}`,
+          `  source: ${units[0] ? canonical(join(stateRoot(deps, units[0].scope), "store")) : "no store"}`,
+          "  force: false",
+          ...allFiles.map((f) => `  ${f.path} (${f.size} bytes)`),
+          `  summary: ${base.summary}`,
+          `  plan digest ${digest}`,
+        ];
+        return { failed: false, plan: { digest, scope: readScope, files: allFiles, targets, lines, units, refused: units.filter((u): u is PruneUnit & { answer: Refusal } => !u.answer.allowed), unreadable } };
       };
-      // The race this has is with the writers that build a store, so it takes their lock — one per
-      // store it visits, in the order the CLI reads the two roots. A lock someone else holds is the
-      // answer every other writing verb gives: one sentence and exit 5, never a thrown stack.
-      if (!stores.length) return await run();
-      try {
-        return stores.length === 2
-          ? await withWriterLock(lockPath(deps, "user"), async () => await withWriterLock(lockPath(deps, "project"), run))
-          : await withWriterLock(lockPath(deps, stores[0]!), run);
-      } catch (error) {
-        if (!named(error)) throw error;   // a held writer lock is named; a defect belongs to `main`
-        deps.out(error.message);
+      const preview = await runLocked(() => compute(false));
+      if (preview.failed) return EXIT.needsHuman;
+      const plan = preview.plan;
+      if (!confirmed && plan.lines.includes(RECOVERED_NOTE)) deps.out(RECOVERED_NOTE);
+      if (confirmed) {
+        for (const line of plan.lines) deps.out(line);
+        const bytes = plan.files.reduce((sum, f) => sum + f.size, 0);
+        const shown = plan.files.slice(0, 20).map((f) => `${f.path} (${f.size} bytes)`);
+        if (plan.files.length > shown.length) shown.push(`... ${plan.files.length - shown.length} more files`);
+        if (!(await askOs({
+          verb: "prune", name: "", scope: plan.scope, digest: plan.digest,
+          summary: `prune ${plan.scope} (${plan.files.length} files, ${bytes} bytes)`,
+          detail: [`scope: ${plan.scope}`, `targets: ${plan.targets.join(", ") || "none"}`, `files: ${plan.files.length} (${bytes} bytes)`, ...shown],
+        }))) return EXIT.needsHuman;
+      }
+      const refusalText = (u: PruneUnit): { total: string; files: PreviewDelete[] } => {
+        const files = [...(u.answer.preview.deletes ?? u.files)];
+        return { files, total: `would delete ${files.length} files (${files.reduce((sum, f) => sum + f.size, 0)} bytes); rerun with --confirm to prune` };
+      };
+      if (!confirmed && plan.refused.length) {
+        for (const u of plan.refused) {
+          const { files, total } = refusalText(u);
+          if (files.length) await appendEventLocked(deps, u.scope, { verb: "refusal", name: "", targets: u.targets });
+          for (const file of files) deps.out(`  ${file.path} (${file.size} bytes)`);
+          for (const line of refusalLines(u.answer, total)) deps.out(line);
+        }
         return EXIT.needsHuman;
       }
+      const executed = await runLocked(async () => {
+        const fresh = await compute(confirmed);
+        if (fresh.failed) return null;
+        if (fresh.plan.digest !== plan.digest) {
+          return { code: EXIT.needsHuman, lines: ["the plan changed since it was previewed; rerun the command to preview the current plan"] };
+        }
+        if (!confirmed && fresh.plan.refused.length) {
+          const lines: string[] = [];
+          for (const u of fresh.plan.refused) {
+            const { files, total } = refusalText(u);
+            if (files.length) appendEvent(deps, u.scope, { verb: "refusal", name: "", targets: u.targets });
+            for (const file of files) lines.push(`  ${file.path} (${file.size} bytes)`);
+            lines.push(...refusalLines(u.answer, total));
+          }
+          return { code: EXIT.needsHuman, lines };
+        }
+        const allowed = fresh.plan.units.filter((u): u is PruneUnit & { answer: Allowed } => u.answer.allowed);
+        const lines: string[] = [];
+        for (const u of allowed) {
+          const deleted = u.answer.preview.deletes ?? u.files;
+          writeAllowed(u.answer, () => {
+            if (deleted.length) openJournal(deps, u.scope);
+            for (const file of deleted) rmSync(file.path, { force: true });
+            if (deleted.length) appendEvent(deps, u.scope, { verb: "prune", name: "", targets: [] });
+          });
+        }
+        const taken = allowed.flatMap((u) => u.answer.preview.deletes ?? u.files);
+        lines.push(`pruned ${taken.length} files (${taken.reduce((sum, f) => sum + f.size, 0)} bytes)`);
+        if (fresh.plan.unreadable) lines.push(`the store cannot read a tree a lock names (${fresh.plan.unreadable.slice(0, 12)}); the blobs were left alone`);
+        return { code: fresh.plan.unreadable ? EXIT.needsHuman : EXIT.clean, lines };
+      });
+      if (!executed) return EXIT.needsHuman;
+      for (const line of executed.lines) deps.out(line);
+      return executed.code;
     }
     case "export": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out']), 0);
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out', '--replace', '--include-journal']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const out = flag("--out");
       // D-126 (F5): no inferred ./dist - the site is written where --out names or not at all.
       if (!out) { deps.out("export needs --out <dir>: the site is written there, never ./dist by surprise"); return EXIT.needsHuman; }
-      const { exportSite } = await import("./site.js");
+      const { exportSite, previewExport } = await import("./site.js");
+      const replace = bool("--replace");
+      const includeJournal = bool("--include-journal");
+      const site = { home: deps.home, projectRoot: deps.projectRoot };
       try {
-        const { files } = exportSite({ home: deps.home, projectRoot: deps.projectRoot }, out, readScope);
-        deps.out(`exported ${files.length} files to ${out}`);
-        return EXIT.clean;
+        const preview = await previewExport(site, out, readScope, { replace, includeJournal });
+        for (const line of preview.lines) deps.out(line);
+        if (!confirmed) return EXIT.needsHuman;
+        const info = preview.info;
+        const destinations = info.destinations.slice(0, 20);
+        if (info.destinations.length > destinations.length) destinations.push(`... ${info.destinations.length - destinations.length} more destinations`);
+        if (!(await askOs({
+          verb: "export", name: info.outDir, scope: readScope, digest: info.planDigest,
+          summary: `export ${info.files.length} files to ${info.outDir}${info.replace ? " (replace existing output wholesale)" : ""}`,
+          detail: [
+            `outDir: ${info.outDir}`, `replace: ${info.replace}`, `scope: ${readScope}`, `includeJournal: ${info.includeJournal}`,
+            `files: ${info.files.length}`, ...(info.replacement ? [`replacement: ${info.replacement}`] : []), ...destinations,
+          ],
+        }))) return EXIT.needsHuman;
+        const answer = await exportSite(site, out, readScope, { replace, includeJournal, approved: true, expectedPlanDigest: info.planDigest });
+        for (const line of answer.lines) deps.out(line);
+        return answer.code;
       } catch (error) {
         // D-123: an out path the filesystem refuses (a file where the directory belongs, a file as
         // its parent) names the path and the OS code in one sentence; a defect still escapes.
@@ -571,7 +662,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           return EXIT.needsHuman;
         }
         if (!named(error)) throw error;
-        deps.out(error.message);
+        // D-123: a directory refusal names the path the person asked for.
+        deps.out(error.message === "export output must be a directory" ? `${error.message}: ${out}` : error.message);
         return EXIT.needsHuman;
       }
     }
@@ -601,7 +693,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> --confirm [--name <name>] [--show-env] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> --confirm [--target <ids>] [--project|--scope user|project] | doctor [--scope ...] | repair <name> --confirm [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | authorize --source <dir> --targets <ids> [--operations <verbs>] [--expires <iso>] [--revoke] [--project|--scope user|project] | export --out <dir> [--scope ...] | serve [--port n] [--scope ...] — install, remove, repair and authorize take one root, so --scope all is refused there");
+      deps.out("usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove, repair and prune take one root, so --scope all is refused there");
       return EXIT.needsHuman;
   }
   } catch (error) {

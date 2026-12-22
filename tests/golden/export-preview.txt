@@ -1,0 +1,17 @@
+$ installagents export --out $FIXTURE/export-preview/site
+--- stdout ---
+plan: export all to $FIXTURE/export-preview/site
+  output: no existing output; a new directory will be created
+  .export-manifest.json (1077 bytes)
+  404.html (48858 bytes)
+  catalog.html (49096 bytes)
+  catalog.json (3 bytes)
+  index.html (50686 bytes)
+  installed.html (48960 bytes)
+  llms.txt (47 bytes)
+  robots.txt (47 bytes)
+  sitemap.xml (221 bytes)
+  plan digest $PLAN_DIGEST
+--- stderr ---
+
+--- exit code: 5

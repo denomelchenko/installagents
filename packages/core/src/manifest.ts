@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { StoreError, readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
+import { StoreError, assertDigest, readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
 
-export type Kind = "skill" | "mcp_server" | "plugin";
+export type Kind = "skill" | "mcp_server";
 export type SourceRef = { kind: "local" | "git" | "registry"; ref: string; subpath?: string };
 export type Provenance = { source: string; commit?: string; license?: string };
 
@@ -26,8 +26,10 @@ export interface Manifest {
 }
 
 export class ManifestError extends Error {}
+/** A stored manifest exists as a locked artifact but cannot be replayed into a config (D9). */
+export class UnreplayableManifestError extends ManifestError {}
 
-const KINDS: Kind[] = ["skill", "mcp_server", "plugin"];
+const KINDS: Kind[] = ["skill", "mcp_server"];
 
 export function parseManifest(text: string): Manifest {
   let raw: unknown;
@@ -35,6 +37,7 @@ export function parseManifest(text: string): Manifest {
   const m = raw as Partial<Manifest>;
   if (!m || typeof m !== "object") throw new ManifestError("manifest must be an object");
   if (typeof m.name !== "string" || m.name.length === 0) throw new ManifestError("manifest requires a name");
+  if ((m as { kind?: unknown }).kind === "plugin") throw new ManifestError("manifest kind plugin is not supported");
   if (typeof m.kind !== "string" || !KINDS.includes(m.kind as Kind)) throw new ManifestError("manifest requires a valid kind");
   if (typeof m.digest !== "string" || !/^[0-9a-f]{64}$/.test(m.digest)) throw new ManifestError("manifest requires a sha256 digest");
   const source = m.source as Partial<SourceRef> | undefined;
@@ -103,6 +106,8 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
 export class UnreadableBlobError extends StoreError {}   // D-152: the record is readable, its manifest blob is not
 
 export function readStoredServer(storeRoot: string, digest: string): McpServer | null {
+  // A bad requested digest is the caller's invalid input, not a damaged manifest blob: keep StoreError.
+  assertDigest(digest, "requested digest");
   const record = readTreeRecordAt(storeRoot, digest);
   const manifest = record?.find((f) => f.path === "manifest.json" && f.mode === "file");
   let bytes: Uint8Array | null = null;
@@ -146,10 +151,10 @@ export function readMetadata(files: TreeFile[]): Metadata {
   const match = /^---\n([\s\S]*?)\n---\n/.exec(text);
   if (!match) return { format: "absent", evidence: "directory read; no manifest.json, no SKILL.md frontmatter" };
   const fields: Record<string, string> = {};
-  for (const line of (match[1] ?? "").split("\n")) {
+  for (const [index, line] of (match[1] ?? "").split("\n").entries()) {
     if (!line.trim()) continue;
     const pair = /^([A-Za-z][\w-]*):\s*(.+)$/.exec(line);
-    if (!pair) return { format: "failed", evidence: `SKILL.md frontmatter did not parse at ${JSON.stringify(line)}` };
+    if (!pair) return { format: "failed", evidence: `SKILL.md frontmatter did not parse at line ${index + 1}` };
     fields[pair[1]!] = pair[2]!.trim();
   }
   return { format: "parsed", name: fields["name"], description: fields["description"], version: fields["version"], license: fields["license"], evidence: "SKILL.md frontmatter parsed; name and description read" };

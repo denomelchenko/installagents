@@ -4,11 +4,12 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
-import { canonical } from "../../core/src/grant.js";
-import { recordIntent } from "../../core/src/state.js";
+import { canonical, type OsApprovalDecision, type OsApprovalRequest } from "../../core/src/approval.js";
+import { readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
+import { readJournal } from "../../core/src/journal.js";
 import { EXIT, main, runCli } from "../src/index.js";
 import { commitApplied } from "../../core/src/usecases.js";
 import { readTree as readTreeOf, treeDigest as treeDigestOf } from "../../core/src/store.js";
@@ -23,7 +24,7 @@ function world(): World {
   writeFileSync(join(skill, "scripts", "run.sh"), "echo hi");
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()!, lines: [] };
 }
-const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l) });
+const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l: string) => w.lines.push(l), approveOs: async () => ({ approved: true as const }) });
 
   // A flag that works but is undocumented is a flag nobody uses, and the refusal that guards the
   // other value is invisible too: `--scope all` on a writing verb is refused, and the usage line
@@ -32,7 +33,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     const w = world();
     expect(await runCli(["nonsense"], deps(w))).toBe(EXIT.needsHuman);
     const usage = w.lines.join("\n").replace(/^usage: /, "");
-    for (const verb of ["install", "remove", "repair", "authorize"]) {
+    for (const verb of ["install", "remove", "repair", "update", "prune"]) {
       // ` | ` with spaces is the separator between verb segments; a bare `|` also splits the flag
       // value `--project|--scope user|project`, which would cut the segment before `--scope`.
       const segment = usage.split(" | ").find((s) => s.trim().startsWith(verb));
@@ -102,7 +103,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === w.name)).toBe(true);   // the entry was never dropped
     const refused = w.lines.join("\n");
-    expect(refused.split(codexDest).length - 1).toBe(1);   // D-117: the lost destination is named once, not twice
+    expect(refused.split(codexDest).length - 1).toBe(2);   // D-117: the preview names it once, and the error names it once
     expect(refused).toContain("EACCES");
     expect(refused).not.toContain("Permission denied");
     w.lines = [];
@@ -141,7 +142,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(lock.entries.some((e) => e.name === name)).toBe(true);   // the entry was never dropped
     const refused = w.lines.join("\n");
     const cursorDest = join(w.home, ".cursor", "mcp.json");
-    expect(refused.split(cursorDest).length - 1).toBe(1);   // D-117: the failed config is named once, not twice
+    expect(refused.split(cursorDest).length - 1).toBe(2);   // D-117: the preview names it once, and the error names it once
     expect(refused).toContain("EACCES");
     expect(refused).not.toContain("Permission denied");
   });
@@ -282,18 +283,19 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(existsSync(dest)).toBe(false);
   });
 
-  // D-57's counterpart, and the case the first fix got wrong: a destination the record already
-  // proves is the hub's must be removable however large it grew, because the digest was never the
-  // evidence that mattered there.
-  it("removes a recorded destination that grew past the ceiling", async () => {
+  // D6: over the ceiling without --force refuses before touching the destination; --force removes it.
+  it("removes a recorded destination that grew past the ceiling with --force", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name);
     writeFileSync(join(dest, "big.bin"), "");
     truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
     w.lines = [];
-    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/removed/);
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(dest)).toBe(true);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/could not be read whole/);
     expect(existsSync(dest)).toBe(false);
   });
 
@@ -652,7 +654,7 @@ describe("cli", () => {
     expect(await runCli(["verify"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const { rows } = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: { name: string; harness: string; origin: string }[] };
+    const { rows } = JSON.parse(w.lines.join("\n")) as { rows: { name: string; harness: string; origin: string }[] };
     const mine = rows.filter((r) => r.name === w.name);
     expect(mine.length).toBe(3); // claude-code + codex + openhands all read the same .agents/skills bytes
     expect(mine.every((r) => r.origin === "hub")).toBe(true);
@@ -664,8 +666,8 @@ describe("cli", () => {
     expect(JSON.parse(readFileSync(stateFile, "utf8")).records.some((r: { target: string }) => r.target.endsWith(w.name))).toBe(false);
   });
 
-  // D-28: refusal is the default. The flag is the floor a grant will later replace (GR-1); until
-  // the command says --confirm, a writing verb prints what it would do and writes nothing.
+  // D-28: refusal is the default. Until the command says --confirm, a writing verb prints what it
+  // would do and writes nothing.
   it("writes nothing until the install is confirmed", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
@@ -949,7 +951,7 @@ describe("cli", () => {
     expect(names).not.toContain(w.name);
   });
 
-  it("holds the writer lock for remove, repair and authorize alike", { timeout: 15_000 }, async () => {
+  it("holds the writer lock for remove and repair alike", { timeout: 15_000 }, async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const writer = join(w.home, ".installagents", "lock.json.writer");
@@ -1091,11 +1093,7 @@ describe("cli", () => {
       targets: ["codex"], provenance: { source: artifact }, server: { command: "node" },
     }));
     mkdirSync(join(home, ".installagents"), { recursive: true });
-    writeFileSync(join(home, ".installagents", "grant.json"), JSON.stringify({
-      version: 1, sources: [artifact], targets: ["codex"], operations: ["install", "remove", "update"],
-      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-    }, null, 2));
-    const deps = { home, projectRoot: home, out: (_l: string) => {} };
+    const deps = { home, projectRoot: home, out: (_l: string) => {}, approveOs: async () => ({ approved: true as const }) };
     const lines: string[] = [];
     const d = { ...deps, out: (l: string) => lines.push(l) };
     expect(await runCli(["install", artifact, "--target", "codex", "--confirm", "--name", name], d)).toBe(EXIT.clean);
@@ -1116,8 +1114,9 @@ describe("cli", () => {
     const dest = join(w.home, ".agents", "skills", w.name);
     const stateFile = join(w.home, ".installagents", "state.json");
     // The kill's exact aftermath: bytes on disk, an intent for them, no commit.
-    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; records: { target: string; state: string }[] };
+    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; auth?: unknown; records: { target: string; state: string }[] };
     recorded.records = recorded.records.map((r) => (r.target === dest ? { ...r, state: "intent" } : r));
+    delete recorded.auth; // legacy unsigned user-state fixture; signed state cannot be edited by hand
     writeFileSync(stateFile, JSON.stringify(recorded, null, 2));
     // `doctor` reports the pair as an uncommitted record and settles nothing, which is what the row
     // means by "counted and never driven to a state".
@@ -1140,8 +1139,9 @@ describe("cli", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name);
     const stateFile = join(w.home, ".installagents", "state.json");
-    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; records: { target: string; state: string }[] };
+    const recorded = JSON.parse(readFileSync(stateFile, "utf8")) as { version: 1; auth?: unknown; records: { target: string; state: string }[] };
     recorded.records = recorded.records.map((r) => (r.target === dest ? { ...r, state: "intent" } : r));
+    delete recorded.auth; // legacy unsigned user-state fixture; signed state cannot be edited by hand
     writeFileSync(stateFile, JSON.stringify(recorded, null, 2));
     rmSync(dest, { recursive: true, force: true });   // the kill landed before the rename
     const other = mkdtempSync(join(tmpdir(), "demo-"));
@@ -1492,7 +1492,7 @@ describe("cli", () => {
     const blocked = join(w.home, "blocked");
     writeFileSync(blocked, "not a directory\n");
     expect(await main(["export", "--out", blocked], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines).toEqual([`cannot export to ${blocked}: EEXIST`]);
+    expect(w.lines).toEqual([`export output must be a directory: ${blocked}`]);
     w.lines = [];
 
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -1510,7 +1510,7 @@ describe("cli", () => {
     const file = join(w.home, "blocked");
     writeFileSync(file, "original\n");
     expect(await runCli(["export", "--out", file], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines).toEqual([`cannot export to ${file}: EEXIST`]);
+    expect(w.lines).toEqual([`export output must be a directory: ${file}`]);
     expect(statSync(file).isFile()).toBe(true);
     expect(readFileSync(file, "utf8")).toBe("original\n");
   });
@@ -1549,8 +1549,10 @@ describe("cli", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const out = join(w.home, "out");
     w.lines = [];
-    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.clean);
-    expect(w.lines).toEqual([`exported 13 files to ${out}`]);
+    expect(await runCli(["export", "--out", out, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines[0]).toMatch(/^plan: export all to /);
+    expect(w.lines.join("\n")).toContain("plan digest ");
+    expect(w.lines.at(-1)).toMatch(/^exported \d+ files to /);
   });
 
   // The same policy one layer down: `install` caught every error it met and dressed it as one
@@ -1561,7 +1563,7 @@ describe("cli", () => {
     mkdirSync(join(w.home, ".installagents"), { recursive: true });
     writeFileSync(join(w.home, ".installagents", "store"), "not a directory\n");
     await expect(runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).rejects.toThrow();
-    expect(w.lines).toEqual([]);
+    expect(w.lines.join("\n")).toContain("plan digest");
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
@@ -1585,9 +1587,12 @@ describe("cli", () => {
       // The bytes and the lock are inside the project...
       expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
       expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
-      // ...and the caller's home was not touched at all, which is the point of the flag.
+      // ...and no artifact or lock was written to home. Project auth keys are user-private (D13),
+      // so only ~/.installagents/keys is created there, never ~/.agents or project state.
       expect(existsSync(join(w.home, ".agents"))).toBe(false);
-      expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+      expect(existsSync(join(w.projectRoot, ".installagents", "state.json"))).toBe(true);
+      const keys = readdirSync(join(w.home, ".installagents", "keys"));
+      expect(keys.some((name) => /^project-[0-9a-f]{64}\.key$/.test(name))).toBe(true);
     }
   });
 
@@ -1618,9 +1623,9 @@ describe("cli", () => {
     w.lines = [];
     expect(await runCli(["remove", w.name, "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
-    // The lock stayed in the project across both writes; the home never grew the directory.
+    // The lock stayed in the project across both writes; home holds only the user-private key.
     expect(existsSync(join(w.projectRoot, ".installagents", "lock.json"))).toBe(true);
-    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(readdirSync(join(w.home, ".installagents"))).toEqual(["keys"]);
     expect(existsSync(join(w.home, ".agents"))).toBe(false);
   });
 
@@ -1640,7 +1645,8 @@ describe("cli", () => {
     // F3 of the Task 1 review: the printed advice carries the scope flag that makes it runnable.
     lines.length = 0;
     expect(await runCli(["doctor"], projectDeps)).toBe(EXIT.drift);
-    expect(lines.join("\n")).toContain(`repair ${w.name} --confirm --project`);
+    expect(lines.join("\n")).toContain(`repair ${w.name} --confirm --force --project`);
+    expect(lines.join("\n")).not.toContain("foreign:");
   });
 
   // The other half of finding 6: a row did not say which root it was found under, so two installs
@@ -1689,9 +1695,8 @@ describe("cli", () => {
     expect(w.lines.join("\n")).toContain("another install is running");
   });
 
-  // D-31: the file carries the holder's pid and the mtime is set once, so a slow holder looks
-  // exactly like a dead one. The pid decides; the window only covers a pid that cannot be probed.
-  it("steals a writer file whose holder is gone, however old its mtime", async () => {
+  // D4: a dead writer's complete owner is never taken over; only explicit unlock clears it.
+  it("refuses a writer file whose holder is gone and names manual unlock", async () => {
     const w = world();
     const dir = join(w.home, ".installagents");
     mkdirSync(dir, { recursive: true });
@@ -1701,8 +1706,11 @@ describe("cli", () => {
     writeFileSync(writer, String(gone.pid));
     const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     utimesSync(writer, old, old);
-    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toMatch(/belongs to a dead writer/);
+    expect(w.lines.join("\n")).toContain("installagents unlock");
+    expect(existsSync(writer)).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
   it("keeps the lock of a live holder older than the stale window", async () => {
@@ -1714,12 +1722,12 @@ describe("cli", () => {
     const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     utimesSync(writer, old, old);
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("another install is running; try again in a moment");
+    expect(w.lines.join("\n")).toContain(`another install is running in user scope (pid ${process.pid}); try again in a moment`);
     expect(existsSync(writer)).toBe(true);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
-  it("still steals an unreadable writer file once the window has passed", async () => {
+  it("refuses an unreadable writer file and leaves it untouched", async () => {
     const w = world();
     const dir = join(w.home, ".installagents");
     mkdirSync(dir, { recursive: true });
@@ -1727,8 +1735,10 @@ describe("cli", () => {
     writeFileSync(writer, "a writer that wrote no pid\n");
     const old = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     utimesSync(writer, old, old);
-    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unreadable or unknown owner");
+    expect(existsSync(writer)).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
   // S1.3's class on the one service path the writer lock hid: `${lockFile}.writer`. A dangling link
@@ -1879,7 +1889,7 @@ describe("prune", () => {
     for (const argv of [["prune"], ["prune", "--confirm"]]) {
       w.lines = [];
       expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
-      expect(w.lines).toEqual(["another install is running; try again in a moment"]);
+      expect(w.lines).toEqual([`another install is running in user scope (pid ${process.pid}); try again in a moment`]);
     }
   });
 
@@ -1909,7 +1919,7 @@ describe("prune", () => {
     expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
     w.lines = [];
     expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toBe("pruned 0 files (0 bytes)");
+    expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
     expect(existsSync(join(w.home, ".installagents"))).toBe(false);
     expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
   });
@@ -1926,8 +1936,6 @@ describe("prune", () => {
     expect(out).toMatch(/^would delete 3 files \(\d+ bytes\); rerun with --confirm to prune$/m);
     // S1.6: a count is not a preview. Every path it would take is named, with its size.
     expect(out.match(/^ {2}\/\S+ \(\d+ bytes\)$/gm)).toHaveLength(3);
-    // S1.14: `prune` names no harness of its own, so the command names the lock's — and the store.
-    expect(out).toContain(`to authorise this write: installagents authorize --source ${canonical(join(w.home, ".installagents", "store"))} --targets codex --operations prune --scope user`);
     expect(storeFiles(w.home)).toEqual(before);
   });
 
@@ -2024,7 +2032,7 @@ describe("prune", () => {
     // The user lock no longer names the first version, the project lock still does: the reference
     // set is both locks, so that version's user-store records survive.
     expect(await runCli(["prune", "--confirm", "--scope", "user"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toBe("pruned 0 files (0 bytes)");
+    expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
     expect(storeFiles(w.home)).toEqual(user);
     expect(storeFiles(w.projectRoot)).toEqual(project);
   });
@@ -2038,6 +2046,12 @@ describe("prune", () => {
     mkdirSync(join(skills, ".hub-00000000-0000-0000-0000-000000000000"), { recursive: true });
     writeFileSync(join(skills, ".hub-00000000-0000-0000-0000-000000000000", "SKILL.md"), "# leftover\n");
     recordIntent(join(w.home, ".installagents", "state.json"), join(skills, w.name), lockedDigest(w.home));
+    // recordIntent is the legacy unsigned-state writer; strip the stale MAC the install wrote so the
+    // fixture is a valid private legacy user state rather than a tampered signed document (D7).
+    const intentPath = join(w.home, ".installagents", "state.json");
+    const intent = JSON.parse(readFileSync(intentPath, "utf8")) as Record<string, unknown>;
+    delete intent.auth;
+    writeFileSync(intentPath, `${JSON.stringify(intent, null, 2)}\n`);
     const before = {
       skills: treeFiles(skills),
       lock: readFileSync(join(w.home, ".installagents", "lock.json"), "utf8"),
@@ -2068,48 +2082,9 @@ describe("prune", () => {
     expect(existsSync(storeFile(w.home, "meta", `${digest}.json`))).toBe(true);
   });
 
-  // S1.6: prune asked the door as `remove` with no grant, so a grant that covered removing one
-  // artifact silently covered emptying the store, and its preview named a count rather than the
-  // bytes it would take. The verb is its own, its source axis is the store it empties, and the
-  // preview names every path with its size.
-  it("is its own verb, asks the door per scope, and names every path it takes", async () => {
-    const w = world();
-    const grantFile = (operations: string[]): void => {
-      const path = join(w.home, ".installagents", "grant.json");
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, JSON.stringify({
-        version: 1, sources: [canonical(join(w.home, ".installagents"))], targets: ["codex"], operations,
-        expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-      }));
-    };
-    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    const superseded = lockedDigest(w.home);
-    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
-    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    const before = storeFiles(w.home);
-    const owed = [storeFile(w.home, "trees", superseded), storeFile(w.home, "meta", `${superseded}.json`)];
-    const sized = owed.map((path) => `${path} (${statSync(path).size} bytes)`);
-    grantFile(["install", "remove"]);
-    w.lines = [];
-    expect(await runCli(["prune"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("the operation prune is not granted");
-    expect(storeFiles(w.home)).toEqual(before);
-    grantFile(["prune"]);
-    w.lines = [];
-    expect(await runCli(["prune"], deps(w))).toBe(EXIT.clean);
-    const out = w.lines.join("\n");
-    expect(out).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
-    for (const line of sized) expect(out).toContain(line);
-    for (const path of owed) expect(existsSync(path)).toBe(false);
-    // S1.7 round: a destructive verb that ran by itself answers why it was allowed, as install,
-    // remove and repair already do.
-    expect(out).toContain(`authorised by grant (user): prune from ${canonical(join(w.home, ".installagents", "store"))}`);
-  });
-
-  // S1.7 round: the door was asked for every scope whose `store/` exists, so a store an earlier prune
-  // left behind — holding only bytes a lock still names — was asked anyway, and its refusal ended a
-  // prune the user root's grant already allowed. Only a scope with something doomed is asked.
-  it("does not ask a scope with nothing doomed, so one grant prunes its own root", async () => {
+  // Prune is its own verb: its preview names every path with its size, and --confirm asks the OS once
+  // for the scope holding doomed files, never for a scope whose store is still wholly named.
+  it("is its own verb, prunes only the scope with doomed files, and asks the OS once", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const superseded = lockedDigest(w.home);
@@ -2119,15 +2094,29 @@ describe("prune", () => {
     // in it is still named, which is the shape a root an earlier prune visited keeps.
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     const project = storeFiles(w.projectRoot);
-    // A grant for the user root's store only; `--confirm` would answer for both roots and hide this.
-    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
-      version: 1, sources: [canonical(join(w.home, ".installagents"))], targets: ["codex"], operations: ["prune"],
-      expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-    }));
+    const before = storeFiles(w.home);
+    const owed = [storeFile(w.home, "trees", superseded), storeFile(w.home, "meta", `${superseded}.json`)];
+    const sized = owed.map((path) => `${path} (${statSync(path).size} bytes)`);
+    const requests: OsApprovalRequest[] = [];
+    const approved = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
     w.lines = [];
-    expect(await runCli(["prune"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
-    expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false);
+    expect(await runCli(["prune", "--confirm"], approved)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    expect(request.verb).toBe("prune");
+    expect(request.scope).toBe("all");
+    expect(request.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.summary).toMatch(/^prune all \(\d+ files, \d+ bytes\)$/);
+    const detail = request.detail ?? [];
+    expect(detail).toContain("scope: all");
+    expect(detail.some((line) => /^files: \d+ \(\d+ bytes\)$/.test(line))).toBe(true);
+    for (const line of sized) expect(detail).toContain(line);
+    const out = w.lines.join("\n");
+    expect(out).toMatch(/^  plan digest [0-9a-f]{64}$/m);
+    expect(request.digest).toBe(/^  plan digest ([0-9a-f]{64})$/m.exec(out)?.[1]);
+    expect(out).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
+    for (const line of sized) expect(out).toContain(line);
+    for (const path of owed) expect(existsSync(path)).toBe(false);
     expect(storeFiles(w.projectRoot)).toEqual(project);
   });
 });
@@ -2154,12 +2143,16 @@ describe("mcp install", () => {
     expect(JSON.parse(read(join(w.home, ".config", "opencode", "opencode.json"))).mcp[w.mcpName]).toEqual({ type: "local", command: ["node", "server.js"], environment: { LOG: "debug" } });
     expect(JSON.parse(read(join(w.home, ".config", "devin", "mcp_config.json"))).mcpServers[w.mcpName]).toEqual({ command: "node", args: ["server.js"], env: { LOG: "debug" } });
   });
-  it("records the true kind and writes no dated state for a config entry", async () => {
+  it("records the true kind and retains the signed empty state for a config entry", async () => {
     const w = mcpWorld();
     await runCli(["install", w.artifact, "--target", "codex", "--confirm"], deps(w));
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8"));
     expect(lock.entries[0].kind).toBe("mcp_server");
-    expect(existsSync(join(w.home, ".installagents", "state.json"))).toBe(false);
+    const state = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { version: number; records: unknown[]; pending?: unknown; auth?: { alg?: string; scope?: string } };
+    expect(state.version).toBe(1);
+    expect(state.records).toEqual([]);
+    expect(state.pending).toBeUndefined();
+    expect(state.auth).toMatchObject({ alg: "hmac-sha256", scope: "user" });
   });
   it("keeps a server the hub did not write and refuses to overwrite it", async () => {
     const w = mcpWorld();
@@ -2242,19 +2235,20 @@ describe("mcp install", () => {
     expect(await runCli(["repair", w.mcpName, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toEqual({ type: "stdio", command: "node", args: ["server.js"], env: { LOG: "debug" } });
   });
-  it("asks the door over the config files, and a cover grants the write", async () => {
+  it("asks the OS over the config files and writes only on approval", async () => {
     const w = mcpWorld();
     expect(await runCli(["install", w.artifact, "--target", "cursor"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain(join(w.home, ".cursor", "mcp.json"));
     expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
-    const grant = join(w.home, ".installagents", "grant.json");
-    mkdirSync(dirname(grant), { recursive: true });
-    writeFileSync(grant, JSON.stringify({
-      version: 1, sources: [canonical(w.artifact)], targets: ["cursor"], operations: ["install"],
-      expiresAt: null, grantedAt: new Date().toISOString(),
-    }));
+    let asked = 0;
     w.lines = [];
-    expect(await runCli(["install", w.artifact, "--target", "cursor"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], { ...deps(w), approveOs: async () => { asked++; return { approved: false as const, reason: "cancelled" as const }; } })).toBe(EXIT.needsHuman);
+    expect(asked).toBe(1);
+    expect(w.lines.join("\n")).toContain("OS approval was cancelled; no new changes were applied");
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], { ...deps(w), approveOs: async () => { asked++; return { approved: true as const }; } })).toBe(EXIT.clean);
+    expect(asked).toBe(2);
     expect(JSON.parse(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).mcpServers[w.mcpName]).toBeTruthy();
   });
   it("answers a damaged config file when exporting", async () => {
@@ -2278,298 +2272,209 @@ describe("mcp install", () => {
   });
 });
 
-describe("the grant", () => {
-  // A project grant is the user root's record, keyed by the project's canonical path (S1.1), so the
-  // fixture computes the same name the CLI does rather than writing where the CLI will not look.
+describe("OS approval", () => {
   const grantPath = (w: World, scope: "user" | "project" = "user"): string =>
     scope === "user"
       ? join(w.home, ".installagents", "grant.json")
       : join(w.home, ".installagents", "projects", `${createHash("sha256").update(canonical(w.projectRoot)).digest("hex").slice(0, 12)}.json`);
   const writeGrantFile = (w: World, over: Record<string, unknown> = {}, scope: "user" | "project" = "user"): string => {
     const path = grantPath(w, scope);
-    // 0700 as `privateDir` makes the state root, or the fixture hands `doctor` a directory finding
-    // of its own making and every case that reads it exits 1.
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-    const grant = {
-      version: 1,
-      sources: [w.skill],
-      targets: ["codex"],
-      operations: ["install", "update"],
-      expiresAt: null,
-      grantedAt: "2026-10-29T00:00:00.000Z",
-      projectRoot: scope === "project" ? canonical(w.projectRoot) : null,
-      ...over,
-    };
-    writeFileSync(path, `${JSON.stringify(grant, null, 2)}\n`);
-    // `authorize` writes the grant 0600 (S1.4), so a fixture that left it 0644 made every `doctor`
-    // case that reads it report a wider mode of its own making.
+    writeFileSync(path, `${JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install", "update", "remove", "repair", "prune"],
+      expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z", projectRoot: scope === "project" ? canonical(w.projectRoot) : null, ...over,
+    }, null, 2)}\n`);
     chmodSync(path, 0o600);
     return path;
   };
-  const skillIn = (dir: string): string => {
-    writeFileSync(join(dir, "SKILL.md"), "# grant demo");
-    return dir;
+  const readLock = (root: string) => JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] };
+  const sentence: Record<string, string> = {
+    cancelled: "OS approval was cancelled; no new changes were applied",
+    timeout: "OS approval timed out; no new changes were applied",
+    unavailable: "OS approval is unavailable; no new changes were applied",
+    error: "OS approval failed; no new changes were applied",
   };
-  /**
-   * The one quoting form `shellWord` emits, read back as argv: a `'...'` run, and the `'\''` that
-   * closes and reopens one around an apostrophe. The spaced-path case's old `/'[^']*'|\S+/g` splitter
-   * read `'it'\''s'` as three words, so a name holding an apostrophe could not be reassembled.
-   */
-  const shellWords = (line: string): string[] => {
-    const words: string[] = [];
-    let word = "";
-    let quoted = false;
-    let started = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i]!;
-      if (c === "\\" && line[i + 1] === "'") { word += "'"; i++; started = true; continue; }
-      if (c === "'") { quoted = !quoted; started = true; continue; }
-      if (!quoted && c === " ") { if (started) { words.push(word); word = ""; started = false; } continue; }
-      word += c;
-      started = true;
+
+  it("no longer offers the authorize command and writes no grant", async () => {
+    const w = world();
+    for (const argv of [["authorize", "--source", w.skill, "--targets", "codex"], ["authorize", "--revoke"], ["nonsense"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      const out = w.lines.join("\n");
+      expect(out).toMatch(/^usage: /);
+      expect(out).not.toContain("authorize");
     }
-    if (started) words.push(word);
-    return words;
-  };
+    expect(existsSync(join(w.home, ".installagents", "grant.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "projects"))).toBe(false);
+  });
 
-  /**
-   * The argv a printed command line asks for: past the hub's prefix and, for a project refusal, past
-   * the `cd <project> && ` that has to happen first, then past the program name.
-   */
-  const commandArgv = (printed: string): string[] => {
-    const words = shellWords(printed.replace(/^to authorise this write: /, ""));
-    const at = words[0] === "cd" ? words.indexOf("&&") + 1 : 0;
-    return words.slice(at + 1);
-  };
-
-  it("a covering grant writes without confirmation, and says the grant allowed it", async () => {
+  it("leaves legacy user and project grant files inert and intact", async () => {
     const w = world();
-    writeGrantFile(w);
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
+    const userGrant = writeGrantFile(w);
+    const projectGrant = writeGrantFile(w, {}, "project");
+    const userBefore = readFileSync(userGrant);
+    const projectBefore = readFileSync(projectGrant);
+    let asked = 0;
+    const denied = { ...deps(w), approveOs: async () => { asked++; return { approved: false as const, reason: "cancelled" as const }; } };
+    expect(await runCli(["install", w.skill, "--target", "codex"], denied)).toBe(EXIT.needsHuman);
+    expect(asked).toBe(0);
+    const out = w.lines.join("\n");
+    expect(out).toContain(`would install ${w.name} into ${join(w.home, ".agents", "skills", w.name)}`);
+    expect(out).toContain("--confirm");
+    for (const file of ["lock.json", "state.json", "store"]) expect(existsSync(join(w.home, ".installagents", file))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(readFileSync(userGrant)).toEqual(userBefore);
+    expect(readFileSync(projectGrant)).toEqual(projectBefore);
+    expect(statSync(userGrant).mode & 0o777).toBe(0o600);
+    expect(statSync(projectGrant).mode & 0o777).toBe(0o600);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], denied)).toBe(EXIT.needsHuman);
+    expect(asked).toBe(1);
+    expect(w.lines.join("\n")).toContain(sentence.cancelled);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
+    expect(readFileSync(userGrant)).toEqual(userBefore);
+    expect(readFileSync(projectGrant)).toEqual(projectBefore);
+    w.lines = [];
+    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
+    expect(Object.keys(JSON.parse(w.lines.join("\n")) as Record<string, unknown>)).toEqual(["rows"]);
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain("grant");
+    expect(readFileSync(userGrant)).toEqual(userBefore);
+    expect(readFileSync(projectGrant)).toEqual(projectBefore);
+  });
+
+  it("fails closed with exit 5 and zero writes for every OS denial reason and a thrown approver", async () => {
+    const outcomes: { name: string; approveOs: () => Promise<OsApprovalDecision>; line: string }[] = [
+      { name: "cancelled", approveOs: async () => ({ approved: false, reason: "cancelled" }), line: sentence.cancelled! },
+      { name: "timeout", approveOs: async () => ({ approved: false, reason: "timeout", detail: "the dialog timed out" }), line: sentence.timeout! },
+      { name: "unavailable", approveOs: async () => ({ approved: false, reason: "unavailable", detail: "no native approval dialog is available on freebsd" }), line: sentence.unavailable! },
+      { name: "error", approveOs: async () => ({ approved: false, reason: "error", detail: "osascript exited with code 2" }), line: sentence.error! },
+      { name: "thrown", approveOs: async () => { throw new Error("osascript could not start"); }, line: sentence.error! },
+    ];
+    for (const outcome of outcomes) {
+      const w = world();
+      let asked = 0;
+      const code = await runCli(["install", w.skill, "--target", "codex", "--confirm"], { ...deps(w), approveOs: async () => { asked++; return outcome.approveOs(); } });
+      expect(code, outcome.name).toBe(EXIT.needsHuman);
+      const out = w.lines.join("\n");
+      expect(out, outcome.name).toContain(`plan: install skill ${w.name} in user`);
+      expect(w.lines.at(-1), outcome.name).toBe(outcome.line);
+      expect(asked, outcome.name).toBe(1);
+      expect(existsSync(join(w.home, ".installagents")), outcome.name).toBe(false);
+      expect(existsSync(join(w.home, ".agents")), outcome.name).toBe(false);
+      expect(existsSync(join(w.projectRoot, ".installagents")), outcome.name).toBe(false);
+    }
+  });
+
+  it("asks once with the full plan digest and writes only after approval", async () => {
+    const w = world();
+    const requests: OsApprovalRequest[] = [];
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    const out = w.lines.join("\n");
+    const digest = /^  plan digest ([0-9a-f]{64})$/m.exec(out)?.[1];
+    expect(digest, out).toBeDefined();
+    expect(request.verb).toBe("install");
+    expect(request.name).toBe(w.name);
+    expect(request.scope).toBe("user");
+    expect(request.digest).toBe(digest);
+    expect(request.summary).toContain(`install skill ${w.name} in user`);
+    const detail = request.detail ?? [];
+    expect(detail).toContain("targets: codex");
+    expect(detail).toContain(`destinations: ${join(w.home, ".agents", "skills", w.name)}`);
+    expect(detail).toContain(`source: ${canonical(w.skill)}`);
+    expect(detail).toContain("force: false");
+    expect(detail.some((line) => /^replacement: .+ \(adapter codex, skill, before unhashed, after [0-9a-f]{64}\)$/.test(line))).toBe(true);
+    expect(out).not.toContain("type yes");
+    expect(out).not.toContain("requires a terminal");
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
-    expect(w.lines.join("\n")).toContain("authorised by grant");
+    expect(existsSync(join(w.home, ".installagents", "grant.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "projects"))).toBe(false);
   });
 
-  it("refuses a source outside every granted root and names the axis", async () => {
+  it("has no environment-variable self-approval and fails closed when no OS dialog is available", async () => {
     const w = world();
-    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
-    writeGrantFile(w);
-    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("source");
-    expect(existsSync(join(w.home, ".agents", "skills", outside.split("/").pop()!))).toBe(false);
-  });
-
-  it("refuses a target the grant does not name", async () => {
-    const w = world();
-    writeGrantFile(w, { targets: ["codex"] });
-    expect(await runCli(["install", w.skill, "--target", "openhands"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("target");
+    const original = Object.getOwnPropertyDescriptor(process, "platform")!;
+    const names = ["INSTALLAGENTS_APPROVE", "INSTALLAGENTS_OS_APPROVAL", "INSTALLAGENTS_YES", "INSTALLAGENTS_CONFIRM", "CI"];
+    const saved = new Map(names.map((name) => [name, process.env[name]]));
+    try {
+      Object.defineProperty(process, "platform", { value: "freebsd", configurable: true, enumerable: true });
+      for (const name of names) process.env[name] = "1";
+      const code = await runCli(["install", w.skill, "--target", "codex", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: (line: string) => w.lines.push(line) });
+      expect(code).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain(`plan: install skill ${w.name} in user`);
+      expect(w.lines.at(-1)).toBe(sentence.unavailable);
+    } finally {
+      Object.defineProperty(process, "platform", original);
+      for (const [name, value] of saved) {
+        if (value === undefined) delete process.env[name]; else process.env[name] = value;
+      }
+    }
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
-  it("refuses an operation the grant does not name", async () => {
+  it("asks for an update with from and to digests and writes on approval", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    writeGrantFile(w, { operations: ["install"] });
+    const from = readLock(w.home).entries[0]!.digest;
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    const requests: OsApprovalRequest[] = [];
     w.lines = [];
-    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("operation");
-    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  // S1.14: a refusal that is only a missing grant ends with the command that would authorise this
-  // very write. The proof is the round trip: the line as printed, run, makes the same install
-  // succeed, which is what makes it the command rather than a plausible sentence.
-  it("ends a refusal with the authorize command, and running it authorises the write", async () => {
-    const w = world();
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    const printed = w.lines.at(-1)!;
-    expect(printed).toBe(
-      `to authorise this write: installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`,
-    );
-    const argv = printed.replace(/^to authorise this write: /, "").split(" ").slice(1);
-    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  // The line is ready to paste, which means it is quoted the way the shell needs: a source path the
-  // shell would split stays one word, and the quoted line still runs.
-  it("quotes a source path the shell would split, and the quoted command still runs", async () => {
-    const w = world();
-    const spaced = join(mkdtempSync(join(tmpdir(), "spaced-")), "my skills", "demo");
-    mkdirSync(spaced, { recursive: true });
-    writeFileSync(join(spaced, "SKILL.md"), "# spaced");
-    expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    const printed = w.lines.at(-1)!;
-    expect(printed).toContain(`--source '${canonical(spaced)}'`);
-    const argv = commandArgv(printed);
-    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(spaced) })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", spaced, "--target", "codex"], deps(w))).toBe(EXIT.clean);
-  });
-
-  // S1.14: every refusal ends with the command that fixes its own axis, and for a `grant-` one that
-  // is the value the refusal already holds. A source outside every granted root names that source, and
-  // the proof is the round trip: the printed line, run, makes the same refused write succeed.
-  it("ends a source refusal with the command for that source, and running it authorises the write", async () => {
-    const w = world();
-    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
-    writeGrantFile(w);   // covers w.skill, not `outside`
-    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["update", w.name, "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
     const out = w.lines.join("\n");
-    expect(out).toContain("grant refused (user): the source");
-    const printed = w.lines.at(-1)!;
-    expect(printed).toBe(
-      `to authorise this write: installagents authorize --source ${canonical(outside)} --targets codex --operations install --scope user`,
-    );
-    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => canonical(outside) })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", outside, "--target", "codex"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".agents", "skills", outside.split("/").pop()!, "SKILL.md"))).toBe(true);
+    const to = /^  to: ([0-9a-f]{64})$/m.exec(out)?.[1];
+    expect(to, out).toBeDefined();
+    expect(to).not.toBe(from);
+    const request = requests[0]!;
+    expect(request.verb).toBe("update");
+    expect(request.name).toBe(w.name);
+    expect(request.scope).toBe("user");
+    expect(request.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.digest).not.toBe(to);
+    expect(request.summary).toBe(`update skill ${w.name} in user`);
+    expect(request.detail).toContain(`from: ${from}`);
+    expect(request.detail).toContain(`to: ${to}`);
+    expect(request.detail).toContain("force: false");
+    expect(request.digest).toBe(/^  plan digest ([0-9a-f]{64})$/m.exec(out)?.[1]);
+    expect(readLock(w.home).entries[0]!.digest).toBe(to);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# v2");
   });
 
-  // The same round trip for the operation axis: the grant covers the source and the harness and only
-  // the verb is missing, so the command names that verb and nothing else.
-  it("ends an operation refusal with the command for that operation, and running it authorises the write", async () => {
+  it("asks the OS for export with the preview digest and outDir, denies without writing, writes on approval", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    writeGrantFile(w, { operations: ["install"] });
+    const out = join(w.home, "export-out");
+    let deniedAsked = 0;
     w.lines = [];
-    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.needsHuman);
-    const out = w.lines.join("\n");
-    expect(out).toContain("grant refused (user): the operation remove");
-    const printed = w.lines.at(-1)!;
-    expect(printed).toBe(
-      `to authorise this write: installagents authorize --source ${canonical(w.skill)} --targets codex --operations remove --scope user`,
-    );
-    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
+    const denied = { ...deps(w), approveOs: async () => { deniedAsked++; return { approved: false as const, reason: "cancelled" as const }; } };
+    expect(await runCli(["export", "--out", out, "--confirm"], denied)).toBe(EXIT.needsHuman);
+    expect(deniedAsked).toBe(1);
+    expect(w.lines.join("\n")).toContain("plan: export");
+    expect(w.lines.at(-1)).toBe(sentence.cancelled);
+    expect(existsSync(out)).toBe(false);
+    const requests: OsApprovalRequest[] = [];
     w.lines = [];
-    expect(await runCli(["remove", w.name], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
-  });
-
-  // A grant to a directory whose name holds an apostrophe: the printed word has to survive both the
-  // quoting and the reading back, which is what `shellWords` above does and the old splitter did not.
-  it("quotes a source whose name holds an apostrophe, and the quoted word reassembles", async () => {
-    const w = world();
-    const spaced = join(mkdtempSync(join(tmpdir(), "apostrophe-")), "it's");
-    mkdirSync(spaced, { recursive: true });
-    writeFileSync(join(spaced, "SKILL.md"), "# apostrophe");
-    // The directory's name is not an artifact name, so the write names one; the source keeps the
-    // apostrophe, which is the word under test.
-    const argv = ["install", spaced, "--target", "codex", "--name", "apostrophe"];
-    expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
-    const path = canonical(spaced);
-    const printed = w.lines.at(-1)!;
-    expect(printed).toContain(`--source '${path.replace(/'/g, `'\\''`)}'`);
-    expect(await runCli(commandArgv(printed), { ...deps(w), isTTY: true, ask: async () => path })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".agents", "skills", "apostrophe", "SKILL.md"))).toBe(true);
-  });
-
-  // A project grant is filed under the directory `authorize` runs in, so the refusal has to say where
-  // to run it: pasted from another checkout, the bare command silently grants that checkout instead.
-  it("moves a project-scope refusal to its project, and a paste elsewhere grants another", async () => {
-    const w = world();
-    const elsewhere = mkdtempSync(join(tmpdir(), "elsewhere-"));
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    const printed = w.lines.at(-1)!;
-    expect(printed).toBe(
-      `to authorise this write: cd ${canonical(w.projectRoot)} && installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope project`,
-    );
-    const argv = commandArgv(printed);
-    // The same words run where the line says to, and not where it does not: a paste in another
-    // checkout writes a grant for that checkout, and this project's write stays refused.
-    expect(await runCli(argv, { ...deps(w), projectRoot: elsewhere, isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(await runCli(argv, { ...deps(w), isTTY: true, ask: async () => canonical(w.skill) })).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  // S1.1's minor, closed here: a project grant answers for exactly one project, and every line that
-  // names it says which one — the refusal, the line that says what allowed the write, and `doctor`.
-  it("names the bound project path in a project-scope refusal and in the granted line", async () => {
-    const w = world();
-    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
-    // No grant at all: the command names the root it would authorise for, which is the project.
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.at(-1)).toContain("--scope project");
-    w.lines = [];
-    writeGrantFile(w, {}, "project");
-    expect(await runCli(["install", outside, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain(`grant refused (project ${canonical(w.projectRoot)}):`);
-    // The command names the source it must authorise, and the project it must be filed for.
-    expect(w.lines.at(-1)).toBe(
-      `to authorise this write: cd ${canonical(w.projectRoot)} && installagents authorize --source ${canonical(outside)} --targets codex --operations install --scope project`,
-    );
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toContain(`authorised by grant (project ${canonical(w.projectRoot)}):`);
-  });
-
-  it("names the bound project path in doctor's grant line", async () => {
-    const w = world();
-    writeGrantFile(w, {}, "project");
-    expect(await runCli(["doctor", "--project"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toContain(`grant (project ${canonical(w.projectRoot)}):`);
-  });
-
-  it("refuses an expired grant and names the instant", async () => {
-    const w = world();
-    writeGrantFile(w, { expiresAt: "2000-01-01T00:00:00.000Z" });
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("expired at 2000-01-01");
-    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
-  });
-
-  it("a project grant does not authorise a user-scope write", async () => {
-    const w = world();
-    writeGrantFile(w, {}, "project");
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("confirm");
-    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
-  });
-
-  // A clone arrives carrying whatever the repository ships. A grant inside the project is the project
-  // authorising its own install, which is the one thing the door exists to prevent (S1.1).
-  it("never reads a grant a project carries inside itself", async () => {
-    const w = world();
-    const inRepo = join(w.projectRoot, ".installagents", "grant.json");
-    mkdirSync(dirname(inRepo), { recursive: true });
-    writeFileSync(inRepo, `${JSON.stringify({
-      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install"],
-      expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z",
-    }, null, 2)}\n`);
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
-  });
-
-  // The path says where to look, the field says what the record authorises: a grant filed in this
-  // project's slot but bound to another one answers nothing, and is neither deleted nor repaired.
-  it("reads no grant bound to another project, and leaves the file alone", async () => {
-    const w = world();
-    const other = mkdtempSync(join(tmpdir(), "other-"));
-    const path = writeGrantFile(w, { projectRoot: canonical(other) }, "project");
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
-    expect(existsSync(path)).toBe(true);
-  });
-
-  it("refuses a symlink that resolves outside the granted root", async () => {
-    const w = world();
-    const root = mkdtempSync(join(tmpdir(), "granted-"));
-    const outside = skillIn(mkdtempSync(join(tmpdir(), "outside-")));
-    symlinkSync(outside, join(root, "escape"));
-    writeGrantFile(w, { sources: [root] });
-    expect(await runCli(["install", join(root, "escape"), "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("source");
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["export", "--out", out, "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    const printed = w.lines.join("\n");
+    const digest = /^  plan digest ([0-9a-f]{64})$/m.exec(printed)?.[1];
+    expect(digest, printed).toBeDefined();
+    expect(request.verb).toBe("export");
+    expect(request.digest).toBe(digest);
+    expect(request.summary).toContain("export");
+    expect(request.summary).toContain(canonical(out));
+    expect(request.detail).toContain(`outDir: ${canonical(out)}`);
+    expect(request.detail).toContain("replace: false");
+    expect(request.detail).toContain("scope: all");
+    expect(existsSync(join(out, "index.html"))).toBe(true);
   });
 
   // A service file is written at the name the door's answer was checked against, so a link standing
@@ -2585,16 +2490,6 @@ describe("the grant", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("symlink");
     expect(existsSync(outside)).toBe(false);
-  });
-
-  it("revocation by deleting the file stops the next write", async () => {
-    const w = world();
-    const path = writeGrantFile(w);
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
-    rmSync(path);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("--confirm");
   });
 
   // S1.4: the store is the other half — its root and every directory under it 0700, every record 0600.
@@ -2619,175 +2514,32 @@ describe("the grant", () => {
   // D-103's temp-only drift stands, and a wider mode does not drive it.
   it("doctor names a wider mode without fixing it, and exits 1", async () => {
     const w = world();
-    const path = writeGrantFile(w);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const path = join(w.home, ".installagents", "state.json");
     chmodSync(path, 0o644);
+    w.lines = [];
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.missing);
     expect(w.lines.join("\n")).toContain("0644");
     expect(w.lines.join("\n")).toContain(`chmod 600 ${path}`);
     expect(statSync(path).mode & 0o777).toBe(0o644);
   });
 
-  it("authorize refuses without a terminal and writes nothing", async () => {
-    const w = world();
-    expect(await runCli(["authorize", "--source", w.skill], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("terminal");
-    expect(existsSync(grantPath(w))).toBe(false);
-  });
-
-  // A read verb that does not write does not read the grant — `list` printed its rows on a damaged
-  // `grant.json` until the rows moved into core, and moving them took the grant read with it, outside
-  // the `--json` branch that needs it.
-  it("prints its rows even when the grant is unreadable", async () => {
+  it("ignores even a damaged legacy grant for list and doctor and never deletes it", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    mkdirSync(join(w.home, ".installagents"), { recursive: true });
-    writeFileSync(join(w.home, ".installagents", "grant.json"), "{ not json");
+    const path = join(w.home, ".installagents", "grant.json");
+    writeFileSync(path, "{ not json");
     w.lines = [];
     expect(await runCli(["list"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain(w.name);
-  });
-
-  it("list --json carries the grant beside the rows", async () => {
-    const w = world();
-    expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const empty = JSON.parse(w.lines.join("\n")) as { grant: unknown; rows: unknown[] };
-    expect(empty.grant).toBe(null);
-    expect(Array.isArray(empty.rows)).toBe(true);
-    writeGrantFile(w);
     w.lines = [];
     expect(await runCli(["list", "--json"], deps(w))).toBe(EXIT.clean);
-    const parsed = JSON.parse(w.lines.join("\n")) as { grant: { sources: string[]; targets: string[]; operations: string[] }; rows: unknown[] };
-    expect(parsed.grant.sources).toEqual([canonical(w.skill)]);
-    expect(parsed.grant.targets).toEqual(["codex"]);
-    expect(parsed.grant.operations).toEqual(["install", "update"]);
-  });
-
-  it("doctor shows the grant in words, and marks an expired one", async () => {
-    const w = world();
-    writeGrantFile(w);
-    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toContain("grant (user):");
-    expect(w.lines.join("\n")).toContain("codex");
-    writeGrantFile(w, { expiresAt: "2000-01-01T00:00:00.000Z" });
+    const parsed = JSON.parse(w.lines.join("\n")) as { rows: unknown[] };
+    expect(Object.keys(parsed)).toEqual(["rows"]);
     w.lines = [];
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toContain("expired");
-  });
-
-  it("answers a damaged grant with a sentence, not a stack trace", async () => {
-    const w = world();
-    const path = grantPath(w);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, "{");
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("cannot read the grant");
-    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
-  });
-});
-
-describe("authorize at a terminal", () => {
-  const grantPath = (w: World): string => join(w.home, ".installagents", "grant.json");
-  const terminal = (w: World, answer: () => string) => ({ ...deps(w), isTTY: true, ask: async () => answer() });
-
-  // S1.12: a grant written with no --targets covered codex, a harness nobody named.
-  it("authorize refuses without --targets and names the harnesses", async () => {
-    const w = world();
-    expect(await runCli(["authorize", "--source", w.skill], terminal(w, () => w.skill))).toBe(EXIT.needsHuman);
-    const out = w.lines.join("\n");
-    for (const adapter of adapters) expect(out).toContain(adapter.id);
-    expect(existsSync(grantPath(w))).toBe(false);
-  });
-
-  it("writes the grant the person confirmed, and the next write obeys it", async () => {
-    const w = world();
-    const d = terminal(w, () => w.skill);
-    const exit = await runCli([
-      "authorize", "--source", w.skill, "--targets", "codex", "--operations", "install", "--expires", "2030-01-01T00:00:00.000Z",
-    ], d);
-    expect(exit).toBe(EXIT.clean);
-    const grant = JSON.parse(readFileSync(grantPath(w), "utf8")) as { version: number; sources: string[]; targets: string[]; operations: string[]; expiresAt: string; grantedAt: string };
-    expect(grant.version).toBe(1);
-    expect(grant.sources).toEqual([canonical(w.skill)]);
-    expect(grant.targets).toEqual(["codex"]);
-    expect(grant.operations).toEqual(["install"]);
-    expect(grant.expiresAt).toBe("2030-01-01T00:00:00.000Z");
-    expect(grant.grantedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
-    expect(w.lines.join("\n")).toContain("until 2030-01-01");
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.clean);
-  });
-
-  // S1.4: 0700/0600 is a promise about the disk, not about the umask, so it is measured on the disk.
-  // The state root is created by the first write and the grant is the only file `authorize` writes.
-  it("writes the state root 0700 and the grant 0600", async () => {
-    const w = world();
-    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex"], terminal(w, () => w.skill))).toBe(EXIT.clean);
-    expect(statSync(join(w.home, ".installagents")).mode & 0o777).toBe(0o700);
-    expect(statSync(grantPath(w)).mode & 0o777).toBe(0o600);
-  });
-
-  // S1.1: a project's grant lives in the user root and is bound to the project's canonical path, so
-  // the verb a person runs is the only thing that writes it — the project directory never carries
-  // its own permission.
-  it("authorize --project writes in the user root, and the project install obeys it", async () => {
-    const w = world();
-    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], terminal(w, () => w.skill))).toBe(EXIT.clean);
-    expect(existsSync(join(w.projectRoot, ".installagents", "grant.json"))).toBe(false);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  // Revocation has to find the file the write path created, or a permission a person revoked goes on
-  // working: `--revoke` answers clean either way, so only the following refusal proves it.
-  it("revokes a project grant, and the next project write refuses", async () => {
-    const w = world();
-    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], terminal(w, () => w.skill))).toBe(EXIT.clean);
-    expect(await runCli(["authorize", "--revoke", "--project"], deps(w))).toBe(EXIT.clean);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name))).toBe(false);
-  });
-
-  // One checkout, one identity: a project reached through a symlink and the same project reached
-  // through a `..` path are one root, so a grant written through one is read through the other.
-  it("gives a symlinked project and a `..` path one grant identity", async () => {
-    const w = world();
-    const link = join(mkdtempSync(join(tmpdir(), "link-")), "proj");
-    symlinkSync(w.projectRoot, link);
-    expect(await runCli(["authorize", "--source", w.skill, "--targets", "codex", "--project"], { ...terminal(w, () => w.skill), projectRoot: link })).toBe(EXIT.clean);
-    mkdirSync(join(w.projectRoot, "nested"));
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project"], { ...deps(w), projectRoot: `${w.projectRoot}/nested/..` })).toBe(EXIT.clean);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  it("refuses a bare date as an expiry and writes no grant", async () => {
-    const w = world();
-    const exit = await runCli([
-      "authorize", "--source", w.skill, "--targets", "codex", "--expires", "2026-11-01",
-    ], terminal(w, () => w.skill));
-    expect(exit).toBe(EXIT.needsHuman);
-    expect(existsSync(grantPath(w))).toBe(false);
-    expect(w.lines.join("\n")).toContain("a bare date expires at 00:00 UTC");
-  });
-
-  it("refuses a mismatched answer and writes nothing", async () => {
-    const w = world();
-    const exit = await runCli(["authorize", "--source", w.skill, "--targets", "codex"], terminal(w, () => "/somewhere/else"));
-    expect(exit).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("did not match");
-    expect(existsSync(grantPath(w))).toBe(false);
-  });
-
-  it("revokes without a terminal, and the next write refuses again", async () => {
-    const w = world();
-    mkdirSync(dirname(grantPath(w)), { recursive: true });
-    writeFileSync(grantPath(w), JSON.stringify({ version: 1, sources: [w.skill], targets: ["codex"], operations: ["install"], expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z" }));
-    expect(await runCli(["authorize", "--revoke"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(grantPath(w))).toBe(false);
-    w.lines = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).not.toContain("grant");
+    expect(readFileSync(path, "utf8")).toBe("{ not json");
   });
 });
 
@@ -2817,8 +2569,8 @@ describe("the durable record", () => {
     ["version 9", '{"version":9}', /version 1 is required/],
     ["records is not an array", '{"version":1,"records":{}}', /records must be an array/],
     ["target is a number", '{"version":1,"records":[{"target":5,"digest":"a","state":"committed","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.target/],
-    ["state outside the enum", '{"version":1,"records":[{"target":"/x","digest":"a","state":"done","at":"2026-01-01T00:00:00Z"}]}', /records\[0\]\.state/],
-    ["at is not an instant", '{"version":1,"records":[{"target":"x","digest":"a","state":"committed","at":"2026"}]}', /records\[0\]\.at must be an ISO 8601 instant/],
+    ["state outside the enum", `{"version":1,"records":[{"target":"/x","digest":"${"a".repeat(64)}","state":"done","at":"2026-01-01T00:00:00Z"}]}`, /records\[0\]\.state/],
+    ["at is not an instant", `{"version":1,"records":[{"target":"/x","digest":"${"a".repeat(64)}","state":"committed","at":"2026"}]}`, /records\[0\]\.at must be an ISO 8601 instant/],
   ];
   for (const [why, body, sentence] of damaged) {
     it(`answers a damaged state (${why}) with one sentence and exit 5`, async () => {
@@ -2840,7 +2592,7 @@ describe("the durable record", () => {
     writeFileSync(join(out, ".export-manifest.json"), "{ not json");
     w.lines = [];
     expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("cannot read the record");
+    expect(w.lines.join("\n")).toContain("export output is not owned by installagents");
   });
 
   it("exports one row and one page per name when both scopes hold it", async () => {
@@ -2855,7 +2607,7 @@ describe("the durable record", () => {
     expect(await runCli(["install", projDir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     const out = mkdtempSync(join(tmpdir(), "out-"));
     w.lines = [];
-    expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["export", "--out", out, "--confirm"], deps(w))).toBe(EXIT.clean);
     const catalog = JSON.parse(readFileSync(join(out, "catalog.json"), "utf8")) as { name: string; digest: string }[];
     expect(catalog.filter((e) => e.name === "demo")).toHaveLength(1);
     const projectLock = JSON.parse(readFileSync(join(w.projectRoot, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] };
@@ -2884,38 +2636,47 @@ describe("the durable record", () => {
     expect(lock.entries[0]!.digest).toBe(v1.entries[0]!.digest);
   });
 
-  it("commits nothing when the lock cannot be written, and restores the old copy", async () => {
+  it("keeps the committed pending transaction when the lock cannot be written, and recovers it on the next write", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const v1 = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     writeFileSync(join(w.skill, "SKILL.md"), "# v2");
-    mkdirSync(`${join(w.home, ".installagents", "lock.json")}.${process.pid}.tmp`);
+    const blocker = `${join(w.home, ".installagents", "lock.json")}.${process.pid}.tmp`;
+    mkdirSync(blocker);
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
-    expect(readFileSync(installed(w, "SKILL.md"), "utf8")).toBe("# demo");
-    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; state: string; digest: string }[] };
-    const record = state.records.find((r) => r.target.endsWith(w.name));
-    expect(record?.state).toBe("committed");
-    expect(record?.digest).not.toBe(undefined);
+    // D7: the commit point is before the lock write. Post-commit failures never roll back bytes;
+    // the signed pending record stays and the next writing command finishes publishing it.
+    expect(readFileSync(installed(w, "SKILL.md"), "utf8")).toBe("# v2");
+    const pendingState = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; digest: string }[]; pending?: { committedAt?: string; lockAfter: { entries: { digest: string }[] } } };
+    expect(pendingState.pending?.committedAt).toBeDefined();
+    expect(pendingState.records.find((r) => r.target.endsWith(w.name))?.digest).toBe(pendingState.pending!.lockAfter.entries[0]!.digest);
+    expect(pendingState.pending!.lockAfter.entries[0]!.digest).not.toBe(v1.entries[0]!.digest);
+    rmSync(blocker, { recursive: true, force: true });
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const recovered = JSON.parse(readFileSync(statePath(w), "utf8")) as { pending?: unknown };
+    expect(recovered.pending).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).entries[0].digest).toBe(pendingState.pending!.lockAfter.entries[0]!.digest);
   });
 
-  it("doctor names a stale record, and remove cleans exactly it", async () => {
+  it("doctor names a stale record whose path is gone, and remove cleans exactly it", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name);
-    const stale = join(w.home, ".old-harness", "skills", w.name);
-    mkdirSync(dirname(stale), { recursive: true });
-    cpSync(dest, stale, { recursive: true });
-    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: { target: string; digest: string; state: string; at: string }[] };
+    const stale = join(w.home, ".claude", "skills", w.name);
+    const state = JSON.parse(readFileSync(statePath(w), "utf8")) as { auth?: unknown; records: { target: string; digest: string; state: string; at: string }[] };
     const record = state.records.find((r) => r.target === dest);
     state.records.push({ ...record!, target: stale });
+    delete state.auth; // legacy unsigned user-state fixture; signed state cannot be edited by hand
     writeFileSync(statePath(w), JSON.stringify(state));
     w.lines = [];
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.drift);
-    expect(w.lines.join("\n")).toContain("stale:");
+    expect(w.lines.join("\n")).toContain("stale: " + stale);
     w.lines = [];
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(stale)).toBe(false);
     expect(existsSync(dest)).toBe(false);
+    const cleaned = JSON.parse(readFileSync(statePath(w), "utf8")) as { records: unknown[] };
+    expect(cleaned.records).toEqual([]);
   });
 
   it("removes a lock-only install without reinstalling it first", async () => {
@@ -2977,7 +2738,7 @@ describe("the durable record", () => {
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const out = mkdtempSync(join(tmpdir(), "out-"));
     w.lines = [];
-    expect(await runCli(["export", "--out=" + out], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["export", "--out=" + out, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(existsSync(join(out, "catalog.json"))).toBe(true);
     w.lines = [];
     expect(await runCli(["list", "--scope=project"], deps(w))).toBe(EXIT.clean);
@@ -3019,7 +2780,12 @@ describe("the durable record", () => {
   // caller of the exported runCli sees the named sentence, not a throw.
   it("answers a journal write refusal from runCli itself (D-138)", async () => {
     const w = world();
-    mkdirSync(join(w.home, ".installagents", "journal.jsonl"), { recursive: true });
+    // An existing, readable journal from today whose bytes refuse the append: openJournal reads it
+    // first (D10), then the refusal's append itself is the write that fails with exit 5.
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    const file = join(w.home, ".installagents", "journal.jsonl");
+    writeFileSync(file, `${JSON.stringify({ v: 1, at: new Date().toISOString(), verb: "install", name: "seed", scope: "user", by: "cli", result: "ok", targets: [] })}\n`);
+    chmodSync(file, 0o444);
     expect(await runCli(["install", w.skill, "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.some((line) => /could not write the journal/.test(line))).toBe(true);
   });
@@ -3228,5 +2994,667 @@ describe("QA hardening: parse guards, shared destinations and scoped doctor", ()
       expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
       expect(w.lines.join("\n")).not.toContain(w.name);
     }
+  });
+});
+
+describe("Stage 4 CLI surface contract", () => {
+  const readLock = (root: string) => JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string; targets: string[]; ref?: string }[] };
+  const readStateFile = (root: string) => JSON.parse(readFileSync(join(root, ".installagents", "state.json"), "utf8")) as { state?: unknown; records: unknown[]; serverClaims?: { kind: string; name: string; artifactDigest: string; adapterId: string; siteFile: string; state: string }[]; pending?: { lockAfter?: { entries: { digest: string }[] } }; auth?: { alg?: string; scope?: string } };
+  const makeServer = (name = "srv", digest = "a".repeat(64), args = ["-e", "1"]) => {
+    const base = mkdtempSync(join(tmpdir(), "srv-"));
+    const dir = join(base, name);
+    mkdirSync(dir);
+    writeServer(dir, name, digest, args);
+    return { dir, name };
+  };
+  const writeServer = (dir: string, name: string, digest: string, args: string[]) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name, source: { kind: "local", ref: dir }, digest, targets: ["codex", "claude-code"],
+    provenance: { source: dir }, server: { command: "node", args },
+  }));
+  const sharedWorld = (): World => {
+    const root = mkdtempSync(join(tmpdir(), "shared-"));
+    const skill = join(root, "skill");
+    mkdirSync(skill);
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    return { home: root, projectRoot: root, skill, name: "skill", lines: [] };
+  };
+  it("previews a fresh install with every plan field, asks the OS once, and creates state only on approval", async () => {
+    const w = world();
+    for (const reason of ["cancelled", "timeout"] as const) {
+      let asked = 0;
+      const denied = { ...deps(w), approveOs: async () => { asked++; return { approved: false as const, reason }; } };
+      expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], denied)).toBe(EXIT.needsHuman);
+      expect(asked).toBe(1);
+      const preview = w.lines.join("\n");
+      expect(preview).toContain(`plan: install skill ${w.name} in user`);
+      expect(preview).toContain("  targets: codex");
+      expect(preview).toContain(`  destinations: ${join(w.home, ".agents", "skills", w.name)}`);
+      expect(preview).toContain(`  source: ${canonical(w.skill)}`);
+      expect(preview).toMatch(/^  digest: [0-9a-f]{64}$/m);
+      expect(preview).toContain("  force: false");
+      expect(preview).toMatch(/^  replacement: .+ \(adapter codex, skill, before unhashed, after [0-9a-f]{64}\)$/m);
+      expect(preview).toMatch(/^  plan digest [0-9a-f]{64}$/m);
+      expect(w.lines.at(-1)).toBe(reason === "cancelled" ? "OS approval was cancelled; no new changes were applied" : "OS approval timed out; no new changes were applied");
+      expect(preview).not.toContain("requires a terminal");
+      expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+      expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
+      expect(existsSync(join(w.home, ".agents"))).toBe(false);
+      w.lines = [];
+    }
+    let asked = 0;
+    const approved = { ...deps(w), approveOs: async () => { asked++; return { approved: true as const }; } };
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], approved)).toBe(EXIT.clean);
+    expect(asked).toBe(1);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("creates no state for fresh update/remove/repair refusals, approved or declined prune, or declined export", async () => {
+    const w = world();
+    for (const argv of [["update", "missing", "--confirm"], ["remove", "missing", "--confirm"], ["repair", "missing", "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+      expect(existsSync(join(w.projectRoot, ".installagents"))).toBe(false);
+    }
+    w.lines = [];
+    const denied = { ...deps(w), approveOs: async () => ({ approved: false as const, reason: "cancelled" as const }) };
+    expect(await runCli(["prune", "--confirm"], denied)).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("plan: prune");
+    expect(w.lines.at(-1)).toBe("OS approval was cancelled; no new changes were applied");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    let asked = 0;
+    const approved = { ...deps(w), approveOs: async () => { asked++; return { approved: true as const }; } };
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], approved)).toBe(EXIT.clean);
+    expect(asked).toBe(1);
+    expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    const out = join(w.home, "..", `export-${process.pid}-${Date.now()}`);
+    w.lines = [];
+    expect(await runCli(["export", "--out", out, "--confirm"], denied)).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("plan: export");
+    expect(w.lines.at(-1)).toBe("OS approval was cancelled; no new changes were applied");
+    expect(existsSync(out)).toBe(false);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+  });
+
+  it("refuses a fresh preview whose plan changed after OS approval without creating state or a target", async () => {
+    const w = world();
+    let asked = 0;
+    const changed = {
+      ...deps(w),
+      approveOs: async () => {
+        asked++;
+        writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+        return { approved: true as const };
+      },
+    };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], changed)).toBe(EXIT.needsHuman);
+    expect(asked).toBe(1);
+    expect(w.lines.join("\n")).toContain("the plan changed since it was previewed; rerun the command to preview the current plan");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  const makePending = async (w: World): Promise<{ beforeDigest: string; afterDigest: string }> => {
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const beforeDigest = readLock(w.home).entries[0]!.digest;
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    const blocker = `${join(w.home, ".installagents", "lock.json")}.${process.pid}.tmp`;
+    mkdirSync(blocker);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(blocker)).toBe(true);
+    rmSync(blocker, { recursive: true, force: true });
+    const pending = readStateFile(w.home).pending;
+    expect(pending?.lockAfter).toBeDefined();
+    return { beforeDigest, afterDigest: pending!.lockAfter!.entries[0]!.digest };
+  };
+
+  it("recovers a signed pending transaction before a declined OS approval", async () => {
+    const w = world();
+    const { beforeDigest, afterDigest } = await makePending(w);
+    expect(afterDigest).not.toBe(beforeDigest);
+    w.lines = [];
+    const declined = { ...deps(w), approveOs: async () => ({ approved: false as const, reason: "cancelled" as const }) };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], declined)).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("OS approval was cancelled; no new changes were applied");
+    expect(w.lines.join("\n")).toContain("note: recovered previously interrupted work before this plan; the recovered state is already on disk");
+    const state = readStateFile(w.home);
+    expect(state.pending).toBeUndefined();
+    expect(readLock(w.home).entries[0]!.digest).toBe(afterDigest);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("names the unwritable HOME before a project write and leaves the project untouched", async () => {
+    const w = mcpWorld();
+    chmodSync(w.home, 0o500);
+    try {
+      w.lines = [];
+      expect(await runCli(["install", w.artifact, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+      const output = w.lines.join("\n");
+      expect(output).toContain("cannot create the auth key at");
+      expect(output).toContain("make the keys directory writable ($HOME must be writable); the hub refuses before mutating project state");
+      expect(existsSync(join(w.projectRoot, ".installagents", "state.json"))).toBe(false);
+      expect(existsSync(join(w.projectRoot, ".codex", "config.toml"))).toBe(false);
+    } finally {
+      chmodSync(w.home, 0o700);
+    }
+  });
+
+  it("previews update with from/to digests and force, asks the OS once, declines cleanly, then updates on approval and reports unchanged", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const from = readLock(w.home).entries[0]!.digest;
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    const updateEvents = (): number => readJournal(deps(w), "user").events.filter((e: { verb?: string }) => e.verb === "update").length;
+    const beforeEvents = updateEvents();
+    let asked = 0;
+    const requests: OsApprovalRequest[] = [];
+    const decline = {
+      ...deps(w),
+      approveOs: async (request: OsApprovalRequest) => { asked++; requests.push(request); return { approved: false as const, reason: "cancelled" as const }; },
+    };
+    w.lines = [];
+    expect(await runCli(["update", w.name, "--confirm"], decline)).toBe(EXIT.needsHuman);
+    expect(asked).toBe(1);
+    const preview = w.lines.join("\n");
+    expect(preview).toContain(`plan: update skill ${w.name} in user`);
+    expect(preview).toContain("  targets: codex");
+    expect(preview).toContain(`  destinations: ${join(w.home, ".agents", "skills", w.name)}`);
+    expect(preview).toContain(`  source: ${canonical(w.skill)}`);
+    expect(preview).toContain(`  from: ${from}`);
+    const to = /^  to: ([0-9a-f]{64})$/m.exec(preview)?.[1];
+    expect(to, preview).toBeDefined();
+    expect(to).not.toBe(from);
+    expect(preview).toContain(`  digest: ${to}`);
+    expect(preview).toContain("  force: false");
+    expect(preview).toMatch(/^  replacement: .+ \(adapter codex, skill, before [0-9a-f]{64}, after [0-9a-f]{64}\)$/m);
+    expect(preview).toMatch(/^  plan digest [0-9a-f]{64}$/m);
+    expect(w.lines.at(-1)).toBe("OS approval was cancelled; no new changes were applied");
+    const request = requests[0]!;
+    expect(request.verb).toBe("update");
+    expect(request.name).toBe(w.name);
+    expect(request.scope).toBe("user");
+    expect(request.digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(request.digest).not.toBe(to);
+    expect(request.summary).toBe(`update skill ${w.name} in user`);
+    expect(request.detail).toContain(`from: ${from}`);
+    expect(request.detail).toContain(`to: ${to}`);
+    expect(request.detail).toContain("force: false");
+    expect(request.digest).toBe(/^  plan digest ([0-9a-f]{64})$/m.exec(preview)?.[1]);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readLock(w.home).entries[0]!.digest).toBe(from);
+    w.lines = [];
+    const forcedRequests: OsApprovalRequest[] = [];
+    const forcedDecline = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { forcedRequests.push(request); return { approved: false as const, reason: "cancelled" as const }; } };
+    expect(await runCli(["update", w.name, "--confirm", "--force"], forcedDecline)).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("  force: true");
+    expect(forcedRequests[0]!.detail).toContain("force: true");
+    expect(readLock(w.home).entries[0]!.digest).toBe(from);
+    w.lines = [];
+    let approvedAsked = 0;
+    const approved = { ...deps(w), approveOs: async () => { approvedAsked++; return { approved: true as const }; } };
+    expect(await runCli(["update", w.name, "--confirm"], approved)).toBe(EXIT.clean);
+    expect(approvedAsked).toBe(1);
+    expect(w.lines.join("\n")).toMatch(new RegExp(`^updated ${w.name} → codex \\([0-9a-f]{12}\\)$`, "m"));
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# v2");
+    expect(readLock(w.home).entries[0]!.digest).toBe(to);
+    expect(updateEvents()).toBe(beforeEvents + 1);
+    expect(readJournal(deps(w), "user").events.at(-1)?.verb).toBe("update");
+    w.lines = [];
+    expect(await runCli(["update", w.name], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`unchanged ${w.name} (${to!.slice(0, 12)})`);
+    expect(updateEvents()).toBe(beforeEvents + 1);
+    w.lines = [];
+    expect(await runCli(["update", w.name, "--scope", "all", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("a writing verb touches one root");
+    expect(await runCli(["update", w.name, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unknown flag: --target");
+  });
+});
+
+describe("Stage 4 CLI claims, shared roots and recovery", () => {
+  const readLock = (root: string) => JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string; targets: string[] }[] };
+  const readStateFile = (root: string) => JSON.parse(readFileSync(join(root, ".installagents", "state.json"), "utf8")) as { records: unknown[]; serverClaims?: { name: string; artifactDigest: string; adapterId: string; siteFile: string }[]; pending?: { lockAfter?: { entries: { digest: string }[] } }; auth?: { alg?: string; scope?: string } };
+  const writeServer = (dir: string, name: string, digest: string, args: string[]) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name, source: { kind: "local", ref: dir }, digest, targets: ["codex", "claude-code"],
+    provenance: { source: dir }, server: { command: "node", args },
+  }));
+  const makeServer = (name = "srv", digest = "a".repeat(64), args = ["-e", "1"]) => {
+    const base = mkdtempSync(join(tmpdir(), "srv-"));
+    const dir = join(base, name);
+    mkdirSync(dir);
+    writeServer(dir, name, digest, args);
+    return { dir, name };
+  };
+  const sharedWorld = (): World => {
+    const root = mkdtempSync(join(tmpdir(), "shared-"));
+    const skill = join(root, "skill");
+    mkdirSync(skill);
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    return { home: root, projectRoot: root, skill, name: "skill", lines: [] };
+  };
+  const guidanceArgv = (lines: string[], prefix: string): string[] => {
+    const line = lines.find((l) => l.startsWith(prefix));
+    expect(line, lines.join("\n")).toBeDefined();
+    const rest = line!.slice(prefix.length);
+    const end = rest.indexOf(" to put");
+    return (end >= 0 ? rest.slice(0, end) : rest).split(/\s+/);
+  };
+
+  it("installs, updates, guides repair of, rejects forged claims for, and removes a project server with signed state", async () => {
+    const w = world();
+    const A = "a".repeat(64);
+    const B = "b".repeat(64);
+    const s = makeServer("srv", A, ["-e", "1"]);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const projectRoot = w.projectRoot;
+    let trusted = readTrustedState(deps(w), "project");
+    expect(trusted.exists).toBe(true);
+    expect(trusted.state.records).toEqual([]);
+    expect(trusted.state.pending).toBeUndefined();
+    expect(trusted.state.serverClaims).toHaveLength(1);
+    const claim = trusted.state.serverClaims![0]!;
+    const installedDigest = readLock(projectRoot).entries[0]!.digest;
+    expect(claim).toMatchObject({ kind: "mcp_server", name: "srv", artifactDigest: installedDigest, adapterId: "codex", state: "committed" });
+    const config = claim.siteFile;
+    expect(config.startsWith(canonical(join(projectRoot, ".codex")))).toBe(true);
+    expect(readFileSync(config, "utf8")).toContain("[mcp_servers.srv]");
+    const rawState = readStateFile(projectRoot);
+    expect(rawState.auth).toMatchObject({ alg: "hmac-sha256", scope: "project" });
+    expect(existsSync(join(w.home, ".agents"))).toBe(false);
+    expect(existsSync(join(w.home, ".codex"))).toBe(false);
+    expect(readdirSync(join(w.home, ".installagents", "keys"))).toEqual([expect.stringMatching(/^project-[0-9a-f]{64}\.key$/)]);
+    expect(readLock(projectRoot).entries[0]).toMatchObject({ name: "srv", digest: installedDigest, targets: ["codex"] });
+
+    writeServer(s.dir, "srv", B, ["-e", "2"]);
+    w.lines = [];
+    expect(await runCli(["update", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const preview = w.lines.join("\n");
+    expect(preview).toContain("plan: update mcp_server srv in project");
+    expect(preview).toContain(`  source: ${canonical(s.dir)}`);
+    expect(preview).toContain(`  from: ${installedDigest}`);
+    const updatedDigest = readLock(projectRoot).entries[0]!.digest;
+    expect(updatedDigest).not.toBe(installedDigest);
+    expect(preview).toContain(`  to: ${updatedDigest}`);
+    expect(readLock(projectRoot).entries[0]).toMatchObject({ digest: updatedDigest, targets: ["codex"] });
+    trusted = readTrustedState(deps(w), "project");
+    expect(trusted.state.serverClaims![0]!.artifactDigest).toBe(updatedDigest);
+    expect(readFileSync(config, "utf8")).toContain("2");
+    expect(readJournal(deps(w), "project").events.at(-1)?.verb).toBe("update");
+
+    writeFileSync(config, "[mcp_servers.srv]\ncommand = \"wrong\"\n");
+    w.lines = [];
+    expect(await runCli(["repair", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("config drift:");
+    const projectGuidance = guidanceArgv(w.lines, "run installagents ");
+    expect(projectGuidance).toEqual(["repair", "srv", "--force", "--confirm", "--project"]);
+    expect(readFileSync(config, "utf8")).toContain("wrong");
+    w.lines = [];
+    expect(await runCli(projectGuidance, deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(config, "utf8")).toContain("[mcp_servers.srv]");
+    expect(readFileSync(config, "utf8")).toContain("\"node\"");
+
+    const statePathNow = join(projectRoot, ".installagents", "state.json");
+    const stateText = readFileSync(statePathNow, "utf8");
+    const lockText = readFileSync(join(projectRoot, ".installagents", "lock.json"), "utf8");
+    const configText = readFileSync(config, "utf8");
+    trusted = readTrustedState(deps(w), "project");
+    writeTrustedState(deps(w), "project", { ...trusted.state, serverClaims: [] });
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("has no signed site claim");
+    expect(readFileSync(config, "utf8")).toBe(configText);
+    expect(readFileSync(join(projectRoot, ".installagents", "lock.json"), "utf8")).toBe(lockText);
+    w.lines = [];
+    expect(await runCli(["repair", "srv", "--project", "--force", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("has no signed site claim");
+    expect(readFileSync(config, "utf8")).toBe(configText);
+
+    writeFileSync(statePathNow, stateText);
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(config, "utf8")).not.toContain("srv");
+    expect(readLock(projectRoot).entries).toEqual([]);
+    const finalState = readStateFile(projectRoot);
+    expect(finalState.records).toEqual([]);
+    expect(finalState.serverClaims).toEqual([]);
+    expect(finalState.pending).toBeUndefined();
+    expect(finalState.auth).toMatchObject({ alg: "hmac-sha256", scope: "project" });
+    expect(readdirSync(join(w.home, ".installagents", "keys"))).toEqual([expect.stringMatching(/^project-[0-9a-f]{64}\.key$/)]);
+  });
+
+  it("executes printed user and project drift commands in their reported scope only", async () => {
+    const w = world();
+    const s = makeServer("srv", "a".repeat(64), ["-e", "1"]);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const userConfig = join(w.home, ".codex", "config.toml");
+    const projectConfig = join(w.projectRoot, ".codex", "config.toml");
+    writeFileSync(userConfig, "[mcp_servers.srv]\ncommand = \"user-wrong\"\n");
+    writeFileSync(projectConfig, "[mcp_servers.srv]\ncommand = \"project-wrong\"\n");
+    w.lines = [];
+    expect(await runCli(["repair", "srv", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("config drift:");
+    const userArgv = guidanceArgv(w.lines, "run installagents ");
+    expect(userArgv).toEqual(["repair", "srv", "--force", "--confirm"]);
+    expect(readFileSync(userConfig, "utf8")).toContain("user-wrong");
+    w.lines = [];
+    expect(await runCli(userArgv, deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(userConfig, "utf8")).toContain("\"node\"");
+    expect(readFileSync(userConfig, "utf8")).not.toContain("user-wrong");
+    expect(readFileSync(projectConfig, "utf8")).toContain("project-wrong");
+    w.lines = [];
+    expect(await runCli(["repair", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    const projectArgv = guidanceArgv(w.lines, "run installagents ");
+    expect(projectArgv).toEqual(["repair", "srv", "--force", "--confirm", "--project"]);
+    w.lines = [];
+    expect(await runCli(projectArgv, deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(projectConfig, "utf8")).toContain("\"node\"");
+    expect(readFileSync(projectConfig, "utf8")).not.toContain("project-wrong");
+    expect(readFileSync(userConfig, "utf8")).not.toContain("project-wrong");
+  });
+
+  it("maintains signed shared-root claims across install, update repair and per-scope removal", async () => {
+    const w = sharedWorld();
+    const A = "a".repeat(64);
+    const B = "b".repeat(64);
+    const s = makeServer("srv", A, ["-e", "1"]);
+    const root = w.home;
+    expect(await runCli(["install", s.dir, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    let state = readStateFile(root);
+    const installedDigest = readLock(root).entries[0]!.digest;
+    expect(state.serverClaims).toHaveLength(1);
+    expect(state.serverClaims![0]).toMatchObject({ adapterId: "claude-code", artifactDigest: installedDigest, state: "committed" });
+    expect(state.auth).toMatchObject({ alg: "hmac-sha256", scope: "user" });
+    const claudeConfig = state.serverClaims![0]!.siteFile;
+    const claudeBefore = readFileSync(claudeConfig, "utf8");
+    expect(claudeBefore).toContain("\"srv\"");
+
+    writeServer(s.dir, "srv", B, ["-e", "2"]);
+    const statePathNow = join(root, ".installagents", "state.json");
+    const lockPathNow = join(root, ".installagents", "lock.json");
+    const stateBefore = readFileSync(statePathNow, "utf8");
+    const lockBefore = readFileSync(lockPathNow, "utf8");
+    w.lines = [];
+    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("shared root claim conflict");
+    expect(readFileSync(statePathNow, "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockPathNow, "utf8")).toBe(lockBefore);
+    expect(readFileSync(claudeConfig, "utf8")).toBe(claudeBefore);
+    expect(existsSync(join(root, ".codex", "config.toml"))).toBe(false);
+
+    writeServer(s.dir, "srv", A, ["-e", "1"]);
+    w.lines = [];
+    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const adaptersOf = () => (readStateFile(root).serverClaims ?? []).map((c) => c.adapterId).sort();
+    expect(adaptersOf()).toEqual(["claude-code", "codex"]);
+    expect([...readLock(root).entries[0]!.targets].sort()).toEqual(["claude-code", "codex"]);
+    w.lines = [];
+    expect(await runCli(["install", s.dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(adaptersOf()).toEqual(["claude-code", "codex"]);
+    expect([...readLock(root).entries[0]!.targets].sort()).toEqual(["claude-code", "codex"]);
+
+    const codexClaim = readStateFile(root).serverClaims!.find((c) => c.adapterId === "codex")!;
+    writeFileSync(codexClaim.siteFile, "[mcp_servers.srv]\ncommand = \"broken\"\n");
+    const claudeIntact = readFileSync(claudeConfig, "utf8");
+    w.lines = [];
+    expect(await runCli(["repair", "srv", "--force", "--confirm", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(codexClaim.siteFile, "utf8")).toContain("\"node\"");
+    expect(readFileSync(codexClaim.siteFile, "utf8")).not.toContain("broken");
+    expect(readFileSync(claudeConfig, "utf8")).toBe(claudeIntact);
+    expect(adaptersOf()).toEqual(["claude-code", "codex"]);
+
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readLock(root).entries[0]!.targets).toEqual(["claude-code"]);
+    expect(adaptersOf()).toEqual(["claude-code"]);
+    expect(readFileSync(codexClaim.siteFile, "utf8")).not.toContain("srv");
+    expect(readFileSync(claudeConfig, "utf8")).toContain("\"srv\"");
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readLock(root).entries).toEqual([]);
+    state = readStateFile(root);
+    expect(state.serverClaims).toEqual([]);
+    expect(state.records).toEqual([]);
+    expect(state.pending).toBeUndefined();
+    expect(readFileSync(claudeConfig, "utf8")).not.toContain("\"srv\"");
+  });
+
+  it("removes only the requested shared-root server target and keeps every other claim, config, lock record and manifest", async () => {
+    const w = sharedWorld();
+    const s = makeServer("srv", "a".repeat(64), ["-e", "1"]);
+    const root = w.home;
+    expect(await runCli(["install", s.dir, "--target", "codex,cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const codexPath = join(root, ".codex", "config.toml");
+    const cursorPath = join(root, ".cursor", "mcp.json");
+    const installed = readTrustedState(deps(w), "project").state;
+    expect(installed.serverClaims?.map((claim) => claim.adapterId)).toEqual(["codex", "cursor"]);
+    const digest = installed.serverClaims![0]!.artifactDigest;
+    const metaPath = join(root, ".installagents", "store", "meta", digest + ".json");
+    const cursorClaim = installed.serverClaims!.find((claim) => claim.adapterId === "cursor")!;
+    const cursorBytes = readFileSync(cursorPath, "utf8");
+    const statePath = join(root, ".installagents", "state.json");
+    const lockPath = join(root, ".installagents", "lock.json");
+    const stateRaw = readFileSync(statePath, "utf8");
+    const lockRaw = readFileSync(lockPath, "utf8");
+    expect(existsSync(metaPath)).toBe(true);
+
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--target", "codex", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    const preview = w.lines.join("\n");
+    expect(preview).toContain("would remove srv from");
+    expect(preview).toContain(".codex/config.toml");
+    expect(preview).not.toContain(".cursor/mcp.json");
+    expect(readFileSync(statePath, "utf8")).toBe(stateRaw);
+    expect(readFileSync(lockPath, "utf8")).toBe(lockRaw);
+    expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(codexPath, "utf8")).not.toContain("srv");
+    expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+    const after = readTrustedState(deps(w), "project").state;
+    expect(after.serverClaims).toEqual([cursorClaim]);
+    expect(after.auth).toMatchObject({ alg: "hmac-sha256", scope: "user" });
+    expect(after.pending).toBeUndefined();
+    const lockAfter = readLock(root);
+    expect(lockAfter.entries).toHaveLength(1);
+    expect(lockAfter.entries[0]).toMatchObject({ name: "srv", digest, targets: ["cursor"] });
+    expect(existsSync(metaPath)).toBe(true);
+    expect(readJournal(deps(w), "project").events.at(-1)).toMatchObject({ verb: "remove", name: "srv", targets: ["codex"] });
+
+    w.lines = [];
+    expect(await runCli(["remove", "srv", "--target", "cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(cursorPath, "utf8")).not.toContain("srv");
+    const cleared = readStateFile(root);
+    expect(cleared.serverClaims).toEqual([]);
+    expect(cleared.records).toEqual([]);
+    expect(cleared.auth).toMatchObject({ alg: "hmac-sha256", scope: "user" });
+    expect(cleared.pending).toBeUndefined();
+    expect(readLock(root).entries).toEqual([]);
+  });
+
+  it("refuses a shared-root targeted removal when the requested target has no covered claim and changes no other site", async () => {
+    const w = sharedWorld();
+    const s = makeServer("srv", "b".repeat(64), ["-e", "2"]);
+    const root = w.home;
+    expect(await runCli(["install", s.dir, "--target", "codex,cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const trusted = readTrustedState(deps(w), "project");
+    const codexClaim = trusted.state.serverClaims!.find((claim) => claim.adapterId === "codex")!;
+    writeTrustedState(deps(w), "project", { ...trusted.state, serverClaims: [codexClaim] });
+    const codexPath = join(root, ".codex", "config.toml");
+    const cursorPath = join(root, ".cursor", "mcp.json");
+    const statePath = join(root, ".installagents", "state.json");
+    const lockPath = join(root, ".installagents", "lock.json");
+    const stateRaw = readFileSync(statePath, "utf8");
+    const lockRaw = readFileSync(lockPath, "utf8");
+    const codexBytes = readFileSync(codexPath, "utf8");
+    const cursorBytes = readFileSync(cursorPath, "utf8");
+    for (const argv of [
+      ["remove", "srv", "--target", "cursor", "--project"],
+      ["remove", "srv", "--target", "cursor", "--project", "--confirm"],
+    ]) {
+      w.lines = [];
+      const code = await runCli(argv, deps(w));
+      const out = w.lines.join("\n");
+      expect(code, out).toBe(EXIT.needsHuman);
+      expect(out).toContain("shared root claim conflict");
+      expect(out).toContain("cursor");
+      expect(readFileSync(statePath, "utf8")).toBe(stateRaw);
+      expect(readFileSync(lockPath, "utf8")).toBe(lockRaw);
+      expect(readFileSync(codexPath, "utf8")).toBe(codexBytes);
+      expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+    }
+    expect(readTrustedState(deps(w), "project").state.serverClaims).toEqual([codexClaim]);
+  });
+
+  it("refuses to remove a shared-root server whose existing config file lost its named entry, even with --force", async () => {
+    const w = sharedWorld();
+    const s = makeServer("srv", "a".repeat(64), ["-e", "1"]);
+    expect(await runCli(["install", s.dir, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claim = readStateFile(w.home).serverClaims![0]!;
+    const stateBefore = readFileSync(join(w.home, ".installagents", "state.json"), "utf8");
+    const lockBefore = readFileSync(join(w.home, ".installagents", "lock.json"), "utf8");
+    writeFileSync(claim.siteFile, "{}");
+    for (const argv of [["remove", "srv", "--confirm"], ["remove", "srv", "--force", "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toMatch(/not ours: srv is not in \S*\.claude\.json/);
+      expect(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")).toBe(stateBefore);
+      expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(lockBefore);
+      expect(readStateFile(w.home).serverClaims).toHaveLength(1);
+      expect(readFileSync(claim.siteFile, "utf8")).toBe("{}");
+    }
+  });
+
+  it("refuses a shared-root server whose signed claims were forged away, even with --force, leaving config and lock intact", async () => {
+    const w = sharedWorld();
+    const s = makeServer("srv", "a".repeat(64), ["-e", "1"]);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const claim = readStateFile(w.home).serverClaims![0]!;
+    const configText = readFileSync(claim.siteFile, "utf8");
+    const lockBefore = readFileSync(join(w.home, ".installagents", "lock.json"), "utf8");
+    const trusted = readTrustedState(deps(w), "user");
+    writeTrustedState(deps(w), "user", { ...trusted.state, serverClaims: [] });
+    expect(readStateFile(w.home).serverClaims).toEqual([]);
+    for (const argv of [["remove", "srv", "--force", "--confirm"], ["repair", "srv", "--force", "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("has no signed site claim");
+      expect(readFileSync(claim.siteFile, "utf8")).toBe(configText);
+      expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(lockBefore);
+      expect(readStateFile(w.home).serverClaims).toEqual([]);
+    }
+  });
+
+  const pendingShared = async (w: World): Promise<{ beforeDigest: string; afterDigest: string }> => {
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const beforeDigest = readLock(w.home).entries[0]!.digest;
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    const blocker = `${join(w.home, ".installagents", "lock.json")}.${process.pid}.tmp`;
+    mkdirSync(blocker);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    rmSync(blocker, { recursive: true, force: true });
+    const pending = readStateFile(w.home).pending;
+    expect(pending?.lockAfter).toBeDefined();
+    return { beforeDigest, afterDigest: pending!.lockAfter!.entries[0]!.digest };
+  };
+  const pruneEvents = (w: World): number => readJournal(deps(w), "user").events.filter((e: { verb?: string }) => e.verb === "prune").length;
+
+  it("prunes a shared home===projectRoot root once under its canonical user lock, recovering pending and appending one event", async () => {
+    const w = sharedWorld();
+    const { beforeDigest, afterDigest } = await pendingShared(w);
+    expect(afterDigest).not.toBe(beforeDigest);
+    const eventsBefore = pruneEvents(w);
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned [1-9]\d* files \(\d+ bytes\)$/m);
+    expect(pruneEvents(w)).toBe(eventsBefore + 1);
+    expect(readStateFile(w.home).pending).toBeUndefined();
+    expect(readLock(w.home).entries[0]!.digest).toBe(afterDigest);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# v2");
+    expect(existsSync(storeFile(w.home, "trees", beforeDigest))).toBe(false);
+    expect(existsSync(storeFile(w.home, "meta", `${beforeDigest}.json`))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json.writer"))).toBe(false);
+  });
+
+  it("prunes an aliased project state root through --project once, without a self-deadlock or duplicate journal event", async () => {
+    const w = world();
+    const { beforeDigest, afterDigest } = await pendingShared(w);
+    symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"), "dir");
+    const eventsBefore = pruneEvents(w);
+    w.lines = [];
+    expect(await runCli(["prune", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^pruned [1-9]\d* files \(\d+ bytes\)$/m);
+    expect(pruneEvents(w)).toBe(eventsBefore + 1);
+    expect(readStateFile(w.home).pending).toBeUndefined();
+    expect(readLock(w.home).entries[0]!.digest).toBe(afterDigest);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# v2");
+    expect(existsSync(storeFile(w.home, "trees", beforeDigest))).toBe(false);
+    expect(existsSync(join(w.home, ".installagents", "lock.json.writer"))).toBe(false);
+  });
+
+  it("requires installagents unlock after a SIGKILL-held lock before the next write can run", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    const child = spawn(process.execPath, ["-e", `require("node:fs").writeFileSync(${JSON.stringify(writer)}, String(process.pid)); process.stdout.write("locked\\n"); setInterval(() => {}, 1000);`], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => {
+      let seen = "";
+      child.once("error", reject);
+      child.stdout.on("data", (chunk: Buffer) => { seen += chunk.toString(); if (seen.includes("locked")) resolve(); });
+    });
+    child.kill("SIGKILL");
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    expect(existsSync(writer)).toBe(true);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("belongs to a dead writer");
+    expect(w.lines.join("\n")).toContain("installagents unlock");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    w.lines = [];
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`cleared the dead writer lock at ${writer}`);
+    expect(existsSync(writer)).toBe(false);
+    w.lines = [];
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("unlocks only dead writer locks, refuses a live holder intact, and wires --project to the project scope", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    w.lines = [];
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`no writer lock to clear at ${writer}`);
+    expect(existsSync(writer)).toBe(false);
+    writeFileSync(writer, String(process.pid));
+    w.lines = [];
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("is still running; it was left intact");
+    expect(readFileSync(writer, "utf8")).toBe(String(process.pid));
+    const gone = spawnSync(process.execPath, ["-e", ""]);
+    writeFileSync(writer, String(gone.pid));
+    w.lines = [];
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`cleared the dead writer lock at ${writer}`);
+    expect(existsSync(writer)).toBe(false);
+    expect(existsSync(`${writer}.unlock`)).toBe(false);
+    const projectDir = join(w.projectRoot, ".installagents");
+    mkdirSync(projectDir, { recursive: true });
+    const projectWriter = join(projectDir, "lock.json.writer");
+    writeFileSync(projectWriter, String(gone.pid));
+    w.lines = [];
+    expect(await runCli(["unlock", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^cleared the dead writer lock at \S+\.installagents\/lock\.json\.writer$/m);
+    expect(w.lines.join("\n").trimEnd().endsWith(projectWriter)).toBe(true);
+    expect(existsSync(projectWriter)).toBe(false);
   });
 });

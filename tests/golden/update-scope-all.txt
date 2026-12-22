@@ -1,0 +1,6 @@
+$ installagents update demo-skill --scope all --confirm
+--- stdout ---
+a writing verb touches one root: name it with --project or --scope project
+--- stderr ---
+
+--- exit code: 5

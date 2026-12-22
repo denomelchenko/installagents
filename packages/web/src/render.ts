@@ -30,10 +30,12 @@ import {
   pageHeader,
   printableReference,
   repairTable,
+  sanitizeExportText,
   section,
   stateCell,
   table,
   trustAxes,
+  type ExportTextContext,
   type Mode,
   type Trust,
 } from "./components.js";
@@ -86,7 +88,7 @@ function matrixCaption(mode: Mode): string {
  * Four text elements in the hero and no more (DESIGN section 8.1): the h1 is the promise, and the
  * state line replaces the three big numbers the old page carried (copy-deck OV-01 to OV-05).
  */
-export function overviewPage(rows: MatrixRow[], mode: Mode = "served"): string {
+export function overviewPage(rows: MatrixRow[], mode: Mode = "served", includeJournal = false): string {
   const artifacts = new Set(rows.map((r) => r.name)).size;
   const harnesses = new Set(rows.map((r) => r.harness)).size;
   // D-39: the third number is rows, not artifacts — copy-deck OV-11 fixes that noun — and it must
@@ -137,6 +139,7 @@ ${section("Where to go next", `<ul class="next">\n${next}\n</ul>`)}`;
     canonical: href("root", mode === "exported" ? "index.html" : ""),
     mode,
     depth: "root",
+    includeJournal,
     body,
   });
 }
@@ -145,6 +148,7 @@ export interface InstalledOptions {
   mode?: Mode;
   home?: string;
   projectRoot?: string;
+  includeJournal?: boolean;
 }
 
 /**
@@ -172,6 +176,7 @@ export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): s
     canonical: href("root", "installed.html"),
     mode,
     depth: "root",
+    includeJournal: opts.includeJournal,
     body: `${head}\n<div class="wrap">\n${content}\n</div>`,
   });
 }
@@ -227,6 +232,9 @@ ${fields}
 
 export interface CatalogOptions {
   mode?: Mode;
+  home?: string;
+  projectRoot?: string;
+  includeJournal?: boolean;
   /** How many artifacts matched before paging. Defaults to the list's own length. */
   total?: number;
   /** The axes of one row, from the same trust data the artifact page renders. */
@@ -267,7 +275,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
       ? emptyState({
           sentence: "No artifacts match these filters.",
           support: "Clear a filter or widen the search.",
-          link: { href: "/catalog.html", label: "Show every artifact" },
+          link: { href: mode === "served" ? "/catalog.html" : href("root", "catalog.html"), label: "Show every artifact" },
         })
       : mode === "served"
         ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.exampleTargets) })
@@ -281,6 +289,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
       canonical: href("root", "catalog.html"),
       mode,
       depth: "root",
+      includeJournal: opts.includeJournal,
       body: `${head}\n<div class="wrap">\n${empty}\n</div>`,
     });
   }
@@ -292,8 +301,10 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
 
   // D-41: the export lists every entry the count line counts. An unknown kind used to fall through
   // every group, so the page said "1 artifact matches" above nothing.
+  const textCtx = { home: opts.home, projectRoot: opts.projectRoot };
+  const view = (e: LockEntry): LockEntry => mode === "exported" ? { ...e, kind: sanitizeExportText(e.kind, textCtx) as LockEntry["kind"], license: e.license === undefined ? undefined : sanitizeExportText(e.license, textCtx) } : e;
   const grouped = new Map<string, LockEntry[]>();
-  for (const item of sorted) grouped.set(item.kind, [...(grouped.get(item.kind) ?? []), item]);
+  for (const item of sorted.map(view)) grouped.set(item.kind, [...(grouped.get(item.kind) ?? []), item]);
   const kindOrder = [...KINDS.map((k) => k.id), ...[...grouped.keys()].filter((kind) => !KINDS.some((k) => k.id === kind))];
   const listing =
     mode === "served"
@@ -301,7 +312,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
       : kindOrder
           .map((kind) => [kind, grouped.get(kind) ?? []] as const)
           .filter(([, list]) => list.length > 0)
-          .map(([kind, list]) => section(kindGroup(kind), `<ul class="rows">\n${list.map((entry) => catalogRow(entry, trustFor(entry), "root")).join("\n")}\n</ul>`))
+          .map(([kind, list]) => section(kindGroup(kind), `<ul class="rows">\n${list.map((entry) => catalogRow(view(entry), trustFor(entry), "root")).join("\n")}\n</ul>`))
           .join("\n");
   const next = filters.nextHref ? `\n<p class="note"><a href="${esc(filters.nextHref)}">Next 50</a></p>` : "";
 
@@ -311,6 +322,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
     canonical: href("root", "catalog.html"),
     mode,
     depth: "root",
+    includeJournal: opts.includeJournal,
     body: `${head}\n<div class="wrap">\n${countLine}\n${listing}${next}\n</div>`,
   });
 }
@@ -335,6 +347,8 @@ export interface ArtifactOptions {
   events?: readonly JournalEvent[];
   /** An artifact the hub does not manage renders no handoff block at all (DESIGN section 8.4). */
   foreign?: boolean;
+  /** D10: exported pages omit History unless the journal was included in the export. */
+  includeJournal?: boolean;
 }
 
 /**
@@ -349,6 +363,9 @@ export function artifactPage(
 ): string {
   const mode = MODE(opts.mode);
   const rows = opts.rows ?? [];
+  const exported = mode === "exported";
+  const textCtx = { home: opts.home, projectRoot: opts.projectRoot };
+  const text = (value: string): string => (exported ? sanitizeExportText(value, textCtx) : value);
   const drift = rows.find((r) => r.state === "drift");
   const missing = rows.find((r) => r.state === "missing");
   const blocks: string[] = [];
@@ -356,7 +373,7 @@ export function artifactPage(
   blocks.push(`<div class="wrap head">
 <p class="crumb"><a href="${esc(href("child", "catalog.html"))}">Catalog</a></p>
 <h1>${esc(entry.name)}</h1>
-<p class="meta"><span>Kind ${esc(kindWord(entry.kind))}</span><span>Licence ${dataValue(entry.license ?? "not declared")}</span></p>
+<p class="meta"><span>Kind ${esc(text(kindWord(entry.kind)))}</span><span>Licence ${dataValue(text(entry.license ?? "not declared"))}</span></p>
 </div>`);
 
   if (mode === "served" && drift) blocks.push(`<div class="wrap">\n${notice("drift", "These bytes no longer match the recorded digest.", "child")}\n</div>`);
@@ -375,17 +392,19 @@ export function artifactPage(
     blocks.push(`<div class="wrap">\n${commandBlock({})}\n</div>`);
   }
 
-  blocks.push(section("Trust, as four axes", trustAxes(trust)));
+  const viewTrust: typeof trust = {};
+  for (const [key, axis] of Object.entries(trust)) viewTrust[key] = exported ? { ...axis, evidence: text(axis.evidence) } : axis;
+  blocks.push(section("Trust, as four axes", trustAxes(viewTrust)));
   const reference = printableReference(entry.source, entry.ref);
   const referenceText = reference ? displayPath(reference, mode, opts.home, opts.projectRoot) : reference;
   blocks.push(
     section(
       "Where it came from",
       definitions([
-        { label: "Source kind", value: entry.source },
+        { label: "Source kind", value: text(entry.source) },
         ...(referenceText ? [{ label: "Reference", value: referenceText }] : []),
-        ...(entry.commit ? [{ label: "Revision", value: entry.commit }] : []),
-        { label: "Licence", value: entry.license ?? "not declared" },
+        ...(entry.commit ? [{ label: "Revision", value: text(entry.commit) }] : []),
+        { label: "Licence", value: text(entry.license ?? "not declared") },
         { label: "sha256", value: entry.digest },
       ]),
     ),
@@ -410,27 +429,31 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
     );
   }
 
-  const history = [...(opts.events ?? [])]
-    .filter((event) => event.name === entry.name)
-    .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
-  const historyBody = history.length
-    ? table({
+  if (mode === "served" || opts.includeJournal === true) {
+    const history = [...(opts.events ?? [])]
+      .filter((event) => event.name === entry.name)
+      .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+    const shown = history.slice(0, 100);
+    const historyBody = shown.length
+      ? table({
         regionLabel: "History",
         head: ["At", "Verb", "Targets", "Surface", "Result"],
-        rows: history
+        rows: shown
           .map(
             (event) => `<tr>
-<td>${dataValue(event.at)}</td>
-<td>${esc(event.verb)}</td>
-<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(event.targets.join(", "))}</td>
-<td>${esc(event.by)}</td>
-<td>${esc(event.result)}</td>
+<td>${dataValue(text(event.at))}</td>
+<td>${esc(text(event.verb))}</td>
+<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(text(event.targets.join(", ")))}</td>
+<td>${esc(text(event.by))}</td>
+<td>${esc(text(event.result))}</td>
 </tr>`,
           )
           .join("\n"),
       })
-    : `<p>Nothing has been recorded for this artifact yet.</p>`;
-  blocks.push(section("History", historyBody));
+      : `<p>Nothing has been recorded for this artifact yet.</p>`;
+    const more = history.length > shown.length ? `\n<p class="note">Showing the newest ${shown.length} of ${history.length} events.</p>` : "";
+    blocks.push(section("History", historyBody + more));
+  }
 
   return layout({
     title: `${entry.name} - installagents`,
@@ -439,7 +462,8 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
     canonical: href("root", `${encodeURIComponent(entry.name)}.html`),
     mode,
     depth: "child",
-    alternate: `${entry.name}.json`,
+    alternate: `${encodeURIComponent(entry.name)}.json`,
+    includeJournal: exported && opts.includeJournal === true,
     body: blocks.join("\n"),
   });
 }
@@ -483,22 +507,33 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
  * One row per event, six fields, and no column for the root the line sits in: the contract fixes
  * the fields, and a line copied here stays the event the JSONL export carries.
  */
-export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode } = {}): string {
+export function journalPage(
+  events: readonly JournalEvent[],
+  opts: { mode?: Mode; total?: number; home?: string; projectRoot?: string } = {},
+): string {
   const mode = MODE(opts.mode);
   // The page sorts rather than trusting the caller: the export merges roots and files, so append order
   // is not time order, and the caption's "since" has to name the event that actually is oldest.
-  const ordered = [...events].sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+  const sorted = [...events].sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
+  const ordered = sorted.slice(0, 100);
+  const total = Math.max(opts.total ?? sorted.length, ordered.length);
   const oldest = ordered.at(-1)?.at;
-  const caption = ordered.length ? `The last ${counted(ordered.length, "event", "events")}, since ${oldest}.` : "";
+  const caption = ordered.length
+    ? total > ordered.length
+      ? `Showing the newest ${ordered.length} of ${total} events, since ${oldest}.`
+      : `The last ${counted(ordered.length, "event", "events")}, since ${oldest}.`
+    : "";
+  const textCtx = { home: opts.home, projectRoot: opts.projectRoot };
+  const text = (value: string): string => (mode === "exported" ? sanitizeExportText(value, textCtx) : value);
   const rows = ordered
     .map(
       (event) => `<tr>
-<td>${dataValue(event.at)}</td>
-<td>${esc(event.verb)}</td>
-<td>${event.name === "" ? `<span>none</span>` : dataValue(event.name)}</td>
-<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(event.targets.join(", "))}</td>
-<td>${esc(event.by)}</td>
-<td>${esc(event.result)}</td>
+<td>${dataValue(text(event.at))}</td>
+<td>${esc(text(event.verb))}</td>
+<td>${event.name === "" ? `<span>none</span>` : dataValue(text(event.name))}</td>
+<td>${event.targets.length === 0 ? `<span>none</span>` : dataValue(text(event.targets.join(", ")))}</td>
+<td>${esc(text(event.by))}</td>
+<td>${esc(text(event.result))}</td>
 </tr>`,
     )
     .join("\n");
@@ -511,6 +546,7 @@ export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode
     canonical: href("root", "journal.html"),
     mode,
     depth: "root",
+    includeJournal: true,
     body: `${pageHeader("Journal")}\n<div class="wrap">\n${content}\n</div>`,
   });
 }
@@ -518,12 +554,14 @@ export function journalPage(events: readonly JournalEvent[], opts: { mode?: Mode
 /**
  * llms.txt: the machine readable index, with the handle the copy deck fixes (copy-deck LLM-01 to
  * LLM-03). The deck's first line and summary are kept verbatim and the only addition is the link:
- * an agent that reads this file can follow it to the card instead of reconstructing the address.
- * The links are root-absolute because this file is not a page and carries no relative shell.
  */
-export function llmsTxt(entries: LockEntry[]): string {
+export function llmsTxt(entries: LockEntry[], ctx: ExportTextContext = {}): string {
   const lines = ["# installagents", "", "Artifacts known to this hub:", ""];
-  for (const e of entries) lines.push(`- [${e.name}](/a/${encodeURIComponent(e.name)}.html) (${e.kind}) - ${e.digest.slice(0, 12)}...`);
+  for (const e of entries) {
+    const name = sanitizeExportText(e.name, ctx);
+    const kind = sanitizeExportText(e.kind, ctx);
+    lines.push(`- [${name}](./a/${encodeURIComponent(e.name)}.html) (${kind}) - ${e.digest.slice(0, 12)}...`);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -571,7 +609,7 @@ export function jsonLd(entry: LockEntry): string {
  * other exported page and still resolves under the project path a static host mounts it at.
  * `depth` stays "root" as the document's nominal position for readers of this code.
  */
-export function notFoundPage(mode: Mode = "served"): string {
+export function notFoundPage(mode: Mode = "served", includeJournal = false): string {
   const served = mode === "served";
   const catalog = served ? absoluteLink("catalog.html") : href("root", "catalog.html");
   return layout({
@@ -582,6 +620,7 @@ export function notFoundPage(mode: Mode = "served"): string {
     mode,
     depth: "root",
     absoluteLinks: served,
+    includeJournal,
     body: `${pageHeader("No such page")}\n<div class="wrap">\n<p>This address does not match a page here.</p>\n<p><a href="${esc(catalog)}">Catalog</a></p>\n</div>`,
   });
 }
@@ -594,7 +633,7 @@ export function notFoundPage(mode: Mode = "served"): string {
  * Absolute shell links for the same reason as the 404: `site.ts` answers this document with status
  * 500 for whatever path was asked, so it too has no fixed depth, and it is never exported.
  */
-export function stateErrorPage(message: string, mode: Mode = "served"): string {
+export function stateErrorPage(message: string, mode: Mode = "served", includeJournal = false): string {
   return layout({
     title: "The hub could not read its state - installagents",
     description: DESCRIPTION.error,
@@ -603,6 +642,7 @@ export function stateErrorPage(message: string, mode: Mode = "served"): string {
     mode,
     depth: "root",
     absoluteLinks: true,
+    includeJournal,
     body: `${pageHeader("The hub could not read its state")}
 <div class="wrap">
 <p>${esc(message)}</p>

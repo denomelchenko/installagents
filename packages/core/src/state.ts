@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
-import type { Scope } from "./adapter.js";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { accessSync, constants as accessConstants, chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { Adapter, Scope } from "./adapter.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
-import { isInstant } from "./lock.js";
-import { canonical, readGrant, type Grant } from "./grant.js";
-import { dirname } from "node:path";
+import { stable } from "./manifest.js";
+import { ADAPTER_ID, assertUniqueCaseInsensitive, isArtifactName, isInstant, validateLock, type Lockfile } from "./lock.js";
+import { canonical } from "./approval.js";
+import { basename, dirname } from "node:path";
 
 /**
  * The dated user state: the durable record of what the hub put on disk.
@@ -34,9 +35,164 @@ export interface StateRecord {
   state: RecordState;
   /** ISO 8601 — the only date this repository stores. */
   at: string;
+  /** Legacy records may name their kind; only a skill directory is ever recorded here (D1). */
+  kind?: "skill";
 }
 
-export interface UserState { version: 1; records: StateRecord[] }
+/** One claim-managed mcp_server config entry (project scope, and every server write on a shared root). */
+export interface ServerClaim {
+  kind: "mcp_server";
+  name: string;
+  artifactDigest: string;
+  adapterId: string;
+  siteFile: string;
+  expectedFragmentDigest: string;
+  state: "committed";
+  at: string;
+}
+
+export interface StateAuth { version: 1; alg: "hmac-sha256"; scope: "user" | "project"; projectRoot?: string; keyId: string; mac: string }
+
+export interface PendingJournalEvent { event: Record<string, unknown>; tx: string }
+
+export interface PendingEntry {
+  artifact: { name: string; kind: "skill" | "mcp_server" };
+  adapterId: string;
+  target: string;
+  targetKind: "skill" | "config";
+  before: { kind: "absent" } | { kind: "dir" | "file" | "symlink"; digest: string | null; mode?: number; linkTarget?: string };
+  after: { kind: "absent" } | { kind: "dir" | "file"; digest: string; mode?: number };
+  stageSlot: string | null;
+  backupSlot: string | null;
+  restoreSlot: string | null;
+  trashSlot: string | null;
+}
+
+export interface StatePending {
+  version: 1;
+  id: string;
+  verb: string;
+  at: string;
+  artifact: { name: string; kind: "skill" | "mcp_server" };
+  lockBefore: Lockfile | null;
+  lockAfter: Lockfile;
+  recordsAfter: StateRecord[];
+  claimsAfter: ServerClaim[];
+  parentDirs: PendingParentDir[];
+  committedAt?: string;
+  journalEvent?: PendingJournalEvent;
+  entries: PendingEntry[];
+}
+
+export interface UserState { version: 1; records: StateRecord[]; serverClaims?: ServerClaim[]; pending?: StatePending; auth?: StateAuth }
+
+const DIGEST = /^[0-9a-f]{64}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export const TX_SLOT = /^\.installagents-tx-[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}-[sbrt][0-9]{1,3}$/i;
+export function isTxSlotName(name: string): boolean { return TX_SLOT.test(name); }
+
+export class AuthKeyUnavailableError extends Error {}
+export class InvalidAuthKeyError extends Error {}
+export class UntrustedProjectStateError extends Error {}
+export class UntrustedPendingError extends Error {}
+export class SharedRootClaimConflictError extends Error {}
+
+/** A normalized absolute path: no NUL, no dot segments, no duplicate or trailing separators. */
+export function isNormalizedAbsolutePath(value: unknown): value is string {
+  return typeof value === "string" && value.length > 1 && value.startsWith("/") && !value.includes("\0") && resolve(value) === value;
+}
+
+/** One pending transaction entry destination, reduced to the fields the trust predicate needs. */
+export interface PendingDestination {
+  artifact: { name: string; kind: "skill" | "mcp_server" };
+  adapterId: string;
+  target: string;
+}
+
+export interface TrustedDestinationContext {
+  adapters: readonly Adapter[];
+  surface: Surface;
+  scope: Scope;
+  lockBefore?: Lockfile | null;
+  lockAfter?: Lockfile | null;
+}
+
+/** A skill target is trusted only as the exact child of the current adapter root in this scope. */
+export function trustedSkillDestination(adapterList: readonly Adapter[], surface: Surface, scope: Scope, name: string, adapterId: string, target: string): boolean {
+  if (!isArtifactName(name) || !isNormalizedAbsolutePath(target)) return false;
+  const adapter = adapterList.find((a) => a.id === adapterId);
+  if (!adapter) return false;
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  return adapter.targets(scope, opts).some((t) => canonicalDestination(target) === canonicalDestination(resolve(join(resolve(t.base), name))));
+}
+
+/** A config target is trusted only as the exact site file this adapter owns in this scope and lock. */
+export function trustedConfigDestination(
+  adapterList: readonly Adapter[], surface: Surface, scope: Scope, name: string, adapterId: string, target: string,
+  lockBefore?: Lockfile | null, lockAfter?: Lockfile | null,
+): boolean {
+  if (!isArtifactName(name) || !isNormalizedAbsolutePath(target)) return false;
+  const adapter = adapterList.find((a) => a.id === adapterId);
+  const site = adapter?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
+  if (!site || canonicalDestination(target) !== canonicalDestination(site.file)) return false;
+  return [...(lockBefore?.entries ?? []), ...(lockAfter?.entries ?? [])].some((e) => e.kind === "mcp_server" && e.name === name && e.targets.includes(adapterId));
+}
+
+/** D8 recovery predicate: the pending entry names a real kind, adapter and exact destination. */
+export function trustedDestination(entry: PendingDestination, context: TrustedDestinationContext): boolean {
+  if (!entry || !entry.artifact || !isArtifactName(entry.artifact.name) || !isNormalizedAbsolutePath(entry.target)) return false;
+  if (entry.artifact.kind === "skill") return trustedSkillDestination(context.adapters, context.surface, context.scope, entry.artifact.name, entry.adapterId, entry.target);
+  if (entry.artifact.kind === "mcp_server") return trustedConfigDestination(context.adapters, context.surface, context.scope, entry.artifact.name, entry.adapterId, entry.target, context.lockBefore, context.lockAfter);
+  return false;
+}
+
+/** Any registered adapter root in this scope owns this skill target path. */
+export function isRegisteredSkillTarget(adapterList: readonly Adapter[], surface: Surface, scope: Scope, target: string): boolean {
+  if (!isNormalizedAbsolutePath(target)) return false;
+  const name = basename(target);
+  if (!isArtifactName(name)) return false;
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  return adapterList.some((adapter) => adapter.targets(scope, opts).some((t) => canonicalDestination(target) === canonicalDestination(resolve(join(resolve(t.base), name)))));
+}
+
+export interface PendingParentDir { path: string; created: boolean }
+
+export interface ParentDirsContext { surface: Surface; scope: Scope; targets: readonly string[] }
+
+/** D7: missing ancestors for trusted targets, shallow to deep, deduped, lexically inside the scope root. */
+export function validateParentDirs(value: unknown, context: ParentDirsContext): PendingParentDir[] {
+  if (!Array.isArray(value)) throw new RecordError("parentDirs must be an array");
+  if (!context.targets.length || context.targets.some((t) => !isNormalizedAbsolutePath(t))) throw new RecordError("parentDirs need normalized absolute target paths");
+  const roots = context.scope === "user" ? [...new Set([resolve(context.surface.home), canonicalPath(context.surface.home)])] : [...new Set([resolve(context.surface.projectRoot), canonicalPath(context.surface.projectRoot)])];
+  const root = roots[0];
+  const parents = context.targets.map((t) => dirname(t));
+  const seen = new Set<string>();
+  let lastDepth = 0;
+  const valid: PendingParentDir[] = [];
+  value.forEach((item, i) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new RecordError(`parentDirs[${i}] must be an object`);
+    const keys = Object.keys(item);
+    if (!keys.every((k) => k === "path" || k === "created") || !Object.hasOwn(item, "path") || !Object.hasOwn(item, "created")) throw new RecordError(`parentDirs[${i}] must hold only path and created`);
+    const { path, created } = item as { path: unknown; created: unknown };
+    if (typeof created !== "boolean") throw new RecordError(`parentDirs[${i}].created must be a boolean`);
+    if (!isNormalizedAbsolutePath(path)) throw new RecordError(`parentDirs[${i}].path must be a normalized absolute path`);
+    const matchedRoot = roots.find((r) => path !== r && (r === "/" ? path.startsWith("/") : path.startsWith(`${r}/`)));
+    if (matchedRoot === undefined) throw new RecordError(`parentDirs[${i}].path must be inside the ${context.scope} root ${root}`);
+    if (!parents.some((parent) => parent === path || parent.startsWith(`${path}/`))) throw new RecordError(`parentDirs[${i}].path must be an ancestor of a trusted target parent`);
+    if (seen.has(path)) throw new RecordError(`parentDirs[${i}].path repeats ${path}`);
+    seen.add(path);
+    const depth = path.slice(matchedRoot === "/" ? 0 : matchedRoot.length).split("/").filter(Boolean).length;
+    if (depth < lastDepth) throw new RecordError("parentDirs must be ordered shallow to deep");
+    lastDepth = depth;
+    valid.push({ path, created });
+  });
+  return valid;
+}
+
+/** Only authenticated created:true dirs may be considered for rmdir, deepest first. */
+export function parentDirsToRemove(parentDirs: readonly PendingParentDir[]): string[] {
+  return parentDirs.filter((d) => d.created === true).map((d) => d.path).sort((a, b) => b.split("/").length - a.split("/").length);
+}
 
 /**
  * The record says why it cannot be read, once, for every surface. An absent file is "nothing
@@ -66,20 +222,111 @@ export function readState(path: string): UserState | null {
   if (raw === null && !existsSync(path)) return null;
   const bad = (why: string): RecordError => new RecordError(`cannot read the record at ${path}: ${why}`);
   const state = raw as Partial<UserState>;
-  if (state?.version !== 1) throw bad("version 1 is required");
-  const records = state.records;
-  if (!Array.isArray(records)) throw bad("records must be an array");
-  records.forEach((r, i) => {
-    if (!r || typeof r !== "object") throw bad(`records[${i}] must be an object`);
-    if (typeof r.target !== "string" || r.target.length === 0) throw bad(`records[${i}].target must be a non-empty path`);
-    if (typeof r.digest !== "string") throw bad(`records[${i}].digest must be a string`);
-    if (r.state !== "intent" && r.state !== "committed") throw bad(`records[${i}].state must be intent or committed`);
-    if (!isInstant(r.at)) throw bad(`records[${i}].at must be an ISO 8601 instant`);
-  });
+  if (!state || typeof state !== "object" || Array.isArray(state) || state.version !== 1) throw bad("version 1 is required");
+  validateRecords(state.records, bad);
+  if (Object.hasOwn(state, "serverClaims") && state.serverClaims !== undefined) validateClaims(state.serverClaims, bad);
+  if (Object.hasOwn(state, "pending") && state.pending !== undefined) validatePending(state.pending, bad);
   return state as UserState;
 }
 
+function validateRecords(records: unknown, bad: (why: string) => Error): void {
+  if (!Array.isArray(records)) throw bad("records must be an array");
+  records.forEach((r, i) => {
+    if (!r || typeof r !== "object" || Array.isArray(r)) throw bad(`records[${i}] must be an object`);
+    if (!isNormalizedAbsolutePath(r.target)) throw bad(`records[${i}].target must be a normalized absolute path`);
+    if (typeof r.digest !== "string" || !DIGEST.test(r.digest)) throw bad(`records[${i}].digest must be 64 lowercase hex`);
+    if (r.state !== "intent" && r.state !== "committed") throw bad(`records[${i}].state must be intent or committed`);
+    if (!isInstant(r.at)) throw bad(`records[${i}].at must be an ISO 8601 instant`);
+    if (Object.hasOwn(r, "kind") && r.kind !== "skill") throw bad(`records[${i}].kind must be skill`);
+  });
+}
+
+function validateClaims(claims: unknown, bad: (why: string) => Error): void {
+  if (!Array.isArray(claims)) throw bad("serverClaims must be an array");
+  const seen = new Set<string>();
+  claims.forEach((c, i) => {
+    if (!c || typeof c !== "object" || Array.isArray(c)) throw bad(`serverClaims[${i}] must be an object`);
+    if (c.kind !== "mcp_server") throw bad(`serverClaims[${i}].kind must be mcp_server`);
+    if (!isArtifactName(c.name)) throw bad(`serverClaims[${i}].name must be a valid artifact name`);
+    if (typeof c.artifactDigest !== "string" || !DIGEST.test(c.artifactDigest)) throw bad(`serverClaims[${i}].artifactDigest must be 64 lowercase hex`);
+    if (typeof c.adapterId !== "string" || !ADAPTER_ID.test(c.adapterId)) throw bad(`serverClaims[${i}].adapterId must be an adapter id`);
+    if (!isNormalizedAbsolutePath(c.siteFile)) throw bad(`serverClaims[${i}].siteFile must be a normalized absolute path`);
+    if (typeof c.expectedFragmentDigest !== "string" || !DIGEST.test(c.expectedFragmentDigest)) throw bad(`serverClaims[${i}].expectedFragmentDigest must be 64 lowercase hex`);
+    if (c.state !== "committed") throw bad(`serverClaims[${i}].state must be committed`);
+    if (!isInstant(c.at)) throw bad(`serverClaims[${i}].at must be an ISO 8601 instant`);
+    const key = JSON.stringify([c.name, c.adapterId, c.siteFile]);
+    if (seen.has(key)) throw bad(`serverClaims[${i}] duplicates the claim for ${c.name} in ${c.siteFile}`);
+    seen.add(key);
+  });
+}
+
+function validateMode(mode: unknown, bad: (why: string) => Error, what: string): void {
+  if (mode !== undefined && (!Number.isInteger(mode) || (mode as number) < 0 || (mode as number) > 0o777)) throw bad(`${what} mode must be permission bits`);
+}
+
+function validatePending(pending: unknown, bad: (why: string) => Error): void {
+  if (!pending || typeof pending !== "object" || Array.isArray(pending)) throw bad("pending must be an object");
+  const p = pending as Record<string, unknown>;
+  if (p.version !== 1) throw bad("pending.version must be 1");
+  if (typeof p.id !== "string" || !UUID.test(p.id)) throw bad("pending.id must be a UUID");
+  if (p.verb !== "install" && p.verb !== "remove" && p.verb !== "repair" && p.verb !== "update") throw bad("pending.verb must be install, remove, repair or update");
+  if (!isInstant(p.at)) throw bad("pending.at must be an ISO 8601 instant");
+  const artifact = p.artifact as Record<string, unknown> | null;
+  if (!artifact || typeof artifact !== "object" || !isArtifactName(artifact.name) || (artifact.kind !== "skill" && artifact.kind !== "mcp_server")) throw bad("pending.artifact must name a skill or mcp_server");
+  try {
+    if (p.lockBefore !== null) validateLock(p.lockBefore, "pending.lockBefore", false);
+    validateLock(p.lockAfter, "pending.lockAfter", false);
+  } catch (error) { throw bad((error as Error).message); }
+  validateRecords(p.recordsAfter, bad);
+  validateClaims(p.claimsAfter, bad);
+  if (!Array.isArray(p.parentDirs)) throw bad("pending.parentDirs must be an array");
+  (p.parentDirs as unknown[]).forEach((d, i) => {
+    if (!d || typeof d !== "object" || Array.isArray(d) || Object.keys(d).some((k) => k !== "path" && k !== "created") || !isNormalizedAbsolutePath((d as { path?: unknown }).path) || typeof (d as { created?: unknown }).created !== "boolean") throw bad(`pending.parentDirs[${i}] must hold a path and created flag`);
+  });
+  if (Object.hasOwn(p, "committedAt") && p.committedAt !== undefined && !isInstant(p.committedAt)) throw bad("pending.committedAt must be an ISO 8601 instant");
+  if ((Object.hasOwn(p, "committedAt") && p.committedAt !== undefined) !== (Object.hasOwn(p, "journalEvent") && p.journalEvent !== undefined)) throw bad("pending.committedAt and pending.journalEvent must be recorded together");
+  if (Object.hasOwn(p, "journalEvent") && p.journalEvent !== undefined) {
+    const je = p.journalEvent as { event?: Record<string, unknown>; tx?: unknown };
+    if (!je || typeof je !== "object" || typeof je.tx !== "string" || !UUID.test(je.tx) || !je.event || typeof je.event !== "object" || Array.isArray(je.event)) throw bad("pending.journalEvent must carry a journal event and tx UUID");
+    if (je.tx !== p.id) throw bad("pending.journalEvent.tx must equal pending.id");
+    const e = je.event;
+    if (e.v !== 1 || !isInstant(e.at) || typeof e.name !== "string" || (e.scope !== "user" && e.scope !== "project") || (e.by !== "cli" && e.by !== "mcp") || (e.result !== "ok" && e.result !== "refused") || !Array.isArray(e.targets) || e.targets.length > 32 || !e.targets.every((t) => typeof t === "string" && ADAPTER_ID.test(t))) throw bad("pending.journalEvent.event is malformed");
+    if (e.tx !== p.id || e.name !== artifact.name || e.verb !== p.verb || e.at !== p.at || e.result !== "ok") throw bad("pending.journalEvent.event does not match the transaction");
+    if (e.digest !== undefined && (typeof e.digest !== "string" || !DIGEST.test(e.digest))) throw bad("pending.journalEvent.event.digest is malformed");
+    if (e.source !== undefined && (typeof e.source !== "string" || !/^[a-z][a-z0-9-]{0,15}$/.test(e.source))) throw bad("pending.journalEvent.event.source is malformed");
+  }
+  if (!Array.isArray(p.entries)) throw bad("pending.entries must be an array");
+  (p.entries as unknown[]).forEach((entry, i) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw bad(`pending.entries[${i}] must be an object`);
+    const e = entry as Record<string, unknown>;
+    const a = e.artifact as Record<string, unknown> | null;
+    if (!a || typeof a !== "object" || Array.isArray(a) || !isArtifactName(a.name) || (a.kind !== "skill" && a.kind !== "mcp_server")) throw bad(`pending.entries[${i}].artifact must name a skill or mcp_server`);
+    if (typeof e.adapterId !== "string" || !ADAPTER_ID.test(e.adapterId)) throw bad(`pending.entries[${i}].adapterId must be an adapter id`);
+    if (!isNormalizedAbsolutePath(e.target)) throw bad(`pending.entries[${i}].target must be a normalized absolute path`);
+    if (e.targetKind !== "skill" && e.targetKind !== "config") throw bad(`pending.entries[${i}].targetKind must be skill or config`);
+    const checkBefore = e.before as Record<string, unknown>;
+    if (!checkBefore || typeof checkBefore !== "object" || (checkBefore.kind !== "absent" && checkBefore.kind !== "dir" && checkBefore.kind !== "file" && checkBefore.kind !== "symlink")) throw bad(`pending.entries[${i}].before.kind is invalid`);
+    if (checkBefore.kind !== "absent") {
+      if (checkBefore.digest !== null && (typeof checkBefore.digest !== "string" || !DIGEST.test(checkBefore.digest))) throw bad(`pending.entries[${i}].before.digest must be null or 64 lowercase hex`);
+      validateMode(checkBefore.mode, bad, `pending.entries[${i}].before`);
+      if (checkBefore.kind === "symlink" && (typeof checkBefore.linkTarget !== "string" || !checkBefore.linkTarget)) throw bad(`pending.entries[${i}].before.linkTarget is required for a symlink`);
+      if (e.targetKind === "config" && (checkBefore.kind !== "file" || typeof checkBefore.digest !== "string" || typeof checkBefore.mode !== "number")) throw bad(`pending.entries[${i}] config before must be a hashed file with mode`);
+    }
+    const checkAfter = e.after as Record<string, unknown>;
+    if (!checkAfter || typeof checkAfter !== "object" || (checkAfter.kind !== "absent" && checkAfter.kind !== "dir" && checkAfter.kind !== "file")) throw bad(`pending.entries[${i}].after.kind is invalid`);
+    if (checkAfter.kind !== "absent") {
+      if (typeof checkAfter.digest !== "string" || !DIGEST.test(checkAfter.digest)) throw bad(`pending.entries[${i}].after.digest must be 64 lowercase hex`);
+      validateMode(checkAfter.mode, bad, `pending.entries[${i}].after`);
+    }
+    for (const slot of ["stageSlot", "backupSlot", "restoreSlot", "trashSlot"]) {
+      if (!Object.hasOwn(e, slot)) throw bad(`pending.entries[${i}].${slot} is required`);
+      if (e[slot] !== null && !isNormalizedAbsolutePath(e[slot])) throw bad(`pending.entries[${i}].${slot} must be null or a normalized absolute path`);
+    }
+  });
+}
+
 export function writeState(path: string, state: UserState): void {
+  assertUniqueCaseInsensitive(state.records.map((r) => r.target), "state records");
   assertNoLink(path);
   privateDir(dirname(path));
   writeAtomic(path, `${JSON.stringify(state, null, 2)}\n`);
@@ -90,13 +337,14 @@ export function writeState(path: string, state: UserState): void {
 export function forgetTarget(path: string, target: string): void {
   const state = readState(path);
   if (!state) return;
-  writeState(path, { version: 1, records: state.records.filter((r) => r.target !== target) });
+  writeState(path, { ...state, version: 1, records: state.records.filter((r) => r.target !== target) });
 }
 
 /** Record that a write started. Ownership stays `foreign` until a matching commit. */
 export function recordIntent(path: string, target: string, digest: string, at: string = new Date().toISOString()): UserState {
   const state = readState(path) ?? { version: 1, records: [] };
   const next: UserState = {
+    ...state,
     version: 1,
     records: [...state.records.filter((r) => r.target !== target), { target, digest, state: "intent", at }],
   };
@@ -136,8 +384,279 @@ export type SurfaceName = "cli" | "mcp";
  */
 export type Surface = { home: string; projectRoot: string; by?: SurfaceName };
 
+export type AuthScope = "user" | "project";
+
+export interface AuthIdentity {
+  /** The requested scope. */
+  requested: Scope;
+  /** The key and state-document scope: a shared root is always user-private. */
+  authScope: AuthScope;
+  shared: boolean;
+  userRoot: string;
+  stateRoot: string;
+  keyPath: string;
+  projectRoot?: string;
+}
+
+function tryRealpath(path: string): string | null {
+  try { return realpathSync(path); } catch { return null; }
+}
+
+/** Resolve the nearest existing ancestor, then reattach a missing suffix: one spelling for an existing or future path. */
+export function canonicalPath(path: string): string {
+  const abs = resolve(path);
+  const tail: string[] = [];
+  let at = abs;
+  while (true) {
+    const real = tryRealpath(at);
+    if (real !== null) return join(real, ...tail.reverse());
+    const parent = dirname(at);
+    if (parent === at) return abs;
+    tail.push(basename(at));
+    at = parent;
+  }
+}
+
+/** A destination keeps its exact leaf name; only its containing directory follows symlinks. */
+function canonicalDestination(path: string): string {
+  return join(canonicalPath(dirname(path)), basename(path));
+}
+
+/** Canonical state directory, following a dangling directory symlink (project .installagents -> absent user root). */
+function canonicalStateRoot(path: string): string {
+  const real = tryRealpath(path);
+  if (real !== null) return real;
+  try {
+    if (lstatSync(path).isSymbolicLink()) return canonicalPath(resolve(dirname(path), readlinkSync(path)));
+  } catch { /* not a link or vanished: fall back to the lexical canonical path */ }
+  return canonicalPath(path);
+}
+
+export function resolveAuthIdentity(surface: Surface, scope: Scope): AuthIdentity {
+  const lexicalUserRoot = resolve(join(surface.home, ".installagents"));
+  const canonicalUserRoot = canonicalStateRoot(lexicalUserRoot);
+  const projectRoot = canonicalPath(surface.projectRoot);
+  const projectStateRoot = canonicalStateRoot(join(projectRoot, ".installagents"));
+  const canonicalHome = canonicalPath(surface.home);
+  const userKeyPath = join(canonicalUserRoot, "keys", "user.key");
+  let shared = projectRoot === canonicalHome || projectStateRoot === canonicalUserRoot;
+  try {
+    const a = statSync(projectStateRoot);
+    const b = statSync(lexicalUserRoot);
+    if (a.dev === b.dev && a.ino === b.ino) shared = true;
+  } catch { /* not both created yet */ }
+  // Ordinary user-private paths stay lexical so callers keep the path they named; a shared root canonicalizes.
+  if (scope === "user") {
+    if (shared) return { requested: scope, authScope: "user", shared: true, userRoot: canonicalUserRoot, stateRoot: canonicalUserRoot, keyPath: userKeyPath, projectRoot };
+    return { requested: scope, authScope: "user", shared: false, userRoot: lexicalUserRoot, stateRoot: lexicalUserRoot, keyPath: userKeyPath };
+  }
+  if (shared) return { requested: scope, authScope: "user", shared: true, userRoot: canonicalUserRoot, stateRoot: canonicalUserRoot, keyPath: userKeyPath, projectRoot };
+  const hash = createHash("sha256").update(projectRoot).digest("hex");
+  return { requested: scope, authScope: "project", shared: false, userRoot: canonicalUserRoot, stateRoot: projectStateRoot, keyPath: join(canonicalUserRoot, "keys", `project-${hash}.key`), projectRoot };
+}
+
+function keyErrorPath(identity: AuthIdentity): string { return identity.keyPath; }
+
+function readAuthKeyFile(identity: AuthIdentity): Buffer | null {
+  let stats;
+  try { stats = lstatSync(identity.keyPath); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw new InvalidAuthKeyError(`cannot read the auth key at ${keyErrorPath(identity)}: fix or restore its 32-byte contents manually; the hub never regenerates an existing key`);
+  }
+  if (!stats.isFile() || stats.isSymbolicLink() || stats.size !== 32) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} must be a regular 32-byte private file; fix or restore it manually; the hub never regenerates an existing key`);
+  let fd: number;
+  try { fd = openSync(identity.keyPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW); } catch {
+    throw new InvalidAuthKeyError(`cannot read the auth key at ${keyErrorPath(identity)}: fix or restore its 32-byte contents manually; the hub never regenerates an existing key`);
+  }
+  try {
+    const stats2 = fstatSync(fd);
+    if (!stats2.isFile() || stats2.size !== 32) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} must be a regular 32-byte private file; fix or restore it manually; the hub never regenerates an existing key`);
+    const bytes = Buffer.alloc(32);
+    const read = readFileSync(fd);
+    if (read.length !== 32) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} must be exactly 32 bytes; fix or restore it manually; the hub never regenerates an existing key`);
+    read.copy(bytes);
+    return bytes;
+  } catch (error) {
+    if (error instanceof InvalidAuthKeyError) throw error;
+    throw new InvalidAuthKeyError(`cannot read the auth key at ${keyErrorPath(identity)}: fix or restore its 32-byte contents manually; the hub never regenerates an existing key`);
+  } finally { closeSync(fd); }
+}
+
+function readAuthKey(identity: AuthIdentity): Buffer {
+  const key = readAuthKeyFile(identity);
+  if (!key) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} is missing; restore the 32-byte key manually; the hub never regenerates an existing key`);
+  return key;
+}
+
+/** Publish a user-private 32-byte key exactly once (no replace); keyId is a hint derived from these bytes, never a path. */
+function signedStateAwaitsKey(identity: AuthIdentity): boolean {
+  const path = join(identity.stateRoot, "state.json");
+  let info;
+  try { info = lstatSync(path); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new InvalidAuthKeyError(`cannot inspect the state at ${path} without the auth key; restore the 32-byte key manually`);
+  }
+  if (!info.isFile() || info.isSymbolicLink()) throw new InvalidAuthKeyError(`cannot inspect the state at ${path} without the auth key; restore the 32-byte key manually`);
+  try {
+    const doc = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return !!doc && typeof doc === "object" && !Array.isArray(doc) && Object.hasOwn(doc, "auth");
+  } catch {
+    throw new InvalidAuthKeyError(`cannot read the state at ${path} without the auth key; restore the 32-byte key manually`);
+  }
+}
+
+export function ensureAuthKey(identity: AuthIdentity): Buffer {
+  const existing = readAuthKeyFile(identity);
+  if (existing) return existing;
+  if (signedStateAwaitsKey(identity)) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} is missing while signed state exists; restore the 32-byte key manually; the hub never regenerates an existing key`);
+  const keysDir = dirname(identity.keyPath);
+  const temp = join(keysDir, `.installagents-tmp-${randomUUID()}`);
+  try {
+    assertNoLink(identity.keyPath, "an auth key");
+    privateDir(keysDir);
+    const fd = openSync(temp, "wx", 0o600);
+    try {
+      const bytes = randomBytes(32);
+      writeSync(fd, bytes);
+      fsyncSync(fd);
+      try { linkSync(temp, identity.keyPath); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        try { unlinkSync(temp); } catch { /* already gone */ }
+        const raced = readAuthKeyFile(identity);
+        if (!raced) throw new InvalidAuthKeyError(`cannot read the auth key at ${keyErrorPath(identity)} after a concurrent create; restore it manually`);
+        return raced;
+      }
+      const dirFd = openSync(keysDir, "r");
+      try { fsyncSync(dirFd); } finally { closeSync(dirFd); }
+      unlinkSync(temp);
+      return bytes;
+    } finally { closeSync(fd); }
+  } catch (error) {
+    try { unlinkSync(temp); } catch { /* absent */ }
+    if (error instanceof InvalidAuthKeyError) throw error;
+    throw new AuthKeyUnavailableError(`cannot create the auth key at ${keyErrorPath(identity)}: make the keys directory writable ($HOME must be writable); the hub refuses before mutating project state`);
+  }
+}
+
+/** Read-only preflight: a missing key must be creatable under HOME before a writer lock or project file is touched. */
+export function assertAuthKeyAccessible(identity: AuthIdentity): void {
+  if (readAuthKeyFile(identity)) return;
+  if (signedStateAwaitsKey(identity)) throw new InvalidAuthKeyError(`the auth key at ${keyErrorPath(identity)} is missing while signed state exists; restore the 32-byte key manually; the hub never regenerates an existing key`);
+  const root = dirname(identity.keyPath);
+  try {
+    let at = root;
+    while (true) {
+      const info = lstatSync(at, { throwIfNoEntry: false });
+      if (info) break;
+      const parent = dirname(at);
+      if (parent === at) break;
+      at = parent;
+    }
+    const info = lstatSync(at);
+    if (info.isSymbolicLink() || !info.isDirectory()) throw new Error("the keys location is not a private directory");
+    accessSync(at, accessConstants.W_OK | accessConstants.X_OK);
+  } catch (error) {
+    throw new AuthKeyUnavailableError(`cannot create the auth key at ${keyErrorPath(identity)}: make the keys directory writable ($HOME must be writable); the hub refuses before mutating project state`);
+  }
+}
+
+export function keyIdFor(key: Buffer): string { return createHash("sha256").update(key).digest("hex").slice(0, 16); }
+
+function stateWithoutAuth(state: UserState): Record<string, unknown> {
+  const copy: Record<string, unknown> = { ...state };
+  delete copy.auth;
+  return copy;
+}
+
+function authFor(identity: AuthIdentity, key: Buffer): { scope: AuthScope; projectRoot?: string; keyId: string } {
+  return identity.authScope === "project" ? { scope: "project", projectRoot: identity.projectRoot, keyId: keyIdFor(key) } : { scope: "user", keyId: keyIdFor(key) };
+}
+
+function macForKey(key: Buffer, auth: { scope: AuthScope; projectRoot?: string }, body: Record<string, unknown>): string {
+  const bound = { scope: auth.scope, projectRoot: auth.projectRoot ?? null, state: body };
+  return createHmac("sha256", key).update(stable(bound), "utf8").digest("hex");
+}
+
+export function signState(state: UserState, identity: AuthIdentity, key: Buffer): UserState {
+  const body = stateWithoutAuth(state);
+  const fields = authFor(identity, key);
+  const mac = macForKey(key, fields, body);
+  return { ...(body as unknown as UserState), auth: { version: 1, alg: "hmac-sha256", ...fields, mac } };
+}
+
+export interface TrustedState {
+  identity: AuthIdentity;
+  exists: boolean;
+  state: UserState;
+  legacy: boolean;
+  path: string;
+}
+
+/** Verify the whole state document (records, claims, legacy fields, pending) before any reader acts on it. */
+export function readTrustedState(surface: Surface, scope: Scope): TrustedState {
+  const identity = resolveAuthIdentity(surface, scope);
+  const path = join(identity.stateRoot, "state.json");
+  let raw: UserState | null;
+  try { raw = readState(path); } catch (error) {
+    if (error instanceof RecordError) {
+      let pending = false;
+      try { const doc = readJsonFile<Record<string, unknown>>(path); pending = !!doc && typeof doc === "object" && !Array.isArray(doc) && Object.hasOwn(doc, "pending") && doc.pending !== undefined; } catch { /* unreadable stays a record error */ }
+      if (pending) throw new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; inspect installagents doctor and remove the project .installagents/state.json metadata manually before retrying`);
+    }
+    throw error;
+  }
+  if (!raw) return { identity, exists: false, state: { version: 1, records: [] }, legacy: false, path };
+  const hasPending = raw.pending !== undefined;
+  const badPending = (): Error => new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; inspect installagents doctor and remove the project .installagents/state.json metadata manually before retrying`);
+  const badState = (): Error => new UntrustedProjectStateError(`the project state at ${path} is untrusted (unsigned, wrong key, or bad MAC); inspect installagents doctor, then remove the project .installagents/state.json metadata before retrying any write`);
+  const auth = raw.auth;
+  if (auth === undefined) {
+    if (hasPending) throw badPending();
+    if (identity.authScope === "project") throw badState();
+    return { identity, exists: true, state: raw, legacy: true, path };
+  }
+  if (!auth || typeof auth !== "object" || Array.isArray(auth) || auth.version !== 1 || auth.alg !== "hmac-sha256" || (auth.scope !== "user" && auth.scope !== "project") || typeof auth.keyId !== "string" || !/^[0-9a-f]{16}$/.test(auth.keyId) || typeof auth.mac !== "string" || !DIGEST.test(auth.mac)) {
+    throw hasPending ? badPending() : badState();
+  }
+  if (auth.scope !== identity.authScope) throw hasPending ? badPending() : badState();
+  if (identity.authScope === "project") {
+    if (auth.projectRoot !== identity.projectRoot) throw hasPending ? badPending() : badState();
+  } else if (Object.hasOwn(auth, "projectRoot")) throw hasPending ? badPending() : badState();
+  let key: Buffer;
+  try { key = readAuthKey(identity); } catch (error) {
+    if (error instanceof InvalidAuthKeyError || error instanceof AuthKeyUnavailableError) throw error;
+    throw new InvalidAuthKeyError(`cannot verify the auth key at ${keyErrorPath(identity)}: restore it manually`);
+  }
+  if (auth.keyId !== keyIdFor(key)) throw hasPending ? badPending() : badState();
+  const expected = macForKey(key, auth, stateWithoutAuth(raw));
+  const a = Buffer.from(auth.mac, "hex");
+  const b = Buffer.from(expected, "hex");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) throw hasPending ? badPending() : badState();
+  return { identity, exists: true, state: raw, legacy: false, path };
+}
+
+/** Re-sign and atomically replace the whole state document. None of these helpers ever deletes state.json. */
+export function writeTrustedState(surface: Surface, scope: Scope, state: UserState, options: { identity?: AuthIdentity; key?: Buffer } = {}): UserState {
+  const identity = options.identity ?? resolveAuthIdentity(surface, scope);
+  let key = options.key;
+  if (!key) {
+    try { key = ensureAuthKey(identity); } catch (error) {
+      if (error instanceof AuthKeyUnavailableError || error instanceof InvalidAuthKeyError) throw error;
+      throw new AuthKeyUnavailableError(`cannot create the auth key at ${identity.keyPath}: $HOME must be writable before state can be written`);
+    }
+  }
+  const signed = signState(state, identity, key);
+  const path = join(identity.stateRoot, "state.json");
+  assertUniqueCaseInsensitive(signed.records.map((r) => r.target), "state records");
+  assertNoLink(path);
+  privateDir(dirname(path));
+  writeAtomic(path, `${JSON.stringify(signed, null, 2)}\n`);
+  privateFile(path);
+  return signed;
+}
+
 export function stateRoot(surface: Surface, scope: Scope): string {
-  return scope === "user" ? join(surface.home, ".installagents") : join(surface.projectRoot, ".installagents");
+  return resolveAuthIdentity(surface, scope).stateRoot;
 }
 
 export function lockPath(surface: Surface, scope: Scope): string {
@@ -146,20 +665,4 @@ export function lockPath(surface: Surface, scope: Scope): string {
 
 export function statePath(surface: Surface, scope: Scope): string {
   return join(stateRoot(surface, scope), "state.json");
-}
-
-/**
- * A project grant is the user root's record, not the project's: a permission sitting inside the
- * project would be a permission the project grants itself, so a clone would arrive carrying it
- * (S1.1). One file per canonical project path, so a symlinked checkout and a `..` path are one grant.
- */
-export function grantPath(surface: Surface, scope: Scope): string {
-  if (scope === "user") return join(stateRoot(surface, "user"), "grant.json");
-  const key = createHash("sha256").update(canonical(surface.projectRoot)).digest("hex").slice(0, 12);
-  return join(stateRoot(surface, "user"), "projects", `${key}.json`);
-}
-
-/** The grant that authorises a write in this scope; a project grant must name this project. */
-export function readScopeGrant(surface: Surface, scope: Scope): Grant | null {
-  return readGrant(grantPath(surface, scope), scope === "project" ? canonical(surface.projectRoot) : null);
 }

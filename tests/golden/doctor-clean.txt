@@ -1,8 +1,8 @@
 $ installagents doctor
 --- stdout ---
-grant (user): none; every write needs --confirm
-grant (project): none; every write needs --confirm
 writer lock: none
+store (user): 0 bytes, 0 pruneable files (0 bytes)
+store (project): 0 bytes, 0 pruneable files (0 bytes)
 symlink 0
 copy 0
 missing 0

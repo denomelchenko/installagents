@@ -13,6 +13,9 @@ describe("parseManifest", () => {
   it("rejects a non-sha256 digest", () => {
     expect(() => parseManifest(JSON.stringify({ ...base, digest: "nope" }))).toThrow(/sha256/);
   });
+  it("rejects an unsupported plugin kind before any install path records it as a skill", () => {
+    expect(() => parseManifest(JSON.stringify({ ...base, kind: "plugin" }))).toThrow(/plugin is not supported/);
+  });
   it("parses a valid manifest", () => {
     expect(parseManifest(JSON.stringify(base)).name).toBe("demo");
   });
@@ -60,8 +63,11 @@ describe("readMetadata", () => {
   });
 
   it("marks metadata failed when the frontmatter is malformed", () => {
-    const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname demo\n---\n") }];
-    expect(readMetadata(tree).format).toBe("failed");
+    const tree = [{ path: "SKILL.md", mode: "file" as const, content: new TextEncoder().encode("---\nname demo private-token-hunter2\n---\n") }];
+    const meta = readMetadata(tree);
+    expect(meta.format).toBe("failed");
+    expect(meta.evidence).toBe("SKILL.md frontmatter did not parse at line 1");
+    expect(meta.evidence).not.toContain("private-token-hunter2");
   });
 
   // A SKILL.md published from Windows, or checked out with `core.autocrlf=true`, ends its lines in

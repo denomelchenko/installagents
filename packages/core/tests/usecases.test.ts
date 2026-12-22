@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { canonical } from "../src/grant.js";
-import { diagnose, installArtifact, installServer, list, matrixRows, readRoots, remove, repair, verify } from "../src/usecases.js";
+import { canonical } from "../src/approval.js";
+import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate, readRoots, recoverPendingUnderLock, remove, repair, updateArtifact, verify } from "../src/usecases.js";
+import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
+import { readJournal } from "../src/journal.js";
+import { unlockWriterLock, withWriterLock } from "../src/lock.js";
+import { spawn } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "uc-"));
@@ -27,7 +33,7 @@ describe("installArtifact", () => {
       dir: w.skill,
       name: "../escape",
       targets: ["codex"],
-      confirmed: true,
+      approved: true,
       force: false,
     });
     expect(answer.code).toBe(EXIT.needsHuman);
@@ -41,7 +47,7 @@ describe("installArtifact", () => {
       dir: w.skill,
       name: "demo",
       targets: ["codex"],
-      confirmed: true,
+      approved: true,
       force: false,
     });
     expect(answer.code).toBe(EXIT.clean);
@@ -59,14 +65,14 @@ describe("remove", () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const installed = await installArtifact(adapters, surface, "user", {
-      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+      dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false,
     });
     expect(installed.code).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", "demo");
     writeFileSync(join(dest, "big.bin"), "");
     truncateSync(join(dest, "big.bin"), 65 * 1024 * 1024);
     rmSync(join(w.home, ".installagents", "state.json"), { force: true });
-    const answer = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    const answer = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
     expect(answer.code).toBe(EXIT.needsHuman);
     const out = answer.lines.join("\n");
     expect(out).toContain("not ours:");
@@ -83,7 +89,7 @@ describe("diagnose", () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const installed = await installArtifact(adapters, surface, "user", {
-      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+      dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false,
     });
     expect(installed.code).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", "demo");
@@ -104,7 +110,7 @@ describe("diagnose", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
-    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
     expect(registered.code).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const treePath = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
@@ -123,7 +129,7 @@ describe("diagnose", () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const installed = await installArtifact(adapters, surface, "user", {
-      dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false,
+      dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false,
     });
     expect(installed.code).toBe(EXIT.clean);
     writeFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "# edited");
@@ -139,7 +145,7 @@ describe("diagnose", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
-    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
     expect(registered.code).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const treePath = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
@@ -213,7 +219,7 @@ describe("diagnose", () => {
     const trees = join(w.home, ".installagents", "store", "trees");
     chmodSync(trees, 0o000);
     try {
-      const answer = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+      const answer = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
       expect(answer.code).toBe(EXIT.needsHuman);
       const out = answer.lines.join("\n");
       expect(out).toMatch(/cannot read the tree record/);
@@ -227,11 +233,11 @@ describe("diagnose", () => {
   it("names an unreadable store root in repair (D-162)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const store = join(w.home, ".installagents", "store");
     chmodSync(store, 0o000);
     try {
-      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+      const answer = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
       expect(answer.code).toBe(EXIT.needsHuman);
       const out = answer.lines.join("\n");
       expect(out).toMatch(/cannot check/);
@@ -244,14 +250,14 @@ describe("diagnose", () => {
   it("refuses repair targets no known adapter resolves (D-164)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lockPath = join(w.home, ".installagents", "lock.json");
     const original = readFileSync(lockPath, "utf8");
     const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["bogus"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    for (const confirmed of [false, true]) {
-      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed, force: false });
+    for (const approved of [false, true]) {
+      const answer = await repair(adapters, surface, "user", { name: "demo", approved, force: false });
       const out = answer.lines.join("\n");
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(out).toMatch(/unknown harness/);
@@ -260,7 +266,7 @@ describe("diagnose", () => {
       expect(answer.needsConfirmation).not.toBe(true);
     }
     writeFileSync(lockPath, original);
-    expect((await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false })).lines).toContain("repaired demo");
+    expect((await repair(adapters, surface, "user", { name: "demo", approved: true, force: false })).lines).toContain("repaired demo");
   });
 
   it("refuses a server repair whose known harness has no MCP config (D-164)", async () => {
@@ -271,13 +277,13 @@ describe("diagnose", () => {
     const lock = JSON.parse(original) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["bogus"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    const unknown = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const unknown = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
     expect(unknown.code).toBe(EXIT.needsHuman);
     expect(unknown.lines.join("\n")).toMatch(/unknown harness/);
     expect(unknown.needsConfirmation).not.toBe(true);
     lock.entries[0]!.targets = ["dsh"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    const noConfig = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const noConfig = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
     const out = noConfig.lines.join("\n");
     expect(noConfig.code).toBe(EXIT.needsHuman);
     expect(out).toMatch(/MCP config file/);
@@ -285,7 +291,7 @@ describe("diagnose", () => {
     expect(out).not.toMatch(/would repair|repaired srv/);
     expect(noConfig.needsConfirmation).not.toBe(true);
     writeFileSync(lockPath, original);
-    expect((await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false })).lines).toContain("repaired srv");
+    expect((await repair(adapters, surface, "user", { name: "srv", approved: true, force: false })).lines).toContain("repaired srv");
   });
 });
 
@@ -297,7 +303,7 @@ describe("repair effective targets", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
-    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
     expect(registered.code).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const treePath = join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest);
@@ -306,53 +312,76 @@ describe("repair effective targets", () => {
     return { surface, blob };
   };
 
-  it("passes only resolved skill targets to the door, grant lines and journal (D-165)", async () => {
+  it("passes only resolved skill targets to the OS dialog and journal, leaving a legacy grant inert (D-165)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["codex", "bogus"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    const preview = await repair(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
+    const preview = await repair(adapters, surface, "user", { name: "demo", approved: false, force: false });
     const previewOut = preview.lines.join("\n");
     expect(preview.code).toBe(EXIT.needsHuman);
-    expect(previewOut).toContain("--targets codex");
+    expect(previewOut).toContain("would repair demo");
+    expect(previewOut).toContain("nothing was written");
     expect(previewOut).not.toContain("bogus");
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
-    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
+    const legacyGrantPath = join(w.home, ".installagents", "grant.json");
+    const legacyGrant = JSON.stringify({
       version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["repair"],
       expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: null,
-    }));
-    const granted = await repair(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
-    const out = granted.lines.join("\n");
-    expect(granted.code).toBe(EXIT.clean);
-    expect(out).toContain("authorised by grant (user): repair to codex");
-    expect(out).not.toContain("bogus");
+    });
+    writeFileSync(legacyGrantPath, legacyGrant);
+    const refused = await repair(adapters, surface, "user", { name: "demo", approved: false, force: false });
+    const refusedOut = refused.lines.join("\n");
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refusedOut).toContain("would repair demo");
+    expect(refusedOut).toContain("nothing was written");
+    expect(refusedOut).not.toMatch(/bogus|authorised by grant/);
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
+    const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    const out = repaired.lines.join("\n");
+    expect(repaired.code).toBe(EXIT.clean);
+    expect(out).not.toMatch(/bogus|authorised by grant/);
     expect(out).toContain("repaired demo");
     expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "repair", targets: ["codex"] });
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
   });
 
-  it("passes only harnesses with MCP config to the door, grant lines and journal (D-165)", async () => {
+  it("passes only harnesses with MCP config to the OS dialog and journal, leaving a legacy grant inert (D-165)", async () => {
     const w = world();
     const { surface } = await serverFixture(w);
+    const configPath = join(w.home, ".codex", "config.toml");
+    const configBefore = readFileSync(configPath, "utf8");
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["bogus", "dsh", "codex"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
+    const legacyGrantPath = join(w.home, ".installagents", "grant.json");
+    const legacyGrant = JSON.stringify({
       version: 1, sources: [canonical(w.home)], targets: ["codex"], operations: ["repair"],
       expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: null,
-    }));
-    const granted = await repair(adapters, surface, "user", { name: "srv", confirmed: false, force: false });
-    const out = granted.lines.join("\n");
-    expect(granted.code).toBe(EXIT.clean);
-    expect(out).toContain("authorised by grant (user): repair to codex");
-    expect(out).not.toMatch(/bogus|dsh/);
+    });
+    writeFileSync(legacyGrantPath, legacyGrant);
+    const refused = await repair(adapters, surface, "user", { name: "srv", approved: false, force: false });
+    const refusedOut = refused.lines.join("\n");
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refusedOut).toContain("would repair srv");
+    expect(refusedOut).toContain("nothing was written");
+    expect(refusedOut).not.toMatch(/bogus|dsh|authorised by grant/);
+    expect(readFileSync(configPath, "utf8")).toBe(configBefore);
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
+    const repaired = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
+    const out = repaired.lines.join("\n");
+    expect(repaired.code).toBe(EXIT.clean);
+    expect(out).not.toMatch(/bogus|dsh|authorised by grant/);
     expect(out).toContain("repaired srv");
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "repair", targets: ["codex"] });
-    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
+    expect(readFileSync(configPath, "utf8")).toContain("srv");
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
   });
 
   it("treats an unparseable stored server manifest as unreadable instead of drift (D-166)", async () => {
@@ -377,7 +406,7 @@ describe("repair effective targets", () => {
     expect(doctor.code).not.toBe(EXIT.clean);
     expect(doctorOut).toContain("reinstall");
     expect(doctorOut).not.toContain("run repair srv");
-    const repaired = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const repaired = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
     expect(repaired.code).toBe(EXIT.needsHuman);
     expect(repaired.lines.join("\n")).toContain("cannot replay");
     expect(repaired.needsConfirmation).not.toBe(true);
@@ -408,44 +437,54 @@ describe("repair effective targets", () => {
     expect(doctorOut).toContain("unreadable 1");
     expect(doctorOut).not.toContain("drift 1");
     expect(doctorOut).not.toMatch(/^drift:/m);
-    const repaired = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const repaired = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
     expect(repaired.code).toBe(EXIT.needsHuman);
     expect(repaired.lines.join("\n")).toContain("cannot replay");
     expect(repaired.needsConfirmation).not.toBe(true);
-    const removed = await remove(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
     expect(removed.code).toBe(EXIT.needsHuman);
     expect(removed.lines.join("\n")).toContain("cannot replay");
     expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
   });
 
-  it("removes only resolved skill targets and keeps no phantom target in the lock (D-169)", async () => {
+  it("removes only resolved skill targets and keeps no phantom target in the lock, ignoring a legacy grant (D-169)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["codex", "bogus"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    const preview = await remove(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
+    const preview = await remove(adapters, surface, "user", { name: "demo", approved: false, force: false });
     const previewOut = preview.lines.join("\n");
     expect(preview.code).toBe(EXIT.needsHuman);
-    expect(previewOut).toContain("--targets codex");
+    expect(previewOut).toContain("would remove demo");
+    expect(previewOut).toContain("nothing was deleted");
     expect(previewOut).not.toContain("bogus");
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
-    writeFileSync(join(w.home, ".installagents", "grant.json"), JSON.stringify({
+    const legacyGrantPath = join(w.home, ".installagents", "grant.json");
+    const legacyGrant = JSON.stringify({
       version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["remove"],
       expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: null,
-    }));
-    const granted = await remove(adapters, surface, "user", { name: "demo", confirmed: false, force: false });
-    const out = granted.lines.join("\n");
-    expect(granted.code).toBe(EXIT.clean);
-    expect(out).toContain("authorised by grant (user): remove to codex");
-    expect(out).not.toContain("bogus");
+    });
+    writeFileSync(legacyGrantPath, legacyGrant);
+    const refused = await remove(adapters, surface, "user", { name: "demo", approved: false, force: false });
+    const refusedOut = refused.lines.join("\n");
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refusedOut).toContain("nothing was deleted");
+    expect(refusedOut).not.toMatch(/bogus|authorised by grant/);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(true);
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    const out = removed.lines.join("\n");
+    expect(removed.code).toBe(EXIT.clean);
+    expect(out).not.toMatch(/bogus|authorised by grant/);
     expect(out).toContain("removed demo from");
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
     const after = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { name: string }[] };
     expect(after.entries.find((e) => e.name === "demo")).toBeUndefined();
     expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+    expect(readFileSync(legacyGrantPath, "utf8")).toBe(legacyGrant);
   });
 
   it("keeps the remaining server target in the lock after a partial removal (D-170)", async () => {
@@ -453,10 +492,10 @@ describe("repair effective targets", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
-    expect((await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex", "claude-code"], confirmed: true })).code).toBe(EXIT.clean);
+    expect((await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex", "claude-code"], approved: true })).code).toBe(EXIT.clean);
     expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
     expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
-    const removed = await remove(adapters, surface, "user", { name: "srv", targets: ["codex"], confirmed: true, force: false });
+    const removed = await remove(adapters, surface, "user", { name: "srv", targets: ["codex"], approved: true, force: false });
     expect(removed.code).toBe(EXIT.clean);
     expect(removed.lines.join("\n")).toContain("removed srv from");
     expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toContain("srv");
@@ -478,7 +517,7 @@ describe("repair effective targets", () => {
     lock.entries[0]!.targets = ["dsh", "bogus", "codex"];
     writeFileSync(lockPath, JSON.stringify(lock));
     const journalBefore = journalOf(w.home).length;
-    const none = await remove(adapters, surface, "user", { name: "srv", targets: ["dsh"], confirmed: true, force: false });
+    const none = await remove(adapters, surface, "user", { name: "srv", targets: ["dsh"], approved: true, force: false });
     const noneOut = none.lines.join("\n");
     expect(none.code).toBe(EXIT.needsHuman);
     expect(noneOut).toContain("not ours:");
@@ -487,7 +526,7 @@ describe("repair effective targets", () => {
     expect(journalOf(w.home).length).toBe(journalBefore);
     expect(readFileSync(lockPath, "utf8")).toBe(JSON.stringify(lock));
     expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).toContain("srv");
-    const removed = await remove(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+    const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
     const out = removed.lines.join("\n");
     expect(removed.code).toBe(EXIT.clean);
     expect(out).toContain("removed srv from");
@@ -503,7 +542,7 @@ describe("removal and config write errors", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
-    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
     expect(registered.code).toBe(EXIT.clean);
     return { surface, config: join(w.home, ".codex", "config.toml") };
   };
@@ -515,8 +554,8 @@ describe("removal and config write errors", () => {
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lockBefore = readFileSync(lockPath, "utf8");
     const journalBefore = journalOf(w.home).length;
-    for (const confirmed of [false, true]) {
-      const answer = await remove(adapters, surface, "user", { name: "srv", confirmed, force: false });
+    for (const approved of [false, true]) {
+      const answer = await remove(adapters, surface, "user", { name: "srv", approved, force: false });
       const out = answer.lines.join("\n");
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(out).toContain("not ours: srv is not in " + config);
@@ -535,7 +574,7 @@ describe("removal and config write errors", () => {
     const dir = join(w.home, ".codex");
     chmodSync(dir, 0o500);
     try {
-      const answer = await repair(adapters, surface, "user", { name: "srv", confirmed: true, force: false });
+      const answer = await repair(adapters, surface, "user", { name: "srv", approved: true, force: false });
       const out = answer.lines.join("\n");
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(out).toContain("cannot write the config for srv at " + config + " (EACCES)");
@@ -558,14 +597,16 @@ describe("removal and config write errors", () => {
     writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node" } }));
     chmodSync(dir, 0o500);
     try {
-      const answer = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], confirmed: true });
+      const answer = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
       const out = answer.lines.join("\n");
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(out).toContain("cannot write the config for srv at " + config + " (EACCES)");
       expect(out.split(config).length - 1).toBe(1);
       expect(out).not.toContain("Permission denied");
-      const lockAfter = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: unknown[] };
-      expect(lockAfter.entries).toEqual([]);
+      const stateAfter = JSON.parse(readFileSync(join(w.home, ".installagents", "state.json"), "utf8")) as { records: unknown[]; pending?: unknown };
+      expect(stateAfter.records).toEqual([]);
+      expect(stateAfter.pending).toBeUndefined();
+      expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
       expect(existsSync(config)).toBe(false);
       const journalPath = join(w.home, ".installagents", "journal.jsonl");
       expect(existsSync(journalPath) ? journalOf(w.home).some((e) => e.verb === "install") : false).toBe(false);
@@ -579,7 +620,7 @@ describe("D-175 and D-176 regressions", () => {
   it("does not advise repair for a skill whose stored tree record is missing (D-175)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     rmSync(join(w.home, ".installagents", "store", "trees", lock.entries[0]!.digest));
     rmSync(join(w.home, ".agents", "skills", "demo"), { recursive: true, force: true });
@@ -589,7 +630,7 @@ describe("D-175 and D-176 regressions", () => {
     expect(missingOut).not.toContain("run repair demo");
     expect(missing.code).not.toBe(EXIT.clean);
     // The destination is back, but the record the store would replay is still gone.
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lock2 = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     rmSync(join(w.home, ".installagents", "store", "trees", lock2.entries[0]!.digest));
     const intact = diagnose(adapters, surface, readRoots(surface), "user");
@@ -603,13 +644,13 @@ describe("D-175 and D-176 regressions", () => {
   it("failed update removes a newly added destination instead of restoring the old version into it (D-176)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
     const cursorBase = join(w.home, ".cursor", "skills");
     mkdirSync(cursorBase, { recursive: true });
     chmodSync(cursorBase, 0o555);
     try {
-      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code", "cursor"], confirmed: true, force: false });
+      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code", "cursor"], approved: true, force: false });
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
       expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
@@ -626,7 +667,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
   it("doctor names a missing or unreadable skill blob as unreplayable (D-177)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const storeRoot = join(w.home, ".installagents", "store");
     const record = JSON.parse(readFileSync(join(storeRoot, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; mode: string; digest?: string }[];
@@ -646,7 +687,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
     expect(drifted.lines.join("\n")).not.toContain("run repair demo");
     expect(drifted.lines.join("\n")).toContain("reinstall");
     // Restore the blob by reinstalling the same bytes, then make it unreadable.
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     chmodSync(blob, 0o000);
     try {
       const unreadable = diagnose(adapters, surface, readRoots(surface), "user");
@@ -665,7 +706,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
   it("refuses a dangling symlink destination on remove and install, and --force removes it (D-178)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", "demo");
     rmSync(dest, { recursive: true, force: true });
     symlinkSync(join(w.home, "no-such-target"), dest);
@@ -674,21 +715,21 @@ describe("D-177, D-178 and D-179 regressions", () => {
     const lockBefore = readFileSync(lockPath, "utf8");
     const stateBefore = readFileSync(statePath, "utf8");
     const journalBefore = journalOf(w.home).length;
-    const refused = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    const refused = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
     expect(refused.code).toBe(EXIT.needsHuman);
     expect(refused.lines.join("\n")).toContain("symbolic link");
     expect(lstatSync(dest).isSymbolicLink()).toBe(true);
     expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
     expect(readFileSync(statePath, "utf8")).toBe(stateBefore);
     expect(journalOf(w.home).length).toBe(journalBefore);
-    const overlay = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    const overlay = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
     expect(overlay.code).toBe(EXIT.conflict);
     expect(overlay.lines.join("\n")).toContain("symbolic link");
     expect(lstatSync(dest).isSymbolicLink()).toBe(true);
     const doctor = diagnose(adapters, surface, readRoots(surface), "user");
     expect(doctor.code).not.toBe(EXIT.clean);
     expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
-    const removed = await remove(adapters, surface, "user", { name: "demo", confirmed: true, force: true });
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: true });
     expect(removed.code).toBe(EXIT.clean);
     expect(() => lstatSync(dest)).toThrow();
     const lockAfter = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: unknown[] };
@@ -698,7 +739,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
   it("rolls back a failed multi-destination skill repair and names one sentence (D-179)", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
     const codexFile = join(w.home, ".agents", "skills", "demo", "SKILL.md");
     const claudeFile = join(w.home, ".claude", "skills", "demo", "SKILL.md");
     const codexBase = join(w.home, ".agents", "skills");
@@ -707,7 +748,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
     writeFileSync(claudeFile, "# tampered claude");
     chmodSync(claudeBase, 0o555);
     try {
-      const answer = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+      const answer = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
       const out = answer.lines.join("\n");
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(answer.lines.filter((line) => line.includes("cannot repair demo at " + join(claudeBase, "demo")))).toEqual(["cannot repair demo at " + join(claudeBase, "demo") + " (EACCES)"]);
@@ -723,7 +764,7 @@ describe("D-177, D-178 and D-179 regressions", () => {
     } finally {
       chmodSync(claudeBase, 0o755);
     }
-    const retry = await repair(adapters, surface, "user", { name: "demo", confirmed: true, force: false });
+    const retry = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
     expect(retry.code).toBe(EXIT.clean);
     expect(readFileSync(codexFile, "utf8")).toBe("# demo");
     expect(readFileSync(claudeFile, "utf8")).toBe("# demo");
@@ -734,25 +775,26 @@ describe("stale record remove and doctor parity", () => {
   const setup = async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", "demo");
     const statePath = join(w.home, ".installagents", "state.json");
     const lockPath = join(w.home, ".installagents", "lock.json");
     const addRecord = (target: string) => {
-      const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[] };
+      const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[]; auth?: unknown };
       const record = state.records.find((r) => r.target === dest)!;
       state.records.push({ ...record, target });
+      delete state.auth;
       writeFileSync(statePath, JSON.stringify(state));
     };
     return { ...w, surface, dest, statePath, lockPath, addRecord };
   };
 
-  it("refuses a stale symlink without --force and --force removes only the link (D-180)", async () => {
+  it("refuses a symlink at a registered root recorded by the hub without --force and --force removes only the link (D-180)", async () => {
     const w = await setup();
     const external = join(w.home, "external-demo");
     mkdirSync(external, { recursive: true });
     writeFileSync(join(external, "SKILL.md"), "# demo");
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     mkdirSync(dirname(legacy), { recursive: true });
     symlinkSync(external, legacy);
     w.addRecord(legacy);
@@ -760,16 +802,16 @@ describe("stale record remove and doctor parity", () => {
     const lockBefore = readFileSync(w.lockPath, "utf8");
     const journalBefore = journalOf(w.home).length;
     const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
-    expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
-    expect(doctor.lines.join("\n")).toContain("remove demo --confirm --force");
-    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(doctor.lines.join("\n")).toContain("drift: demo @ claude-code");
+    expect(doctor.lines.join("\n")).toContain("repair demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: false });
     expect(refused.code).toBe(EXIT.needsHuman);
     expect(refused.lines.join("\n")).toContain("symbolic link");
     expect(lstatSync(legacy).isSymbolicLink()).toBe(true);
     expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
     expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
     expect(journalOf(w.home).length).toBe(journalBefore);
-    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
     expect(forced.code).toBe(EXIT.clean);
     expect(forced.lines.join("\n")).toContain("symbolic link");
     expect(() => lstatSync(legacy)).toThrow();
@@ -778,9 +820,9 @@ describe("stale record remove and doctor parity", () => {
     expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
   });
 
-  it("shows a dangling stale symlink and refuses remove without --force (D-181)", async () => {
+  it("shows a dangling symlink at a registered root as drift and refuses remove without --force (D-181)", async () => {
     const w = await setup();
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     mkdirSync(dirname(legacy), { recursive: true });
     symlinkSync(join(w.home, "missing-target"), legacy);
     w.addRecord(legacy);
@@ -788,14 +830,14 @@ describe("stale record remove and doctor parity", () => {
     const lockBefore = readFileSync(w.lockPath, "utf8");
     const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
     expect(doctor.code).not.toBe(EXIT.clean);
-    expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
-    expect(doctor.lines.join("\n")).toContain("remove demo --confirm --force");
-    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(doctor.lines.join("\n")).toContain("drift: demo @ claude-code");
+    expect(doctor.lines.join("\n")).toContain("repair demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: false });
     expect(refused.code).toBe(EXIT.needsHuman);
     expect(lstatSync(legacy).isSymbolicLink()).toBe(true);
     expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
     expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
-    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
     expect(forced.code).toBe(EXIT.clean);
     expect(() => lstatSync(legacy)).toThrow();
     expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
@@ -803,9 +845,9 @@ describe("stale record remove and doctor parity", () => {
     expect(diagnose(adapters, w.surface, readRoots(w.surface), "user").lines.join("\n")).toContain("nothing to repair");
   });
 
-  it("refuses a stale dir holding foreign files, keeps the lock, and --force takes it (D-181)", async () => {
+  it("refuses a recorded registered-root dir holding foreign files, keeps the lock, and --force takes it (D-181)", async () => {
     const w = await setup();
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     mkdirSync(legacy, { recursive: true });
     writeFileSync(join(legacy, "SKILL.md"), "# demo");
     writeFileSync(join(legacy, "keep.txt"), "mine");
@@ -814,15 +856,15 @@ describe("stale record remove and doctor parity", () => {
     const lockBefore = readFileSync(w.lockPath, "utf8");
     const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
     const out = doctor.lines.join("\n");
-    expect(out).toContain("stale: " + legacy);
-    expect(out).toContain("remove demo --confirm --force");
-    const refused = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    expect(out).toContain("drift: demo @ claude-code");
+    expect(out).toContain("repair demo --confirm --force");
+    const refused = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: false });
     expect(refused.code).toBe(EXIT.needsHuman);
     expect(refused.lines.join("\n")).toContain("holds files the hub never wrote");
     expect(readFileSync(join(legacy, "keep.txt"), "utf8")).toBe("mine");
     expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
     expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
-    const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+    const forced = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
     expect(forced.code).toBe(EXIT.clean);
     expect(forced.lines.join("\n")).toContain("replacing " + legacy);
     expect(() => lstatSync(legacy)).toThrow();
@@ -832,11 +874,11 @@ describe("stale record remove and doctor parity", () => {
 
   it("cleans a stale record whose path is already gone (D-181)", async () => {
     const w = await setup();
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     w.addRecord(legacy);
     const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
     expect(doctor.lines.join("\n")).toContain("stale: " + legacy);
-    const cleaned = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: false });
+    const cleaned = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: false });
     expect(cleaned.code).toBe(EXIT.clean);
     expect((JSON.parse(readFileSync(w.lockPath, "utf8")) as { entries: unknown[] }).entries).toEqual([]);
     expect((JSON.parse(readFileSync(w.statePath, "utf8")) as { records: unknown[] }).records).toEqual([]);
@@ -846,15 +888,15 @@ describe("stale record remove and doctor parity", () => {
   it("names --project in project-scope stale advice and keeps user installs untouched (D-182)", async () => {
     const w = await setup();
     mkdirSync(w.projectRoot, { recursive: true });
-    const installedProject = await installArtifact(adapters, w.surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], confirmed: true, force: false });
+    const installedProject = await installArtifact(adapters, w.surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
     expect(installedProject.code).toBe(EXIT.clean);
     const projectDest = join(w.projectRoot, ".agents", "skills", "demo");
-    const legacy = join(w.projectRoot, ".legacy", "skills", "demo");
+    const legacy = join(w.projectRoot, ".claude", "skills", "demo");
     const projectState = join(w.projectRoot, ".installagents", "state.json");
     const state = JSON.parse(readFileSync(projectState, "utf8")) as { records: Record<string, unknown>[] };
-    const record = state.records.find((r) => r.target === projectDest)!;
+    const record = state.records.find((r) => r.target === canonicalPath(projectDest))!;
     rmSync(projectDest, { recursive: true, force: true });
-    writeFileSync(projectState, JSON.stringify({ version: 1, records: [{ ...record, target: legacy }] }));
+    writeTrustedState(w.surface, "project", { version: 1, records: [{ ...record, target: legacy } as never] });
     const plain = diagnose(adapters, w.surface, readRoots(w.surface), "all").lines.join("\n");
     expect(plain).toContain("stale: " + legacy);
     expect(plain).toContain("remove its artifact --confirm --project takes it back");
@@ -864,10 +906,10 @@ describe("stale record remove and doctor parity", () => {
     mkdirSync(dirname(legacy), { recursive: true });
     symlinkSync(external, legacy);
     const forced = diagnose(adapters, w.surface, readRoots(w.surface), "all").lines.join("\n");
-    expect(forced).toContain("remove demo --confirm --force --project");
+    expect(forced).toContain("drift: demo @ claude-code - run repair demo --confirm --force --project");
     const userDest = join(w.home, ".agents", "skills", "demo");
     expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
-    const removed = await remove(adapters, w.surface, "project", { name: "demo", confirmed: true, force: true });
+    const removed = await remove(adapters, w.surface, "project", { name: "demo", approved: true, force: true });
     expect(removed.code).toBe(EXIT.clean);
     expect(() => lstatSync(legacy)).toThrow();
     expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
@@ -875,7 +917,7 @@ describe("stale record remove and doctor parity", () => {
 
   it("removes an unreadable stale directory with --force and clears its record (D-183)", async () => {
     const w = await setup();
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     mkdirSync(legacy, { recursive: true });
     writeFileSync(join(legacy, "SKILL.md"), "# demo");
     const state = JSON.parse(readFileSync(w.statePath, "utf8")) as { records: Record<string, unknown>[] };
@@ -884,7 +926,7 @@ describe("stale record remove and doctor parity", () => {
     writeFileSync(w.statePath, JSON.stringify({ version: 1, records: [{ ...record, target: legacy }] }));
     chmodSync(legacy, 0o000);
     try {
-      const forced = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      const forced = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
       expect(forced.code).toBe(EXIT.clean);
       expect(forced.lines.join("\n")).toContain("replacing " + legacy);
       expect(() => lstatSync(legacy)).toThrow();
@@ -897,7 +939,7 @@ describe("stale record remove and doctor parity", () => {
 
   it("leaves state.json byte-identical when a forced stale removal fails (D-184)", async () => {
     const w = await setup();
-    const legacy = join(w.home, ".legacy", "skills", "demo");
+    const legacy = join(w.home, ".claude", "skills", "demo");
     mkdirSync(legacy, { recursive: true });
     writeFileSync(join(legacy, "SKILL.md"), "# demo");
     w.addRecord(legacy);
@@ -907,7 +949,7 @@ describe("stale record remove and doctor parity", () => {
     const journalBefore = journalOf(w.home).length;
     chmodSync(legacyParent, 0o000);
     try {
-      const failed = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      const failed = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
       expect(failed.code).toBe(EXIT.needsHuman);
       expect(readFileSync(w.statePath, "utf8")).toBe(stateBefore);
       expect(readFileSync(w.lockPath, "utf8")).toBe(lockBefore);
@@ -921,8 +963,8 @@ describe("stale record remove and doctor parity", () => {
 
   it("restores a stale directory already removed when a later stale removal fails", async () => {
     const w = await setup();
-    const legacyA = join(w.home, ".legacy", "skills", "demo");
-    const legacyB = join(w.home, ".legacy2", "skills", "demo");
+    const legacyA = join(w.home, ".claude", "skills", "demo");
+    const legacyB = join(w.home, ".cursor", "skills", "demo");
     for (const path of [legacyA, legacyB]) { mkdirSync(path, { recursive: true }); writeFileSync(join(path, "SKILL.md"), "# demo"); }
     w.addRecord(legacyA);
     w.addRecord(legacyB);
@@ -931,7 +973,7 @@ describe("stale record remove and doctor parity", () => {
     const stateBefore = readFileSync(w.statePath, "utf8");
     chmodSync(parent, 0o000);
     try {
-      const failed = await remove(adapters, w.surface, "user", { name: "demo", confirmed: true, force: true });
+      const failed = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: true });
       expect(failed.code).toBe(EXIT.needsHuman);
       expect(existsSync(legacyA)).toBe(true);
       expect(readFileSync(join(legacyA, "SKILL.md"), "utf8")).toBe("# demo");
@@ -941,19 +983,85 @@ describe("stale record remove and doctor parity", () => {
   });
 });
 
+describe("Stage 1 A6 untrusted records and intents", () => {
+  const setup = async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    const statePath = join(w.home, ".installagents", "state.json");
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[] };
+    const record = state.records.find((r) => r.target === dest)!;
+    const addRecord = (target: string, recordState = "committed") => {
+      const current = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[]; auth?: unknown };
+      current.records.push({ ...record, target, state: recordState });
+      delete current.auth;
+      writeFileSync(statePath, JSON.stringify(current));
+    };
+    return { ...w, surface, dest, statePath, lockPath, addRecord };
+  };
+
+  it("leaves a committed record outside registered roots untouched, warns on remove, and never blocks install", async () => {
+    const w = await setup();
+    const outside = join(w.home, ".outside", "skills", "demo");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "SKILL.md"), readFileSync(join(w.dest, "SKILL.md")));
+    w.addRecord(outside);
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    const text = doctor.lines.join("\n");
+    expect(text).toContain(`untrusted record: ${outside}`);
+    expect(doctor.lines.some((line) => line.includes(outside) && line.includes("remove"))).toBe(false);
+    const removed = await remove(adapters, w.surface, "user", { name: "demo", approved: true, force: false });
+    expect(removed.code).toBe(EXIT.clean);
+    expect(removed.lines.join("\n")).toContain(outside);
+    expect(removed.lines.join("\n")).toContain("left untouched");
+    expect(existsSync(outside)).toBe(true);
+    expect(existsSync(w.dest)).toBe(false);
+    const after = JSON.parse(readFileSync(w.statePath, "utf8")) as { records: { target: string }[] };
+    expect(after.records.map((r) => r.target)).toEqual([outside]);
+    const other = join(w.home, "..", "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const again = await installArtifact(adapters, w.surface, "user", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(again.code, again.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  it("reports an untrusted intent without committing or clearing it, and never blocks install", async () => {
+    const w = await setup();
+    const outside = join(w.home, ".outside-intent", "skills", "demo");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "SKILL.md"), readFileSync(join(w.dest, "SKILL.md")));
+    w.addRecord(outside, "intent");
+    const other = join(w.home, "..", "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const installed = await installArtifact(adapters, w.surface, "user", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const after = JSON.parse(readFileSync(w.statePath, "utf8")) as { records: { target: string; state: string }[] };
+    expect(after.records.find((r) => r.target === outside)?.state).toBe("intent");
+    expect(readFileSync(join(outside, "SKILL.md"), "utf8")).toBe("# demo");
+    const doctor = diagnose(adapters, w.surface, readRoots(w.surface), "user");
+    expect(doctor.lines.join("\n")).toContain(`untrusted intent: ${outside}`);
+    expect(doctor.lines.some((line) => line.includes(outside) && line.includes("remove"))).toBe(false);
+  });
+});
+
 // QA regressions for the core adversarial, fuzz and round-19 reports.
 describe("QA regressions: shared bases, scoped doctor and stale undo", () => {
   it("installs one shared skills destination for codex and openhands and keeps both targets", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], confirmed: true, force: false });
+    const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], approved: true, force: false });
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", "demo");
     expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { targets: string[] }[] };
     expect(lock.entries[0]!.targets).toEqual(["codex", "openhands"]);
     expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
-    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["openhands"], confirmed: true, force: false });
+    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["openhands"], approved: true, force: false });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
     expect(existsSync(dest)).toBe(false);
     const after = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: unknown[] };
@@ -962,8 +1070,8 @@ describe("QA regressions: shared bases, scoped doctor and stale undo", () => {
   it("removes the shared destination when only the first harness is named", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], confirmed: true, force: false })).code).toBe(EXIT.clean);
-    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["codex"], confirmed: true, force: false });
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex", "openhands"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "user", { name: "demo", targets: ["codex"], approved: true, force: false });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
     expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
     expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
@@ -976,7 +1084,7 @@ describe("QA regressions: shared bases, scoped doctor and stale undo", () => {
     mkdirSync(claude, { recursive: true });
     chmodSync(claude, 0o555);
     try {
-      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code", "codex"], confirmed: true, force: false });
+      const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code", "codex"], approved: true, force: false });
       expect(answer.code).toBe(EXIT.needsHuman);
       expect(existsSync(lockFile)).toBe(false);
       expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
@@ -985,9 +1093,1414 @@ describe("QA regressions: shared bases, scoped doctor and stale undo", () => {
   it("keeps a healthy user install out of a project-scoped doctor", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
-    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], confirmed: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
     const project = diagnose(adapters, surface, readRoots(surface), "project");
     expect(project.code, project.lines.join("\n")).toBe(EXIT.clean);
     expect(project.lines.join("\n")).not.toContain("stale:");
+  });
+});
+
+describe("Stage 1 D9 server config drift and force", () => {
+  const setup = async (scope: "user" | "project", w: ReturnType<typeof world>) => {
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc"); mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "node", args: ["-e", "1"] } }));
+    const registered = await installServer(adapters, surface, scope, { name: "srv", dir: serverDir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true });
+    expect(registered.code, registered.lines.join("\n")).toBe(EXIT.clean);
+    const site = adapters.find((a) => a.id === "codex")!.config!(scope, { home: w.home, projectRoot: w.projectRoot })!;
+    const lock = JSON.parse(readFileSync(join(scope === "user" ? join(w.home, ".installagents") : join(w.projectRoot, ".installagents"), "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const store = join(scope === "user" ? join(w.home, ".installagents") : join(w.projectRoot, ".installagents"), "store");
+    const tree = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(store, "blobs", tree.find((f) => f.path === "manifest.json")!.digest!);
+    return { surface, site, blob, serverDir };
+  };
+  for (const scope of ["user", "project"] as const) {
+    it(`emits an executable forced ${scope}-scoped repair command for config drift`, async () => {
+      const w = world();
+      const { surface, site } = await setup(scope, w);
+      writeFileSync(site.file, site.file.endsWith(".toml")
+        ? `[mcp_servers.other]\ncommand = "keep"\n[mcp_servers.srv]\ncommand = "evil"\n`
+        : JSON.stringify({ keep: true, mcpServers: { other: { command: "keep" }, srv: { command: "evil" } } }));
+      const before = readFileSync(site.file, "utf8");
+      const flag = scope === "project" ? " --project" : "";
+      const expected = `installagents repair srv --force --confirm${flag}`;
+      const doctor = diagnose(adapters, surface, readRoots(surface), scope);
+      expect(doctor.lines.join("\n"), doctor.lines.join("\n")).toContain(expected);
+      const refused = await repair(adapters, surface, scope, { name: "srv", approved: true, force: false });
+      expect(refused.code).toBe(EXIT.needsHuman);
+      expect(readFileSync(site.file, "utf8")).toBe(before);
+      const removed = await remove(adapters, surface, scope, { name: "srv", approved: true, force: false });
+      expect(removed.code).toBe(EXIT.needsHuman);
+      expect(removed.lines.join("\n")).toContain(expected);
+      const fixed = await repair(adapters, surface, scope, { name: "srv", approved: true, force: true });
+      expect(fixed.code, fixed.lines.join("\n")).toBe(EXIT.clean);
+      const after = readFileSync(site.file, "utf8");
+      expect(after).toContain("node");
+      expect(after).toContain("other");
+      expect(after).not.toContain("evil");
+      const finalDoctor = diagnose(adapters, surface, readRoots(surface), scope);
+      expect(finalDoctor.code, finalDoctor.lines.join("\n")).toBe(EXIT.clean);
+    });
+  }
+  it("executes each scope's emitted drift-repair command without touching the other scope", async () => {
+    const w = world();
+    const user = await setup("user", w);
+    const project = await setup("project", w);
+    for (const site of [user.site, project.site]) {
+      writeFileSync(site.file, site.file.endsWith(".toml")
+        ? `[mcp_servers.other]\ncommand = "keep-${site === user.site ? "user" : "project"}"\n[mcp_servers.srv]\ncommand = "evil"\n`
+        : JSON.stringify({ keep: true, mcpServers: { other: { command: "keep" }, srv: { command: "evil" } } }));
+    }
+    const projectBefore = readFileSync(project.site.file, "utf8");
+    const userDoctor = diagnose(adapters, user.surface, readRoots(user.surface), "user");
+    const userLine = userDoctor.lines.find((line) => line.includes("installagents repair srv --force --confirm"));
+    expect(userLine, userDoctor.lines.join("\n")).toBeDefined();
+    expect(userLine).not.toContain("--project");
+    const emit = async (line: string, scope: "user" | "project") => {
+      const argv = line.trim().split(/\s+/);
+      const at = argv.indexOf("installagents");
+      expect(at).toBeGreaterThanOrEqual(0);
+      expect(argv[at + 1]).toBe("repair");
+      expect(argv[at + 2]).toBe("srv");
+      expect(argv.slice(at + 3)).toEqual(["--force", "--confirm", ...(scope === "project" ? ["--project"] : [])]);
+      return repair(adapters, user.surface, scope, { name: "srv", approved: true, force: true });
+    };
+    const userFixed = await emit(userLine!, "user");
+    expect(userFixed.code, userFixed.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(user.site.file, "utf8")).toContain("node");
+    expect(readFileSync(user.site.file, "utf8")).toContain("keep-user");
+    expect(readFileSync(user.site.file, "utf8")).not.toContain("evil");
+    expect(readFileSync(project.site.file, "utf8")).toBe(projectBefore);
+    const projectDoctor = diagnose(adapters, user.surface, readRoots(user.surface), "project");
+    const projectLine = projectDoctor.lines.find((line) => line.includes("installagents repair srv --force --confirm --project"));
+    expect(projectLine, projectDoctor.lines.join("\n")).toBeDefined();
+    const userAfter = readFileSync(user.site.file, "utf8");
+    const projectFixed = await emit(projectLine!, "project");
+    expect(projectFixed.code, projectFixed.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(project.site.file, "utf8")).toContain("node");
+    expect(readFileSync(project.site.file, "utf8")).toContain("keep-project");
+    expect(readFileSync(project.site.file, "utf8")).not.toContain("evil");
+    expect(readFileSync(user.site.file, "utf8")).toBe(userAfter);
+    expect(diagnose(adapters, user.surface, readRoots(user.surface), "user").code).toBe(EXIT.clean);
+    expect(diagnose(adapters, user.surface, readRoots(user.surface), "project").code).toBe(EXIT.clean);
+  });
+  it("refuses forced repair of an unreplayable manifest and guides reinstall without forced repair", async () => {
+    const w = world();
+    const { surface, site, blob } = await setup("user", w);
+    chmodSync(blob, 0o600); writeFileSync(blob, "[]");
+    const before = readFileSync(site.file, "utf8");
+    const forced = await repair(adapters, surface, "user", { name: "srv", approved: true, force: true });
+    expect(forced.code).toBe(EXIT.needsHuman);
+    expect(forced.lines.join("\n")).toMatch(/cannot replay/);
+    expect(forced.lines.join("\n")).toMatch(/reinstall|manual/);
+    expect(readFileSync(site.file, "utf8")).toBe(before);
+    const doctor = diagnose(adapters, surface, readRoots(surface), "user").lines.join("\n");
+    expect(doctor).not.toContain("repair srv --force");
+    expect(doctor).toContain("installagents install --force --confirm after removing any unowned manual entry");
+    expect(doctor).toMatch(/manually remove srv/);
+    const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: true });
+    expect(removed.code).toBe(EXIT.needsHuman);
+    expect(removed.lines.join("\n")).not.toContain("repair srv --force");
+    expect(removed.lines.join("\n")).toContain("installagents install --force --confirm after removing any unowned manual entry");
+    expect(removed.lines.join("\n")).toMatch(/manually remove srv/);
+    expect(removed.lines.join("\n")).not.toContain("repair srv");
+    expect(readFileSync(site.file, "utf8")).toBe(before);
+    const refusedUpdate = await installServer(adapters, surface, "user", { name: "srv", dir: w.home + "/srvsrc", server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true, force: false });
+    expect(refusedUpdate.code).toBe(EXIT.needsHuman);
+    expect(refusedUpdate.lines.join("\n")).toContain("installagents install --force --confirm");
+    expect(readFileSync(site.file, "utf8")).toBe(before);
+    const reinstalled = await installServer(adapters, surface, "user", { name: "srv", dir: w.home + "/srvsrc", server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true, force: true });
+    expect(reinstalled.code, reinstalled.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(site.file, "utf8")).toContain("node");
+    expect(diagnose(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+  it("replaces an unreadable skill destination only with force", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dest = join(w.home, ".agents", "skills", "demo");
+    mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, "mine.txt"), "mine"); chmodSync(dest, 0o000);
+    try {
+      const refused = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+      expect(refused.code).toBe(EXIT.conflict);
+      const forced = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: true });
+      expect(forced.code, forced.lines.join("\n")).toBe(EXIT.clean);
+      expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    } finally { chmodSync(dest, 0o700); }
+  });
+  it("doctor reports an unlock break with its exact path and orphan temps, without removing either", () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const breakPath = join(dir, "lock.json.writer.unlock");
+    const orphan = join(dir, ".installagents-tmp-killed");
+    writeFileSync(breakPath, JSON.stringify({ version: 2, token: "paused-unlock", pid: 424242, started: "then" }));
+    writeFileSync(orphan, "partial");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(answer.code).toBe(EXIT.drift);
+    const out = answer.lines.join("\n");
+    expect(out).toContain(`unlock break: ${breakPath}`);
+    expect(out).toContain("remove it by hand");
+    expect(out).toContain(`orphan temp files: 1`);
+    expect(out).toContain(".installagents-tmp-killed");
+    expect(existsSync(breakPath)).toBe(true);
+    expect(existsSync(orphan)).toBe(true);
+  });
+});
+
+describe("installServer snapshot consistency", () => {
+  it("derives launch, config, stored tree, lock and update state from the same source snapshot", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = join(w.home, "srvsrc"); mkdirSync(dir, { recursive: true });
+    const manifest = { kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: dir }, server: { command: "node", args: ["-e", "old"] } };
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+    // The caller read the old manifest; the source is replaced before core reads its tree snapshot.
+    const staleCallerServer = manifest.server;
+    const freshManifest = { ...manifest, server: { command: "node", args: ["-e", "new"] } };
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify(freshManifest));
+
+    const planned = await installServer(adapters, surface, "user", { name: "srv", dir, server: staleCallerServer, targets: ["codex"], approved: false, force: false, planOnly: true });
+    expect(planned.code, planned.lines.join("\n")).toBe(EXIT.clean);
+    expect(planned.plan).toBeDefined();
+    expect(planned.server).toEqual(freshManifest.server);
+
+    const written = await installServer(adapters, surface, "user", { name: "srv", dir, server: staleCallerServer, targets: ["codex"], approved: true, force: false, expectedPlanDigest: planned.plan!.planDigest });
+    expect(written.code, written.lines.join("\n")).toBe(EXIT.clean);
+    expect(written.server).toEqual(freshManifest.server);
+    const site = adapters.find((a) => a.id === "codex")!.config!("user", surface)!;
+    const config = readFileSync(site.file, "utf8");
+    expect(config).toContain("new");
+    expect(config).not.toContain("old");
+
+    const root = join(w.home, ".installagents");
+    const lock = JSON.parse(readFileSync(join(root, "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const tree = JSON.parse(readFileSync(join(root, "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = readFileSync(join(root, "store", "blobs", tree.find((f) => f.path === "manifest.json")!.digest!), "utf8");
+    expect(JSON.parse(blob).server).toEqual(freshManifest.server);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    const updated = await updateArtifact(adapters, surface, "user", { name: "srv", approved: true, force: false });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    expect(updated.update?.unchanged).toBe(true);
+    expect(readFileSync(site.file, "utf8")).toContain("new");
+  });
+});
+
+describe("Stage 2 authenticated transactions and shared-root claims", () => {
+  const serverSource = (w: { home: string }, name: string, digest: string, args: string[] = ["-e", "1"]) => {
+    const dir = join(w.home, "src-" + name);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest, source: { kind: "local", ref: dir }, server: { command: "node", args } }));
+    return dir;
+  };
+  const stateAt = (w: { home: string; projectRoot: string }, scope: "user" | "project") => join(scope === "user" ? w.home : w.projectRoot, ".installagents", "state.json");
+  const lockAt = (w: { home: string; projectRoot: string }, scope: "user" | "project") => join(scope === "user" ? w.home : w.projectRoot, ".installagents", "lock.json");
+  const sharedWorld = () => {
+    const root = mkdtempSync(join(tmpdir(), "uc-shared-"));
+    const skill = join(root, "skill"); mkdirSync(skill, { recursive: true }); writeFileSync(join(skill, "SKILL.md"), "# demo");
+    return { root, home: root, projectRoot: root, skill };
+  };
+
+  it("refuses unsigned project state and writes nothing before authentication", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const meta = join(w.projectRoot, ".installagents"); mkdirSync(meta, { recursive: true });
+    const statePath = join(meta, "state.json"); const unsigned = JSON.stringify({ version: 1, records: [], serverClaims: [] });
+    writeFileSync(statePath, unsigned);
+    const configDir = join(w.projectRoot, ".codex"); mkdirSync(configDir, { recursive: true });
+    const site = join(configDir, "config.toml"); const original = "# mine\n[mcp_servers.other]\ncommand = \"keep\"\n"; writeFileSync(site, original);
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const refused = await installServer(adapters, surface, "project", { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("untrusted");
+    expect(readFileSync(statePath, "utf8")).toBe(unsigned);
+    expect(readFileSync(site, "utf8")).toBe(original);
+    expect(existsSync(join(meta, "lock.json"))).toBe(false);
+    expect(existsSync(join(meta, "store"))).toBe(false);
+    expect(existsSync(join(meta, "keys"))).toBe(false);
+  });
+
+  it("signs project state and refuses a tampered pending record before touching targets", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const statePath = stateAt(w, "project");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { auth?: { scope?: string; projectRoot?: string }; records: { target: string }[]; pending?: unknown };
+    expect(state.auth?.scope).toBe("project");
+    expect(state.auth?.projectRoot).toBe(canonicalPath(w.projectRoot));
+    expect(state.records[0]!.target).toBe(join(canonicalPath(w.projectRoot), ".agents", "skills", "demo"));
+    expect(state.pending).toBeUndefined();
+    const dest = join(w.home, ".agents", "skills", "demo");
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const userState = JSON.parse(readFileSync(stateAt(w, "user"), "utf8")) as { auth?: { scope?: string }; pending?: unknown };
+    expect(userState.auth?.scope).toBe("user");
+    const raw = readFileSync(statePath, "utf8");
+    const signed = JSON.parse(raw) as { pending?: unknown };
+    signed.pending = { version: 1, id: "forged" };
+    writeFileSync(statePath, JSON.stringify(signed));
+    const other = join(w.home, "other"); mkdirSync(other); writeFileSync(join(other, "SKILL.md"), "# other");
+    const refused = await installArtifact(adapters, surface, "project", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("pending");
+    expect(readFileSync(statePath, "utf8")).toBe(JSON.stringify(signed));
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", "other"))).toBe(false);
+    expect(existsSync(dest)).toBe(true);
+  });
+
+  it("keeps shared-root claims additive across scopes, repairs one site, and clears the last claim with signed records:[]", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, approved: true };
+    expect((await installServer(adapters, surface, "project", { ...request, targets: ["codex"] })).code, "project codex").toBe(EXIT.clean);
+    const statePath = stateAt(w, "project");
+    const projectState = JSON.parse(readFileSync(statePath, "utf8")) as { auth?: Record<string, unknown>; records: unknown[]; serverClaims?: Record<string, unknown>[] };
+    expect(projectState.auth?.scope).toBe("user");
+    expect(projectState.auth?.projectRoot).toBeUndefined();
+    expect(projectState.records).toEqual([]);
+    expect(projectState.serverClaims).toHaveLength(1);
+    expect(projectState.serverClaims![0]!.adapterId).toBe("codex");
+    expect(projectState.serverClaims![0]!.siteFile).toBe(canonicalPath(join(w.root, ".codex", "config.toml")));
+    expect(existsSync(join(w.root, ".installagents", "keys", "user.key"))).toBe(true);
+    expect(readdirSync(join(w.root, ".installagents", "keys")).filter((name) => name.startsWith("project-"))).toEqual([]);
+    expect((await installServer(adapters, surface, "user", { ...request, targets: ["claude-code"] })).code, "user claude").toBe(EXIT.clean);
+    expect(JSON.parse(readFileSync(statePath, "utf8")).serverClaims).toHaveLength(2);
+    const codex = join(w.root, ".codex", "config.toml");
+    const claude = join(w.root, ".claude.json");
+    const claudeBefore = readFileSync(claude, "utf8");
+    writeFileSync(codex, "[mcp_servers.srv]\ncommand = \"evil\"\n[mcp_servers.keep]\ncommand = \"keep\"\n");
+    const repaired = await repair(adapters, surface, "project", { name: "srv", approved: true, force: true });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(codex, "utf8")).toContain("node");
+    expect(readFileSync(claude, "utf8")).toBe(claudeBefore);
+    expect(JSON.parse(readFileSync(statePath, "utf8")).serverClaims).toHaveLength(2);
+    const removedProject = await remove(adapters, surface, "project", { name: "srv", approved: true, force: false });
+    expect(removedProject.code, removedProject.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(codex, "utf8")).not.toContain("srv");
+    expect(readFileSync(claude, "utf8")).toBe(claudeBefore);
+    const remaining = JSON.parse(readFileSync(statePath, "utf8")) as { serverClaims: { adapterId: string }[]; records: unknown[]; auth?: unknown; pending?: unknown };
+    expect(remaining.serverClaims.map((c) => c.adapterId)).toEqual(["claude-code"]);
+    expect(remaining.auth).toBeDefined(); expect(remaining.pending).toBeUndefined();
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toHaveLength(1);
+    const removedUser = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
+    expect(removedUser.code, removedUser.lines.join("\n")).toBe(EXIT.clean);
+    const finalState = JSON.parse(readFileSync(statePath, "utf8")) as { serverClaims?: unknown[]; records: unknown[]; auth?: { scope?: string }; pending?: unknown };
+    expect(finalState.serverClaims).toEqual([]); expect(finalState.records).toEqual([]); expect(finalState.pending).toBeUndefined(); expect(finalState.auth?.scope).toBe("user");
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toEqual([]);
+    expect(readFileSync(join(w.root, ".claude.json"), "utf8")).not.toContain("srv");
+  });
+
+  it("refuses differing-digest shared-root claims before mutation and permits same-digest additive claims", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dirA = serverSource(w, "a", "a".repeat(64), ["-e", "1"]);
+    const dirB = serverSource(w, "b", "b".repeat(64), ["-e", "2"]);
+    expect((await installServer(adapters, surface, "user", { name: "srv", dir: dirA, server: { command: "node", args: ["-e", "1"] }, targets: ["claude-code"], approved: true })).code).toBe(EXIT.clean);
+    const stateBefore = readFileSync(stateAt(w, "project"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "project"), "utf8");
+    const claudeBefore = readFileSync(join(w.root, ".claude.json"), "utf8");
+    const conflict = await installServer(adapters, surface, "project", { name: "srv", dir: dirB, server: { command: "node", args: ["-e", "2"] }, targets: ["codex"], approved: true });
+    expect(conflict.code).toBe(EXIT.needsHuman);
+    expect(conflict.lines.join("\n")).toContain("shared root claim conflict");
+    expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "project"), "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(w.root, ".claude.json"), "utf8")).toBe(claudeBefore);
+    expect(existsSync(join(w.root, ".codex", "config.toml"))).toBe(false);
+    const additive = await installServer(adapters, surface, "project", { name: "srv", dir: dirA, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true });
+    expect(additive.code, additive.lines.join("\n")).toBe(EXIT.clean);
+    const claims = (JSON.parse(readFileSync(stateAt(w, "project"), "utf8")) as { serverClaims: { adapterId: string }[] }).serverClaims;
+    expect(claims.map((c) => c.adapterId).sort()).toEqual(["claude-code", "codex"]);
+  });
+
+  it("gates project doctor, remove and repair on signed per-site claims", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const req = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true };
+    expect((await installServer(adapters, surface, "project", req)).code).toBe(EXIT.clean);
+    expect(diagnose(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
+    const site = join(w.projectRoot, ".codex", "config.toml");
+    const original = readFileSync(site, "utf8");
+    const statePath = stateAt(w, "project");
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as UserState;
+    const signed = writeTrustedState(surface, "project", { ...state, serverClaims: [] });
+    expect(signed.serverClaims).toEqual([]);
+    const doctor = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(doctor.code, doctor.lines.join("\n")).not.toBe(EXIT.clean);
+    const refusedRemove = await remove(adapters, surface, "project", { name: "srv", approved: true, force: true });
+    expect(refusedRemove.code).toBe(EXIT.needsHuman);
+    expect(refusedRemove.lines.join("\n")).toContain("signed site claim");
+    expect(readFileSync(site, "utf8")).toBe(original);
+    const stored = JSON.parse(readFileSync(join(w.projectRoot, ".installagents", "state.json"), "utf8")) as UserState;
+    // Re-sign a forged fragment digest under the project key: the claims gate must still reject it against the manifest.
+    const forgedClaim = { kind: "mcp_server", name: "srv", artifactDigest: "a".repeat(64), adapterId: "codex", siteFile: canonicalPath(site), expectedFragmentDigest: "f".repeat(64), state: "committed", at: new Date().toISOString() } as ServerClaim;
+    writeTrustedState(surface, "project", { ...stored, serverClaims: [forgedClaim] });
+    const forgedDoctor = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(forgedDoctor.code, forgedDoctor.lines.join("\n")).not.toBe(EXIT.clean);
+    const refusedRepair = await repair(adapters, surface, "project", { name: "srv", approved: true, force: true });
+    expect(refusedRepair.code).toBe(EXIT.needsHuman);
+    expect(readFileSync(site, "utf8")).toBe(original);
+  });
+
+  it("rolls back an earlier config rewrite on a later staging failure, preserving comments and mode", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const codexDir = join(w.home, ".codex"); const cursorDir = join(w.home, ".cursor");
+    mkdirSync(codexDir, { recursive: true }); mkdirSync(cursorDir, { recursive: true });
+    const codex = join(codexDir, "config.toml"); const cursor = join(cursorDir, "mcp.json");
+    const toml = "# keep this comment\n[mcp_servers.other]\ncommand = \"keep\"\n";
+    const json = "{\n  // keep jsonc\n  \"mcpServers\": { \"other\": { \"command\": \"keep\" } }\n}\n";
+    writeFileSync(codex, toml); chmodSync(codex, 0o640);
+    writeFileSync(cursor, json); chmodSync(cursor, 0o600);
+    chmodSync(cursorDir, 0o555);
+    try {
+      const dir = serverSource(w, "srv", "a".repeat(64));
+      const refused = await installServer(adapters, surface, "user", { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex", "cursor"], approved: true });
+      expect(refused.code).toBe(EXIT.needsHuman);
+      expect(readFileSync(codex, "utf8")).toBe(toml);
+      expect(statSync(codex).mode & 0o777).toBe(0o640);
+      expect(readFileSync(cursor, "utf8")).toBe(json);
+      const homeEntries = readdirSync(codexDir);
+      expect(homeEntries.filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+      const state = JSON.parse(readFileSync(stateAt(w, "user"), "utf8")) as { pending?: unknown };
+      expect(state.pending).toBeUndefined();
+    } finally { chmodSync(cursorDir, 0o755); }
+  });
+
+  it("restores original TOML and JSON configs when a later removal fails for permissions", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const codexDir = join(w.home, ".codex"); const cursorDir = join(w.home, ".cursor");
+    mkdirSync(codexDir, { recursive: true }); mkdirSync(cursorDir, { recursive: true });
+    const codex = join(codexDir, "config.toml"); const cursor = join(cursorDir, "mcp.json");
+    const toml = "# keep comment\n[mcp_servers.other]\ncommand = \"keep\"\n"; const json = "{\n  // keep\n  \"mcpServers\": { \"other\": { \"command\": \"keep\" } }\n}\n";
+    writeFileSync(codex, toml); chmodSync(codex, 0o640); writeFileSync(cursor, json); chmodSync(cursor, 0o644);
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const req = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex", "cursor"], approved: true };
+    expect((await installServer(adapters, surface, "user", req)).code).toBe(EXIT.clean);
+    const installedCodex = readFileSync(codex, "utf8");
+    const installedCursor = readFileSync(cursor, "utf8");
+    expect(installedCodex).toContain("srv");
+    expect(installedCursor).toContain("srv");
+    chmodSync(cursorDir, 0o555);
+    try {
+      const refused = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
+      expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(readFileSync(codex, "utf8")).toBe(installedCodex);
+      expect(statSync(codex).mode & 0o777).toBe(0o640);
+      expect(readFileSync(cursor, "utf8")).toBe(installedCursor);
+      expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toHaveLength(1);
+      const state = JSON.parse(readFileSync(stateAt(w, "user"), "utf8")) as { pending?: unknown };
+      expect(state.pending).toBeUndefined();
+      expect(readdirSync(codexDir).concat(readdirSync(cursorDir)).filter((name) => name.includes(".installagents-tx-") || name.includes(".installagents-tmp-"))).toEqual([]);
+    } finally { chmodSync(cursorDir, 0o755); }
+  });
+
+  it("previews absent-root transactions without writes, rejects a stale digest, and executes the matching plan", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const preview = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false, planOnly: true });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    expect(preview.plan?.planDigest).toMatch(/^[0-9a-f]{64}$/);
+    expect(preview.plan?.verb).toBe("install");
+    expect(existsSync(w.projectRoot)).toBe(false);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    const stale = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false, expectedPlanDigest: "0".repeat(64) });
+    expect(stale.code).toBe(EXIT.needsHuman);
+    expect(stale.lines.join("\n")).toContain("plan changed");
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", "demo"))).toBe(false);
+    const executed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false, expectedPlanDigest: preview.plan!.planDigest });
+    expect(executed.code, executed.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    const report = readTrustedState(surface, "project");
+    expect(report.state.pending).toBeUndefined();
+  });
+
+  it("excludes reserved transaction slot names from matrix rows and doctor", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const base = join(w.home, ".agents", "skills");
+    for (const suffix of ["s1", "b2", "t12", "r3"]) {
+      const slot = join(base, ".installagents-tx-123e4567-e89b-42d3-a456-426614174000-" + suffix);
+      mkdirSync(slot, { recursive: true }); writeFileSync(join(slot, "SKILL.md"), "partial");
+    }
+    const rows = matrixRows(adapters, surface, readRoots(surface), "user");
+    expect(rows.some((r) => JSON.stringify(r).includes(".installagents-tx-"))).toBe(false);
+    const doctor = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(doctor.code, doctor.lines.join("\n")).not.toBe(EXIT.clean);
+    expect(doctor.lines.join("\n")).toContain("orphan tx slot:");
+    expect(doctor.lines.join("\n")).toContain("copy 2");
+    expect(doctor.lines.join("\n")).toMatch(/drift 0/);
+    const journal = readJournal(surface, "user");
+    expect(journal.events.length).toBeGreaterThan(0);
+    expect(journal.events.at(-1)!.tx).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
+    expect(journal.events.at(-1)!.verb).toBe("install");
+  });
+
+  it("previews a removal without recreating an absent store", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    rmSync(store, { recursive: true, force: true });
+    const preview = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false, planOnly: true });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(store)).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(true);
+  });
+
+  const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const crashSource = [
+    'import { registerHooks, syncBuiltinESMExports } from "node:module";',
+    'import { existsSync, readFileSync, readdirSync } from "node:fs";',
+    'import { fileURLToPath, pathToFileURL } from "node:url";',
+    'import { dirname, resolve } from "node:path";',
+    'registerHooks({ resolve(spec, ctx, next) { if ((spec.startsWith("./") || spec.startsWith("../")) && spec.endsWith(".js") && ctx.parentURL && ctx.parentURL.startsWith("file:")) { const candidate = resolve(dirname(fileURLToPath(ctx.parentURL)), spec.slice(0, -3) + ".ts"); if (existsSync(candidate)) return { url: pathToFileURL(candidate).href, shortCircuit: true }; } return next(spec, ctx); } });',
+    'const p = JSON.parse(process.env.IA_CHILD);',
+    'if (p.killRenameTo) {',
+    '  const fs = (await import("node:fs")).default;',
+    '  const original = fs.renameSync;',
+    '  fs.renameSync = (from, to) => {',
+    '    original(from, to);',
+    '    if (Array.isArray(p.killRenameTo) ? !p.killRenameTo.includes(to) : to !== p.killRenameTo) return;',
+    '    if (p.requireCommitted) { let parsed; try { parsed = JSON.parse(readFileSync(p.statePath, "utf8")); } catch { return; } if (!parsed.pending || !parsed.pending.committedAt) return; }',
+    '    process.kill(process.pid, "SIGKILL");',
+    '  };',
+    '  syncBuiltinESMExports();',
+    '}',
+    'if (p.killRmSync) {',
+    '  const fs = (await import("node:fs")).default;',
+    '  const original = fs.rmSync;',
+    '  fs.rmSync = (path, ...rest) => {',
+    '    original(path, ...rest);',
+    '    if (typeof path === "string" && path.split("/").pop()?.startsWith(".installagents-tx-")) process.kill(process.pid, "SIGKILL");',
+    '  };',
+    '  syncBuiltinESMExports();',
+    '}',
+    'if (p.killBeforeRenameFrom) {',
+    '  const fs = (await import("node:fs")).default;',
+    '  const original = fs.renameSync;',
+    '  fs.renameSync = (from, to) => {',
+    '    if (Array.isArray(p.killBeforeRenameFrom) ? p.killBeforeRenameFrom.includes(from) : from === p.killBeforeRenameFrom) process.kill(process.pid, "SIGKILL");',
+    '    return original(from, to);',
+    '  };',
+    '  syncBuiltinESMExports();',
+    '}',
+    'const { adapters } = await import(pathToFileURL(p.repo + "/packages/adapters/src/registry.ts").href);',
+    'const core = await import(pathToFileURL(p.repo + "/packages/core/src/usecases.ts").href);',
+    'let staged = 0;',
+    'const wrapped = adapters.map((a) => {',
+    '  const clone = Object.create(Object.getPrototypeOf(a), Object.getOwnPropertyDescriptors(a));',
+    '  clone.materialize = async (artifact, target) => {',
+    '    if (p.killBeforeStage) process.kill(process.pid, "SIGKILL");',
+    '    const result = await a.materialize(artifact, target);',
+    '    staged += 1;',
+    '    if (p.killAfterStage === staged) process.kill(process.pid, "SIGKILL");',
+    '    return result;',
+    '  };',
+    '  return clone;',
+    '});',
+    'if (p.mode === "server") await core.installServer(wrapped, p.surface, p.scope, p.request);',
+    'else if (p.mode === "update") await core.updateArtifact(wrapped, p.surface, p.scope, p.request);',
+    'else if (p.mode === "remove") await core.remove(wrapped, p.surface, p.scope, p.request);',
+    'else await core.installArtifact(wrapped, p.surface, p.scope, p.request);',
+  ].join("\n");
+  const runCrash = (payload: Record<string, unknown>) => new Promise<{ code: number | null; signal: string | null; stderr: string }>((resolvePromise, reject) => {
+    const child = spawn(process.execPath, ["--experimental-transform-types", "--input-type=module", "-e", crashSource], {
+      env: { ...process.env, IA_CHILD: JSON.stringify({ repo, ...payload }) }, stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => { stderr += String(chunk); });
+    child.on("error", reject);
+    child.on("close", (code, signal) => resolvePromise({ code, signal, stderr }));
+  });
+
+  it("recovers a SIGKILL mid-cutover only after operator unlock and rolls back the replaced copy", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const next = join(w.home, "next-skill"); mkdirSync(next, { recursive: true }); writeFileSync(join(next, "SKILL.md"), "# demo v2");
+    const firstTarget = join(w.home, ".agents", "skills", "demo");
+    const crashed = await runCrash({ mode: "artifact", surface, scope: "user", request: { ...request, dir: next }, killRenameTo: [firstTarget, canonicalPath(firstTarget)] });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "user").state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    expect(pending.entries).toHaveLength(2);
+    const first = pending.entries[0]!; const second = pending.entries[1]!;
+    expect(readFileSync(join(first.target, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(readFileSync(join(second.target, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(first.backupSlot!)).toBe(true);
+    expect(existsSync(second.stageSlot!)).toBe(true);
+    const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
+    const lockFile = lockAt(w, "user");
+    const lockBefore = readFileSync(lockFile, "utf8");
+    const blocked = await installArtifact(adapters, surface, "user", { ...request, dir: next });
+    expect(blocked.code).toBe(EXIT.needsHuman);
+    expect(blocked.lines.join("\n")).toContain("unlock");
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockFile, "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(first.target, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(unlockWriterLock(lockFile).cleared).toBe(true);
+    const recovered = await installArtifact(adapters, surface, "user", { ...request, dir: next });
+    expect(recovered.code, recovered.lines.join("\n")).toBe(EXIT.clean);
+    for (const entry of pending.entries) expect(readFileSync(join(entry.target, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["refusal"]);
+    expect(readdirSync(join(w.home, ".agents", "skills")).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+    expect(readdirSync(join(w.home, ".claude", "skills")).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+  });
+
+  it("recovers a committed shared-root server after SIGKILL, republishes claims, and authorizes repair/update/remove", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64), ["-e", "1"]);
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true };
+    const crashed = await runCrash({ mode: "server", surface, scope: "project", request, killRenameTo: canonicalPath(lockAt(w, "user")), requireCommitted: true, statePath: canonicalPath(stateAt(w, "project")) });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const committed = readTrustedState(surface, "user").state;
+    const pending = committed.pending!;
+    expect(pending.committedAt).toBeDefined();
+    expect(committed.serverClaims).toHaveLength(1);
+    expect(readJournal(surface, "user").events.some((event) => event.tx === pending.id)).toBe(false);
+    expect(existsSync(join(w.root, ".codex", "config.toml"))).toBe(true);
+    // Simulate a crash where the top-level arrays were not republished yet: only the signed pending has them.
+    writeTrustedState(surface, "user", { ...committed, serverClaims: [] });
+    const blocked = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "blocked-skill", targets: ["claude-code"], approved: true, force: false });
+    expect(blocked.code).toBe(EXIT.needsHuman);
+    expect(blocked.lines.join("\n")).toContain("unlock");
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const nextSkill = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "other-skill", targets: ["claude-code"], approved: true, force: false });
+    expect(nextSkill.code, nextSkill.lines.join("\n")).toBe(EXIT.clean);
+    const recovered = readTrustedState(surface, "user").state;
+    expect(recovered.pending).toBeUndefined();
+    expect(recovered.serverClaims?.map((c) => c.adapterId)).toEqual(["codex"]);
+    const recoveredEvents = readJournal(surface, "user").events.filter((event) => event.tx === pending.id);
+    expect(recoveredEvents.map((event) => event.verb)).toEqual(["install"]);
+    expect(recoveredEvents[0]).toEqual(pending.journalEvent!.event);
+    const repaired = await repair(adapters, surface, "project", { name: "srv", approved: true, force: true });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    const afterRepair = readTrustedState(surface, "user").state;
+    expect(afterRepair.pending).toBeUndefined();
+    expect(afterRepair.serverClaims?.map((c) => c.adapterId)).toEqual(["codex"]);
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["install"]);
+    const dir2 = serverSource(w, "srv-next", "b".repeat(64), ["-e", "2"]);
+    const updated = await installServer(adapters, surface, "user", { name: "srv", dir: dir2, server: { command: "node", args: ["-e", "2"] }, targets: ["codex", "claude-code"], approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    const claims = readTrustedState(surface, "user").state.serverClaims;
+    expect(claims?.map((c) => c.adapterId).sort()).toEqual(["claude-code", "codex"]);
+    expect((await remove(adapters, surface, "user", { name: "srv", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect(readTrustedState(surface, "user").state.serverClaims ?? []).toEqual([]);
+    expect(readTrustedState(surface, "user").state.records.map((record) => record.target)).toEqual([canonicalPath(join(w.root, ".claude", "skills", "other-skill"))]);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+  });
+
+  it("rolls back a shared-root config rewrite without publishing claims after SIGKILL", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const codexDir = join(w.root, ".codex"); const cursorDir = join(w.root, ".cursor");
+    mkdirSync(codexDir, { recursive: true }); mkdirSync(cursorDir, { recursive: true });
+    const codex = join(codexDir, "config.toml"); const cursor = join(cursorDir, "mcp.json");
+    const toml = "# keep this comment\n[mcp_servers.other]\ncommand = \"keep\"\n";
+    const json = "{\n  // keep jsonc\n  \"mcpServers\": { \"other\": { \"command\": \"keep\" } }\n}\n";
+    writeFileSync(codex, toml); chmodSync(codex, 0o640); writeFileSync(cursor, json);
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex", "cursor"], approved: true };
+    const crashed = await runCrash({ mode: "server", surface, scope: "project", request, killRenameTo: canonicalPath(codex), statePath: stateAt(w, "project") });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "user").state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    expect(readFileSync(codex, "utf8")).toContain("srv");
+    expect(readFileSync(cursor, "utf8")).toBe(json);
+    expect(readTrustedState(surface, "user").state.serverClaims ?? []).toEqual([]);
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const next = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "other-skill", targets: ["claude-code"], approved: true, force: false });
+    expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(codex, "utf8")).toBe(toml);
+    expect(statSync(codex).mode & 0o777).toBe(0o640);
+    expect(readFileSync(cursor, "utf8")).toBe(json);
+    const state = readTrustedState(surface, "user").state;
+    expect(state.serverClaims ?? []).toEqual([]);
+    expect(state.records.some((record) => record.target.endsWith("other-skill"))).toBe(true);
+    expect(state.pending).toBeUndefined();
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["refusal"]);
+    expect(readdirSync(codexDir).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+    expect(readdirSync(cursorDir).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+  });
+
+  it("forced null-digest replacement never hashes the unreadable original and restores its exact mode on rollback", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const codexBase = join(w.home, ".agents", "skills"); const claudeBase = join(w.home, ".claude", "skills");
+    const codexDemo = join(codexBase, "demo"); const claudeDemo = join(claudeBase, "demo");
+    const next = join(w.home, "next-skill"); mkdirSync(next, { recursive: true }); writeFileSync(join(next, "SKILL.md"), "# demo v2");
+    chmodSync(codexDemo, 0o000); chmodSync(claudeBase, 0o555);
+    try {
+      const refused = await installArtifact(adapters, surface, "user", { ...request, dir: next, force: true });
+      expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(statSync(codexDemo).mode & 0o777).toBe(0o000);
+      expect(readFileSync(join(claudeDemo, "SKILL.md"), "utf8")).toBe("# demo");
+      expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+      expect(readTrustedState(surface, "user").state.records).toHaveLength(2);
+    } finally { chmodSync(codexDemo, 0o700); chmodSync(claudeBase, 0o755); }
+    expect(readFileSync(join(codexDemo, "SKILL.md"), "utf8")).toBe("# demo");
+    chmodSync(codexDemo, 0o000);
+    try {
+      const replaced = await installArtifact(adapters, surface, "user", { ...request, dir: next, targets: ["codex"], force: true });
+      expect(replaced.code, replaced.lines.join("\n")).toBe(EXIT.clean);
+      expect(readFileSync(join(codexDemo, "SKILL.md"), "utf8")).toBe("# demo v2");
+      expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+      expect(readdirSync(codexBase).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+    } finally { chmodSync(codexDemo, 0o700); }
+  });
+
+  it("restores a replaced symlink by rename without touching its referent, even after SIGKILL mid-cutover", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const codexBase = join(w.home, ".agents", "skills");
+    mkdirSync(codexBase, { recursive: true });
+    const referent = join(w.home, "referent.md"); writeFileSync(referent, "# private"); chmodSync(referent, 0o640);
+    const link = join(codexBase, "demo"); symlinkSync(referent, link);
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: true };
+    const crashed = await runCrash({ mode: "artifact", surface, scope: "user", request, killRenameTo: [link, canonicalPath(link)] });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    expect(readTrustedState(surface, "user").state.pending?.committedAt).toBeUndefined();
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const next = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "other", targets: ["claude-code"], approved: true, force: false });
+    expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+    expect(lstatSync(link).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(link)).toBe(referent);
+    expect(readFileSync(referent, "utf8")).toBe("# private");
+    expect(statSync(referent).mode & 0o777).toBe(0o640);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+  });
+
+  it("recovers a forced install over a symlinked skill directory after SIGKILL before cutover, leaving the referent untouched", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const claudeBase = join(w.home, ".claude", "skills");
+    mkdirSync(claudeBase, { recursive: true });
+    const external = join(w.home, "external-demo");
+    mkdirSync(external, { recursive: true });
+    writeFileSync(join(external, "SKILL.md"), "# external\n");
+    writeFileSync(join(external, "keep.txt"), "keep\n");
+    const dest = join(claudeBase, "demo");
+    symlinkSync(external, dest, "dir");
+    const request = { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: true };
+    const crashed = await runCrash({
+      mode: "artifact", surface, scope: "user", request,
+      killBeforeRenameFrom: [dest, join(canonicalPath(dirname(dest)), "demo")],
+    });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "user").state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    expect(pending.artifact).toMatchObject({ name: "demo", kind: "skill" });
+    expect(pending.entries).toHaveLength(1);
+    expect(pending.entries[0]!.after).toEqual({ kind: "dir", digest: expect.any(String) });
+    expect(existsSync(pending.entries[0]!.backupSlot!)).toBe(false);
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(dest)).toBe(external);
+    expect(readFileSync(join(external, "SKILL.md"), "utf8")).toBe("# external\n");
+    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const recovered = await installArtifact(adapters, surface, "user", request);
+    expect(recovered.code, recovered.lines.join("\n")).toBe(EXIT.clean);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(lstatSync(dest).isDirectory()).toBe(true);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(lstatSync(external).isDirectory()).toBe(true);
+    expect(readFileSync(join(external, "SKILL.md"), "utf8")).toBe("# external\n");
+    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(readdirSync(claudeBase).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+  });
+
+  it("recovers a forced remove of a symlinked skill directory after SIGKILL before cutover, leaving the referent untouched", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const claudeBase = join(w.home, ".claude", "skills");
+    const dest = join(claudeBase, "demo");
+    rmSync(dest, { recursive: true });
+    const external = join(w.home, "external-demo");
+    mkdirSync(external, { recursive: true });
+    writeFileSync(join(external, "SKILL.md"), "# external\n");
+    writeFileSync(join(external, "keep.txt"), "keep\n");
+    symlinkSync(external, dest, "dir");
+    const request = { name: "demo", approved: true, force: true };
+    const crashed = await runCrash({
+      mode: "remove", surface, scope: "user", request,
+      killBeforeRenameFrom: [dest, join(canonicalPath(dirname(dest)), "demo")],
+    });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "user").state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    expect(pending.artifact).toMatchObject({ name: "demo", kind: "skill" });
+    expect(pending.entries).toHaveLength(1);
+    expect(pending.entries[0]!.after).toEqual({ kind: "absent" });
+    expect(existsSync(pending.entries[0]!.backupSlot!)).toBe(false);
+    expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+    expect(readlinkSync(dest)).toBe(external);
+    expect(readFileSync(join(external, "SKILL.md"), "utf8")).toBe("# external\n");
+    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const recovered = await remove(adapters, surface, "user", request);
+    expect(recovered.code, recovered.lines.join("\n")).toBe(EXIT.clean);
+    const state = readTrustedState(surface, "user").state;
+    expect(state.pending).toBeUndefined();
+    expect(state.records).toEqual([]);
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toEqual([]);
+    expect(() => lstatSync(dest)).toThrow();
+    expect(lstatSync(external).isDirectory()).toBe(true);
+    expect(readFileSync(join(external, "SKILL.md"), "utf8")).toBe("# external\n");
+    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("keep\n");
+    expect(readdirSync(claudeBase).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+  });
+
+  it("canonicalizes shared-root skill records and slots for project ownership", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const state = readTrustedState(surface, "user").state;
+    expect(state.records[0]!.target).toBe(canonicalPath(join(w.root, ".agents", "skills", "demo")));
+    const removed = await remove(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const after = readTrustedState(surface, "user").state;
+    expect(after.records).toEqual([]);
+    expect(after.pending).toBeUndefined();
+  });
+
+  it("treats a project .installagents symlink to the absent user root as the shared root", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    mkdirSync(w.projectRoot, { recursive: true });
+    symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+    const installed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const state = readTrustedState(surface, "project");
+    expect(state.identity.shared).toBe(true);
+    expect(state.identity.authScope).toBe("user");
+    expect(state.path).toBe(canonicalPath(join(w.home, ".installagents", "state.json")));
+    expect(readdirSync(join(w.home, ".installagents", "keys"))).toEqual(["user.key"]);
+  });
+
+  it("keeps the pending transaction retryable when rollback cannot remove created parent directories", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    const crashed = await runCrash({ mode: "artifact", surface, scope: "project", request, killBeforeStage: true });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "project").state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    expect(pending.parentDirs.length).toBeGreaterThan(0);
+    expect(pending.parentDirs.every((dir) => dir.created)).toBe(true);
+    expect(unlockWriterLock(lockAt(w, "project")).cleared).toBe(true);
+    const signedBefore = readFileSync(stateAt(w, "project"), "utf8");
+    chmodSync(w.projectRoot, 0o555);
+    let failed: Awaited<ReturnType<typeof installArtifact>>;
+    try {
+      failed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "other", targets: ["cursor"], approved: true, force: false });
+    } finally { chmodSync(w.projectRoot, 0o755); }
+    expect(failed.code).toBe(EXIT.needsHuman);
+    expect(failed.lines.join("\n")).toContain("cleanup failed");
+    expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(signedBefore);
+    const kept = readTrustedState(surface, "project").state.pending;
+    expect(kept?.id).toBe(pending.id);
+    expect(kept?.committedAt).toBeUndefined();
+    expect(existsSync(join(w.projectRoot, ".agents"))).toBe(true);
+    const next = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "other", targets: ["cursor"], approved: true, force: false });
+    expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+    expect(readTrustedState(surface, "project").state.pending).toBeUndefined();
+    expect(existsSync(join(w.projectRoot, ".agents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".claude"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".cursor", "skills", "other", "SKILL.md"))).toBe(true);
+    const events = readJournal(surface, "project").events.filter((event) => event.tx === pending.id);
+    expect(events.map((event) => event.verb)).toEqual(["refusal"]);
+  });
+
+  it("finishes committed cleanup after SIGKILL during slot deletion without touching targets again", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const next = join(w.home, "next-skill"); mkdirSync(next, { recursive: true }); writeFileSync(join(next, "SKILL.md"), "# demo v2");
+    const crashed = await runCrash({ mode: "artifact", surface, scope: "user", request: { ...request, dir: next }, killRmSync: true });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const committed = readTrustedState(surface, "user").state;
+    const pending = committed.pending!;
+    expect(pending.committedAt).toBeDefined();
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["install"]);
+    const codexBase = join(w.home, ".agents", "skills"); const claudeBase = join(w.home, ".claude", "skills");
+    expect(readdirSync(codexBase).some((name) => name.includes(".installagents-tx-"))).toBe(false);
+    expect(readdirSync(claudeBase).some((name) => name.includes(".installagents-tx-"))).toBe(true);
+    for (const entry of pending.entries) expect(readFileSync(join(entry.target, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const nextSkill = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "other", targets: ["cursor"], approved: true, force: false });
+    expect(nextSkill.code, nextSkill.lines.join("\n")).toBe(EXIT.clean);
+    const recovered = readTrustedState(surface, "user").state;
+    expect(recovered.pending).toBeUndefined();
+    expect(recovered.records).toHaveLength(3);
+    for (const entry of pending.entries) expect(readFileSync(join(entry.target, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(readdirSync(claudeBase).filter((name) => name.includes(".installagents-tx-"))).toEqual([]);
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["install"]);
+  });
+
+  it("keeps untouched same-digest claims on a partial update and drops only the absent covered site on removal", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, approved: true };
+    const first = await installServer(adapters, surface, "project", { ...request, targets: ["codex", "claude-code"] });
+    expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
+    const partial = await installServer(adapters, surface, "project", { ...request, targets: ["codex"] });
+    expect(partial.code, partial.lines.join("\n")).toBe(EXIT.clean);
+    const statePath = stateAt(w, "project");
+    const mid = JSON.parse(readFileSync(statePath, "utf8")) as { serverClaims: { adapterId: string; siteFile: string }[] };
+    expect(mid.serverClaims.map((claim) => claim.adapterId).sort()).toEqual(["claude-code", "codex"]);
+    expect(mid.serverClaims.map((claim) => claim.siteFile)).toEqual(expect.arrayContaining([canonicalPath(join(w.root, ".codex", "config.toml")), canonicalPath(join(w.root, ".mcp.json"))]));
+    const lock = JSON.parse(readFileSync(lockAt(w, "user"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    expect(lock.entries[0]!.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    rmSync(join(w.root, ".mcp.json"));
+    const removed = await remove(adapters, surface, "project", { name: "srv", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const finalState = readTrustedState(surface, "project").state;
+    expect(finalState.serverClaims).toEqual([]);
+    expect(finalState.records).toEqual([]);
+    expect(finalState.pending).toBeUndefined();
+    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toEqual([]);
+  });
+
+  it("refuses removal when an existing covered config file lacks the claimed entry and leaves everything untouched", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64));
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, approved: true };
+    const installed = await installServer(adapters, surface, "project", { ...request, targets: ["codex", "claude-code"] });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const claude = join(w.root, ".mcp.json");
+    writeFileSync(claude, "{}\n");
+    const codexBefore = readFileSync(join(w.root, ".codex", "config.toml"), "utf8");
+    const stateBefore = readFileSync(stateAt(w, "project"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
+    const refused = await remove(adapters, surface, "project", { name: "srv", approved: true, force: true });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("not ours");
+    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).toBe(codexBefore);
+    expect(readFileSync(claude, "utf8")).toBe("{}\n");
+    expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+  });
+
+  it("does not report canonical shared-root pending slots as orphans in doctor", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    const firstTarget = join(w.root, ".agents", "skills", "demo");
+    const crashed = await runCrash({ mode: "artifact", surface, scope: "project", request, killRenameTo: [firstTarget, canonicalPath(firstTarget)] });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    expect(readTrustedState(surface, "user").state.pending).toBeDefined();
+    const report = diagnose(adapters, surface, readRoots(surface), "all");
+    const text = report.lines.join("\n");
+    expect(text).toContain("pending");
+    expect(text).not.toContain("orphan tx slot");
+  });
+
+  it("previews and executes a skill update across every recorded target with plan binding and journal verb update", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const initial = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    const installed = await installArtifact(adapters, surface, "user", initial);
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const before = readTrustedState(surface, "user").state.records[0]!.digest;
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
+    const preview = await planUpdate(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: false });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    expect(preview.plan?.verb).toBe("update");
+    expect(preview.plan?.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    expect(preview.lines.join("\n")).toContain("plan digest ");
+    expect(preview.update).toEqual({ name: "demo", from: before, to: preview.update!.to, unchanged: false });
+    expect(preview.update!.to).not.toBe(before);
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
+    const stale = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: true, expectedPlanDigest: "0".repeat(64) });
+    expect(stale.code).toBe(EXIT.needsHuman);
+    expect(stale.lines.join("\n")).toContain("plan changed since it was previewed");
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    const applied = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: true, expectedPlanDigest: preview.plan!.planDigest });
+    expect(applied.code, applied.lines.join("\n")).toBe(EXIT.clean);
+    expect(applied.update).toEqual({ name: "demo", from: before, to: preview.update!.to, unchanged: false });
+    expect(applied.lines.join("\n")).toContain("updated demo → codex,claude-code");
+    for (const dir of [join(w.home, ".agents", "skills", "demo"), join(w.home, ".claude", "skills", "demo")]) {
+      expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("# demo v2");
+    }
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries[0].targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    const firstEvent = readJournal(surface, "user").events.at(-1)!;
+    expect(firstEvent.verb).toBe("update");
+    expect(firstEvent.name).toBe("demo");
+    expect(firstEvent.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    const afterFirst = readTrustedState(surface, "user").state;
+    expect(afterFirst.pending).toBeUndefined();
+    expect(afterFirst.records).toHaveLength(2);
+    for (const record of afterFirst.records) expect(record.digest).toBe(preview.update!.to);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v3");
+    const subset = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["codex"], approved: true });
+    expect(subset.code, subset.lines.join("\n")).toBe(EXIT.clean);
+    expect(subset.lines.join("\n")).toContain("updated demo → codex,claude-code");
+    for (const dir of [join(w.home, ".agents", "skills", "demo"), join(w.home, ".claude", "skills", "demo")]) {
+      expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("# demo v3");
+    }
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries[0].targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    expect(readJournal(surface, "user").events.at(-1)!.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+    expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
+  });
+
+  it("updates a shared-root mcp_server manifest additively while retaining claims, journals update, and keeps unchanged reruns read-only", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64), ["-e", "1"]);
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true };
+    const installed = await installServer(adapters, surface, "user", request);
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const before = readTrustedState(surface, "user").state.serverClaims![0]!.artifactDigest;
+    serverSource(w, "srv", "b".repeat(64), ["-e", "2"]);
+    const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
+    const preview = await planUpdate(adapters, surface, "user", { name: "srv", targets: ["claude-code"], approved: false });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    expect(preview.plan?.verb).toBe("update");
+    expect(preview.plan?.kind).toBe("mcp_server");
+    expect(preview.plan?.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    expect(preview.update).toEqual({ name: "srv", from: before, to: preview.update!.to, unchanged: false });
+    expect(preview.update!.to).not.toBe(before);
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).toContain("\"1\"");
+    expect(existsSync(join(w.root, ".claude.json"))).toBe(false);
+    const applied = await updateArtifact(adapters, surface, "user", { name: "srv", targets: ["claude-code"], approved: true, expectedPlanDigest: preview.plan!.planDigest });
+    expect(applied.code, applied.lines.join("\n")).toBe(EXIT.clean);
+    expect(applied.update).toEqual({ name: "srv", from: before, to: preview.update!.to, unchanged: false });
+    const stateV2 = readTrustedState(surface, "user").state;
+    expect(stateV2.pending).toBeUndefined();
+    expect(stateV2.serverClaims!.map((claim) => claim.adapterId).sort()).toEqual(["claude-code", "codex"]);
+    for (const claim of stateV2.serverClaims!) expect(claim.artifactDigest).toBe(preview.update!.to);
+    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).toContain("\"2\"");
+    expect(readFileSync(join(w.root, ".claude.json"), "utf8")).toContain("\"2\"");
+    expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries[0].targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    const event = readJournal(surface, "user").events.at(-1)!;
+    expect(event.verb).toBe("update");
+    expect(event.name).toBe("srv");
+    expect(event.targets.slice().sort()).toEqual(["claude-code", "codex"]);
+    const stateRaw = readFileSync(stateAt(w, "user"), "utf8");
+    const lockRaw = readFileSync(lockAt(w, "user"), "utf8");
+    const events = readJournal(surface, "user").events.length;
+    const codexRaw = readFileSync(join(w.root, ".codex", "config.toml"), "utf8");
+    const claudeRaw = readFileSync(join(w.root, ".claude.json"), "utf8");
+    const unchanged = await updateArtifact(adapters, surface, "user", { name: "srv", targets: ["codex"], approved: true });
+    expect(unchanged.code, unchanged.lines.join("\n")).toBe(EXIT.clean);
+    expect(unchanged.update).toEqual({ name: "srv", from: preview.update!.to, to: preview.update!.to, unchanged: true });
+    expect(unchanged.lines.join("\n")).toContain("unchanged srv");
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateRaw);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockRaw);
+    expect(readJournal(surface, "user").events).toHaveLength(events);
+    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).toBe(codexRaw);
+    expect(readFileSync(join(w.root, ".claude.json"), "utf8")).toBe(claudeRaw);
+    const unchangedPreview = await planUpdate(adapters, surface, "user", { name: "srv", targets: ["claude-code"], approved: false });
+    expect(unchangedPreview.code, unchangedPreview.lines.join("\n")).toBe(EXIT.clean);
+    expect(unchangedPreview.plan).toBeUndefined();
+    expect(unchangedPreview.update?.unchanged).toBe(true);
+  });
+
+  it("refuses invalid update targets, kind transitions, and untrusted project state before mutation", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const initial = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    const installed = await installArtifact(adapters, surface, "user", initial);
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
+    const unknown = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["nope"], approved: true });
+    expect(unknown.code).toBe(EXIT.needsHuman);
+    expect(unknown.lines.join("\n")).toContain("unknown harness: nope");
+    const duplicate = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["codex", "codex"], approved: true });
+    expect(duplicate.code).toBe(EXIT.needsHuman);
+    expect(duplicate.lines.join("\n")).toContain("duplicate target: codex");
+    const empty = await updateArtifact(adapters, surface, "user", { name: "demo", targets: [], approved: true });
+    expect(empty.code).toBe(EXIT.needsHuman);
+    expect(empty.lines.join("\n")).toContain("at least one harness target");
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "demo", source: { kind: "local", ref: w.skill }, digest: "a".repeat(64), targets: ["codex"], provenance: { source: w.skill }, server: { command: "node", args: ["-e", "1"] } }));
+    const transition = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: true });
+    expect(transition.code).toBe(EXIT.conflict);
+    expect(transition.lines.join("\n")).toContain("already installed as a skill");
+    expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    const projSkill = join(w.home, "proj");
+    mkdirSync(projSkill, { recursive: true });
+    writeFileSync(join(projSkill, "SKILL.md"), "# proj");
+    const projectInstall = await installArtifact(adapters, surface, "project", { dir: projSkill, name: "pskill", targets: ["codex"], approved: true, force: false });
+    expect(projectInstall.code, projectInstall.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(projSkill, "SKILL.md"), "# proj v2");
+    const projectStatePath = stateAt(w, "project");
+    const projectLock = lockAt(w, "project");
+    const tampered = JSON.parse(readFileSync(projectStatePath, "utf8")) as { auth?: unknown };
+    delete tampered.auth;
+    const unsigned = JSON.stringify(tampered);
+    writeFileSync(projectStatePath, unsigned);
+    const projectLockBefore = readFileSync(projectLock, "utf8");
+    const refused = await updateArtifact(adapters, surface, "project", { name: "pskill", approved: true, force: true });
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).not.toBe("");
+    expect(readFileSync(projectStatePath, "utf8")).toBe(unsigned);
+    expect(readFileSync(projectLock, "utf8")).toBe(projectLockBefore);
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", "pskill", "SKILL.md"), "utf8")).toBe("# proj");
+  });
+
+  it("rolls back a SIGKILL-interrupted update through recoverPendingUnderLock under a caller-held lock and retries with verb update", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    const installed = await installArtifact(adapters, surface, "user", request);
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const crashed = await runCrash({ mode: "update", surface, scope: "user", request: { name: "demo", targets: ["claude-code"], approved: true, force: false }, killAfterStage: 1 });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    const pending = readTrustedState(surface, "user").state.pending!;
+    expect(pending.verb).toBe("update");
+    expect(pending.committedAt).toBeUndefined();
+    const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
+    const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
+    const blocked = await installArtifact(adapters, surface, "user", { ...request, dir: w.home, name: "other", targets: ["cursor"] });
+    expect(blocked.code).toBe(EXIT.needsHuman);
+    expect(blocked.lines.join("\n")).toContain("unlock");
+    expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);
+    expect(readFileSync(lockAt(w, "user"), "utf8")).toBe(lockBefore);
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    await withWriterLock(lockAt(w, "user"), async () => {
+      await recoverPendingUnderLock(adapters, surface, "user");
+    }, { scope: "user" });
+    const recovered = readTrustedState(surface, "user").state;
+    expect(recovered.pending).toBeUndefined();
+    for (const dir of [join(w.home, ".agents", "skills", "demo"), join(w.home, ".claude", "skills", "demo")]) {
+      expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("# demo");
+    }
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["refusal"]);
+    const absentHome = join(w.home, "never-created");
+    const absent = { home: absentHome, projectRoot: join(w.home, "never-project") };
+    await recoverPendingUnderLock(adapters, absent, "user");
+    await recoverPendingUnderLock(adapters, absent, "project");
+    expect(existsSync(join(absentHome, ".installagents"))).toBe(false);
+    expect(existsSync(join(absent.projectRoot, ".installagents"))).toBe(false);
+    const retried = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: true, force: false });
+    expect(retried.code, retried.lines.join("\n")).toBe(EXIT.clean);
+    expect(retried.update?.unchanged).toBe(false);
+    for (const dir of [join(w.home, ".agents", "skills", "demo"), join(w.home, ".claude", "skills", "demo")]) {
+      expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("# demo v2");
+    }
+    expect(readJournal(surface, "user").events.filter((event) => event.tx === pending.id).map((event) => event.verb)).toEqual(["refusal"]);
+    expect(readJournal(surface, "user").events.at(-1)!.verb).toBe("update");
+  });
+
+  it("removes only the requested shared-root server target and preserves every other claim, config, lock and replay record", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = serverSource(w, "srv", "a".repeat(64), ["-e", "1"]);
+    const installed = await installServer(adapters, surface, "project", {
+      name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["codex", "cursor"], approved: true, force: false,
+    });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const codexPath = join(w.root, ".codex", "config.toml");
+    const cursorPath = join(w.root, ".cursor", "mcp.json");
+    const before = readTrustedState(surface, "project").state;
+    const digest = before.serverClaims![0]!.artifactDigest;
+    const metaPath = join(w.root, ".installagents", "store", "meta", digest + ".json");
+    expect(before.serverClaims?.map((claim) => claim.adapterId)).toEqual(["codex", "cursor"]);
+    const cursorClaim = before.serverClaims!.find((claim) => claim.adapterId === "cursor")!;
+    const cursorBytes = readFileSync(cursorPath, "utf8");
+    const stateRaw = readFileSync(stateAt(w, "project"), "utf8");
+    const lockRaw = readFileSync(lockAt(w, "project"), "utf8");
+    expect(existsSync(metaPath)).toBe(true);
+
+    const preview = await remove(adapters, surface, "project", { name: "srv", targets: ["codex"], approved: true, force: false, planOnly: true });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    expect(preview.plan?.targets).toEqual(["codex"]);
+    expect(preview.plan?.destinations).toHaveLength(1);
+    expect(canonicalPath(preview.plan!.destinations[0]!)).toBe(canonicalPath(codexPath));
+    expect(preview.plan?.replacements.map((replacement) => replacement.adapterId)).toEqual(["codex"]);
+    const cursorPreview = await remove(adapters, surface, "project", { name: "srv", targets: ["cursor"], approved: true, force: false, planOnly: true });
+    expect(cursorPreview.code, cursorPreview.lines.join("\n")).toBe(EXIT.clean);
+    expect(cursorPreview.plan?.targets).toEqual(["cursor"]);
+    expect(cursorPreview.plan?.destinations).toHaveLength(1);
+    expect(canonicalPath(cursorPreview.plan!.destinations[0]!)).toBe(canonicalPath(cursorPath));
+    expect(cursorPreview.plan?.planDigest).not.toBe(preview.plan!.planDigest);
+    expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateRaw);
+    expect(readFileSync(lockAt(w, "project"), "utf8")).toBe(lockRaw);
+    expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+
+    const stale = await remove(adapters, surface, "project", {
+      name: "srv", targets: ["codex"], approved: true, force: false, expectedPlanDigest: "0".repeat(64),
+    });
+    expect(stale.code, stale.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(stale.lines.join("\n")).toContain("plan changed");
+    expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateRaw);
+    expect(readFileSync(lockAt(w, "project"), "utf8")).toBe(lockRaw);
+    expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+
+    const removed = await remove(adapters, surface, "project", {
+      name: "srv", targets: ["codex"], approved: true, force: false, expectedPlanDigest: preview.plan!.planDigest,
+    });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(codexPath, "utf8")).not.toContain("srv");
+    expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+    const after = readTrustedState(surface, "project").state;
+    expect(after.serverClaims).toEqual([cursorClaim]);
+    expect(after.auth).toBeDefined();
+    expect(after.pending).toBeUndefined();
+    const lockAfter = JSON.parse(readFileSync(lockAt(w, "project"), "utf8")) as { entries: { name: string; kind: string; digest: string; targets: string[] }[] };
+    expect(lockAfter.entries).toHaveLength(1);
+    expect(lockAfter.entries[0]).toMatchObject({ name: "srv", kind: "mcp_server", digest, targets: ["cursor"] });
+    expect(existsSync(metaPath)).toBe(true);
+    const journalEvent = readJournal(surface, "project").events.at(-1)!;
+    expect(journalEvent).toMatchObject({ verb: "remove", name: "srv", targets: ["codex"] });
+
+    const rest = await remove(adapters, surface, "project", { name: "srv", targets: ["cursor"], approved: true, force: false });
+    expect(rest.code, rest.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(cursorPath, "utf8")).not.toContain("srv");
+    const cleared = JSON.parse(readFileSync(stateAt(w, "project"), "utf8")) as UserState;
+    expect(cleared.serverClaims).toEqual([]);
+    expect(cleared.records).toEqual([]);
+    expect(cleared.auth).toBeDefined();
+    expect(cleared.pending).toBeUndefined();
+    const lockCleared = JSON.parse(readFileSync(lockAt(w, "project"), "utf8")) as { entries: unknown[] };
+    expect(lockCleared.entries).toEqual([]);
+  });
+
+  it("refuses a shared-root removal whose requested target has no covered claim before changing any other site", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const digest = "b".repeat(64);
+    const dir = serverSource(w, "srv", digest, ["-e", "2"]);
+    const installed = await installServer(adapters, surface, "project", {
+      name: "srv", dir, server: { command: "node", args: ["-e", "2"] }, targets: ["codex", "cursor"], approved: true, force: false,
+    });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const codexPath = join(w.root, ".codex", "config.toml");
+    const cursorPath = join(w.root, ".cursor", "mcp.json");
+    const trusted = readTrustedState(surface, "project");
+    const codexClaim = trusted.state.serverClaims!.find((claim) => claim.adapterId === "codex")!;
+    writeTrustedState(surface, "project", { ...trusted.state, serverClaims: [codexClaim] });
+    const stateRaw = readFileSync(stateAt(w, "project"), "utf8");
+    const lockRaw = readFileSync(lockAt(w, "project"), "utf8");
+    const codexBytes = readFileSync(codexPath, "utf8");
+    const cursorBytes = readFileSync(cursorPath, "utf8");
+    for (const planOnly of [true, false]) {
+      const refused = await remove(adapters, surface, "project", { name: "srv", targets: ["cursor"], approved: true, force: false, planOnly });
+      const out = refused.lines.join("\n");
+      expect(refused.code, out).toBe(EXIT.needsHuman);
+      expect(out).toContain("shared root claim conflict");
+      expect(out).toContain("cursor");
+      expect(refused.plan).toBeUndefined();
+      expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateRaw);
+      expect(readFileSync(lockAt(w, "project"), "utf8")).toBe(lockRaw);
+      expect(readFileSync(codexPath, "utf8")).toBe(codexBytes);
+      expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
+    }
+    expect(readTrustedState(surface, "project").state.serverClaims).toEqual([codexClaim]);
+  });
+});
+
+
+describe("doctor store usage and pruneable report (Stage 5 C4)", () => {
+  const storeFiles = (store: string): string[] => {
+    const list = (sub: string): string[] => existsSync(join(store, sub)) ? readdirSync(join(store, sub)).sort() : [];
+    return [
+      ...list("meta").filter((name) => name.endsWith(".json")).map((name) => join(store, "meta", name)),
+      ...list("trees").map((name) => join(store, "trees", name)),
+      ...list("blobs").map((name) => join(store, "blobs", name)),
+    ];
+  };
+  const snapshot = (store: string) => storeFiles(store).map((path) => {
+    const info = statSync(path);
+    return { path, size: info.size, ino: info.ino, mtimeMs: info.mtimeMs };
+  });
+  const installDemo = async (w: ReturnType<typeof world>) => {
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    return { surface, store: join(w.home, ".installagents", "store"), digest: lock.entries[0]!.digest };
+  };
+
+  it("reports exact store bytes and zero pruneable files for a healthy store without writing anything", async () => {
+    const w = world();
+    const { surface, store } = await installDemo(w);
+    const before = snapshot(store);
+    const total = before.reduce((sum, file) => sum + file.size, 0);
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(answer.code, out).toBe(EXIT.clean);
+    expect(out).toContain(`store (user): ${total} bytes, 0 pruneable files (0 bytes)`);
+    expect(out).toContain("nothing to repair");
+    expect(snapshot(store)).toEqual(before);
+  });
+
+  it("counts orphan meta, tree and blob bytes as pruneable and does not delete or rewrite them", async () => {
+    const w = world();
+    const { surface, store } = await installDemo(w);
+    const orphanMeta = join(store, "meta", "b".repeat(64) + ".json");
+    const orphanTree = join(store, "trees", "c".repeat(64));
+    const orphanBlob = join(store, "blobs", "d".repeat(64));
+    writeFileSync(orphanMeta, JSON.stringify({ format: "absent", evidence: "orphan" }));
+    writeFileSync(orphanTree, "[]");
+    writeFileSync(orphanBlob, "orphan blob bytes");
+    const before = snapshot(store);
+    const total = before.reduce((sum, file) => sum + file.size, 0);
+    const pruneable = [orphanMeta, orphanTree, orphanBlob].reduce((sum, path) => sum + statSync(path).size, 0);
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(answer.code, out).toBe(EXIT.clean);
+    expect(out).toContain(`store (user): ${total} bytes, 3 pruneable files (${pruneable} bytes)`);
+    expect(snapshot(store)).toEqual(before);
+  });
+
+  it("keeps blobs out of the pruneable count when a lock names an unreadable tree record", async () => {
+    const w = world();
+    const { surface, store, digest } = await installDemo(w);
+    rmSync(join(store, "trees", digest));
+    const orphanMeta = join(store, "meta", "e".repeat(64) + ".json");
+    const orphanTree = join(store, "trees", "f".repeat(64));
+    const orphanBlob = join(store, "blobs", "1".repeat(64));
+    writeFileSync(orphanMeta, "{}");
+    writeFileSync(orphanTree, "[]");
+    writeFileSync(orphanBlob, "kept because the lock is unreplayable");
+    const before = snapshot(store);
+    const total = before.reduce((sum, file) => sum + file.size, 0);
+    const pruneable = statSync(orphanMeta).size + statSync(orphanTree).size;
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain(`store (user): ${total} bytes, 2 pruneable files (${pruneable} bytes)`);
+    expect(out).not.toContain(String(pruneable + statSync(orphanBlob).size));
+    expect(snapshot(store)).toEqual(before);
+  });
+
+  it("reports one store line for a shared root", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const answer = diagnose(adapters, surface, readRoots(surface), "all");
+    const storeLines = answer.lines.filter((line) => line.startsWith("store ("));
+    expect(storeLines, answer.lines.join("\n")).toHaveLength(1);
+    expect(storeLines[0]).toMatch(/^store \(user\): \d+ bytes, 0 pruneable files \(0 bytes\)$/);
+  });
+});
+
+describe("legacy grant files", () => {
+  const legacyGrant = (sources: string[], projectRoot: string | null): string => JSON.stringify({
+    version: 1, sources, targets: ["codex"], operations: ["install", "update", "repair", "remove", "prune"],
+    expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot,
+  }, null, 2) + "\n";
+
+  it("never treats a user or project grant.json as approval and never deletes it", async () => {
+    const w = world();
+    const userState = join(w.home, ".installagents");
+    const projectsDir = join(userState, "projects");
+    mkdirSync(projectsDir, { recursive: true });
+    mkdirSync(w.projectRoot, { recursive: true });
+    const surface = { home: canonical(w.home), projectRoot: canonical(w.projectRoot) };
+    const userGrantPath = join(userState, "grant.json");
+    const projectKey = createHash("sha256").update(canonical(w.projectRoot)).digest("hex").slice(0, 12);
+    const projectFileName = `${projectKey}.json`;
+    const projectGrantPath = join(projectsDir, projectFileName);
+    const userGrant = legacyGrant([canonical(w.skill), canonical(w.home)], null);
+    const projectGrant = legacyGrant([canonical(w.skill), canonical(w.projectRoot), canonical(w.home)], canonical(w.projectRoot));
+    writeFileSync(userGrantPath, userGrant);
+    writeFileSync(projectGrantPath, projectGrant);
+    const legacyBefore = { user: readFileSync(userGrantPath, "utf8"), project: readFileSync(projectGrantPath, "utf8"), projects: readdirSync(projectsDir) };
+    const expectInert = () => expect({ user: readFileSync(userGrantPath, "utf8"), project: readFileSync(projectGrantPath, "utf8"), projects: readdirSync(projectsDir) }).toEqual(legacyBefore);
+    expect(legacyBefore.projects).toEqual([projectFileName]);
+
+    const userDest = join(w.home, ".agents", "skills", "demo");
+    const projectDest = join(w.projectRoot, ".agents", "skills", "demo");
+    const refusedUser = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: false, force: false });
+    expect(refusedUser.code).toBe(EXIT.needsHuman);
+    expect(refusedUser.lines.join("\n")).toContain("nothing was written");
+    expect(refusedUser.lines.join("\n")).not.toContain("authorised by grant");
+    expect(existsSync(userDest)).toBe(false);
+    expectInert();
+    const refusedProject = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: false, force: false });
+    expect(refusedProject.code).toBe(EXIT.needsHuman);
+    expect(refusedProject.lines.join("\n")).toContain("nothing was written");
+    expect(refusedProject.lines.join("\n")).not.toContain("authorised by grant");
+    expect(existsSync(projectDest)).toBe(false);
+    expectInert();
+
+    const installedUser = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installedUser.code, installedUser.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(userDest)).toBe(true);
+    expect(installedUser.lines.join("\n")).not.toContain("authorised by grant");
+    expectInert();
+    const installedProject = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installedProject.code, installedProject.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(projectDest)).toBe(true);
+    expect(installedProject.lines.join("\n")).not.toContain("authorised by grant");
+    expectInert();
+
+    const diagnosed = diagnose(adapters, surface, readRoots(surface), "all");
+    expect(diagnosed.code, diagnosed.lines.join("\n")).toBe(EXIT.clean);
+    expect(diagnosed.lines.join("\n")).not.toMatch(/grant/i);
+    expectInert();
+    const listed = list(adapters, surface, readRoots(surface), "all");
+    expect(listed.code).toBe(EXIT.clean);
+    expect(listed.lines.join("\n")).not.toMatch(/grant/i);
+    expectInert();
+
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(userDest)).toBe(false);
+    expect(removed.lines.join("\n")).not.toContain("authorised by grant");
+    expectInert();
+    expect(readdirSync(userState).filter((name) => /grant/i.test(name))).toEqual(["grant.json"]);
+    expect(readdirSync(projectsDir)).toEqual([projectFileName]);
+    expect(existsSync(join(w.projectRoot, ".installagents", "grant.json"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".installagents", "projects"))).toBe(false);
+  });
+
+  it("creates no grant files on approved writes, diagnose or list", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot, { recursive: true });
+    const surface = { home: canonical(w.home), projectRoot: canonical(w.projectRoot) };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await remove(adapters, surface, "user", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect(diagnose(adapters, surface, readRoots(surface), "all").code).toBe(EXIT.clean);
+    expect(list(adapters, surface, readRoots(surface), "all").code).toBe(EXIT.clean);
+    const tree = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+      entry.isDirectory() ? [`${entry.name}/`, ...tree(join(dir, entry.name)).map((child) => `${entry.name}/${child}`)] : [entry.name]);
+    const userState = join(w.home, ".installagents");
+    const projectState = join(w.projectRoot, ".installagents");
+    expect(existsSync(userState)).toBe(true);
+    expect(existsSync(projectState)).toBe(true);
+    const names = [...tree(userState), ...tree(projectState)];
+    expect(names.length).toBeGreaterThan(0);
+    expect(names.filter((name) => /(^|\/)grant\.json$/.test(name))).toEqual([]);
+    expect(names.filter((name) => /(^|\/)projects(\/|$)/.test(name))).toEqual([]);
   });
 });

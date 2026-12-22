@@ -1,7 +1,7 @@
-import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import type { Dirent, Stats } from "node:fs";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
@@ -11,12 +11,47 @@ export type TreeRecord = { path: string; mode: "file" | "symlink"; digest?: Dige
 
 const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest("hex");
 
+// Tree buffers are treated as immutable, so the same bytes read once are hashed once per process.
+const contentDigests = new WeakMap<Uint8Array, Digest>();
+const contentDigest = (b: Uint8Array): Digest => {
+  let d = contentDigests.get(b);
+  if (d === undefined) { d = sha256(b); contentDigests.set(b, d); }
+  return d;
+};
+
 /**
  * A store file that exists but cannot be trusted. Every other damaged-record path in the tree answers with a
  * named error (`RecordError` in `state.ts`, `LockError` in `lock.ts`, `ManifestError` in `manifest.ts`); a raw
  * `SyntaxError` out of a public verb is the one shape that leaves a person with nothing to act on.
  */
 export class StoreError extends Error {}
+
+/** A tree that is larger than the ceiling of bytes a reader will spend on it (D-38, D6). */
+export class TreeTooLargeError extends StoreError {}
+
+const LOWER_HEX_64 = /^[0-9a-f]{64}$/;
+
+/** The one digest shape the store names files by: 64 lowercase hex. */
+export function assertDigest(digest: string, what = "digest"): void {
+  if (typeof digest !== "string" || !LOWER_HEX_64.test(digest)) {
+    throw new StoreError(`refused: ${what} ${JSON.stringify(digest)} is not 64 lowercase hex`);
+  }
+}
+
+/** Every store path is built from named segments under its resolved root, never from a caller-supplied path. */
+export function storePath(root: string, ...parts: string[]): string {
+  for (const part of parts) {
+    if (typeof part !== "string" || part.length === 0 || part === "." || part === ".." || /[/\\\u0000]/.test(part)) {
+      throw new StoreError(`refused: ${JSON.stringify(part)} is not a store path segment`);
+    }
+  }
+  const base = resolve(root);
+  const full = resolve(base, ...parts);
+  if (full !== base && !full.startsWith(base.endsWith(sep) ? base : base + sep)) {
+    throw new StoreError(`refused: the store path ${full} leaves the store root ${base}`);
+  }
+  return full;
+}
 
 /**
  * The most any verb will read from a tree before refusing (D-38). One home, because three readers need the
@@ -79,7 +114,7 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
         // writer that may never come — the size the ceiling reads is 0 (S1.10).
         assertRegularFile(p, "tree entry");
         const size = stats.size;
-        if (total + size > ceiling) throw new StoreError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
+        if (total + size > ceiling) throw new TreeTooLargeError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
         let content: Uint8Array;
         try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }
         total += content.length;
@@ -92,10 +127,47 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
 }
 
 /**
+ * Prove a tree is readable and within its ceiling without reading file bytes or hashing anything.
+ * Matrix rows for a directory no lock owns need that proof, and nothing else.
+ */
+export function assertTreeReadable(dir: string, ceiling = Infinity): void {
+  let total = 0;
+  const fail = (path: string, error: unknown): never => {
+    const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
+    throw new StoreError(`cannot read ${path} in the tree at ${dir}: ${cause}`);
+  };
+  const walk = (current: string): void => {
+    const here = relative(dir, current) || ".";
+    const entries = ((): Dirent[] => {
+      try { return readdirSync(current, { withFileTypes: true }); } catch (error) { return fail(here, error); }
+    })();
+    for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const p = join(current, entry.name);
+      const path = relative(dir, p);
+      if (entry.isDirectory()) walk(p);
+      else if (entry.isSymbolicLink()) {
+        try { readlinkSync(p); } catch (error) { fail(path, error); }
+      } else {
+        let stats: Stats;
+        try { stats = statSync(p); } catch (error) { fail(path, error); return; }
+        assertRegularFile(p, "tree entry");
+        if (total + stats.size > ceiling) throw new TreeTooLargeError(`cannot read the tree at ${dir}: it is larger than ${Math.round(ceiling / (1024 * 1024))} MB, and nothing was read past ${path}`);
+        total += stats.size;
+      }
+    }
+  };
+  walk(dir);
+}
+
+/**
  * The owner fingerprint (D-79): whether the destination may be replaced without --force when the
  * record is the only proof of ownership, a committed record whose digest still matches the bytes
  * on disk, or bytes that are already the ones about to be written. The disk is read here, never
  * trusted from a caller, so a record naming bytes somebody else wrote grants nothing.
+ *
+ * D6: lstat comes first. A symlink or regular file is classified without following or reading it;
+ * force may replace dir, file and symlink, never a FIFO, socket or device, and never an unreadable
+ * or over-ceiling destination without force.
  */
 export function canReplaceWithoutForce(
   recordDigest: string | null,
@@ -110,13 +182,19 @@ export function canReplaceWithoutForce(
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
     if (cause === "ENOENT" || cause === "ENOTDIR") return { ok: true, lines: [] };
-    if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
-    return { ok: false, lines: [`refused: ${dest} cannot be read, so the hub cannot prove it is ours: cannot check ${dest}: ${cause}; pass --force to replace it anyway`] };
+    return { ok: false, lines: [`refused: ${dest} cannot be checked: cannot check ${dest}: ${cause}`] };
   }
   if (!stats) return { ok: true, lines: [] };
   if (stats.isSymbolicLink()) {
     if (force) return { ok: true, lines: [`replacing ${dest}: it is a symbolic link, and the hub cannot put it back`] };
     return { ok: false, lines: [`refused: ${dest} is a symbolic link, and the hub cannot prove it is its own; pass --force to replace it, or move it aside`] };
+  }
+  if (stats.isFile()) {
+    if (force) return { ok: true, lines: [`replacing ${dest}: 1 file(s), and the hub cannot put them back`] };
+    return { ok: false, lines: [`refused: ${dest} is a file, and the hub cannot prove it is its own; pass --force to replace it, or move it aside`] };
+  }
+  if (!stats.isDirectory()) {
+    return { ok: false, lines: [`refused: ${dest} is a ${specialKind(stats)}, and the hub will not replace it, even with --force`] };
   }
   let present: TreeFile[];
   try {
@@ -125,8 +203,9 @@ export function canReplaceWithoutForce(
     // D-97: an unreadable destination is not an absent one.
     if (!(error instanceof StoreError)) throw error;
     const cause = error.message;
-    if (/it is larger than/.test(cause)) {
-      return { ok: true, lines: [`replacing ${dest}: it could not be read whole (${cause})`] };
+    if (error instanceof TreeTooLargeError) {
+      if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read whole (${cause})`] };
+      return { ok: false, lines: [`refused: ${dest} cannot be read whole (${cause}); pass --force to replace it anyway`] };
     }
     if (force) return { ok: true, lines: [`replacing ${dest}: it could not be read, and the hub cannot put it back`] };
     return {
@@ -153,9 +232,30 @@ export function canReplaceWithoutForce(
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map((f) => `${f.path}\u0000${f.mode}\u0000${f.mode === "symlink" ? (f.target ?? "") : sha256(f.content ?? new Uint8Array())}\n`)
+    .map((f) => `${f.path}\u0000${f.mode}\u0000${f.mode === "symlink" ? (f.target ?? "") : contentDigest(f.content ?? new Uint8Array())}\n`)
     .join("");
   return sha256(new TextEncoder().encode(lines));
+}
+
+/** The digest of a replay record, over the content digests already computed for its blobs. */
+function treeDigestOf(record: TreeRecord): Digest {
+  const lines = [...record]
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+    .map((f) => `${f.path}\u0000${f.mode}\u0000${f.mode === "symlink" ? (f.target ?? "") : (f.digest ?? "")}\n`)
+    .join("");
+  return sha256(new TextEncoder().encode(lines));
+}
+
+/** Hash an open existing blob in fixed memory; never hold a second copy of its bytes. */
+function streamDigest(fd: number): Digest {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(1024 * 1024);
+  for (;;) {
+    const n = readSync(fd, buffer, 0, buffer.length, null);
+    if (n === 0) break;
+    hash.update(buffer.subarray(0, n));
+  }
+  return hash.digest("hex");
 }
 
 /**
@@ -163,7 +263,8 @@ export function treeDigest(files: TreeFile[]): Digest {
  * looks must not create `blobs/` and `trees/` in someone's home, and both readers know only roots.
  */
 export function readMeta(root: string, digest: Digest): Metadata | null {
-  const path = join(root, "meta", `${digest}.json`);
+  assertDigest(digest, "metadata digest");
+  const path = storePath(root, "meta", `${digest}.json`);
   try {
     return JSON.parse(readFileSync(path, "utf8")) as Metadata;
   } catch (error) {
@@ -196,7 +297,8 @@ function brokenRule(entry: TreeRecord[number], index: number): string | null {
 
 /** The replay record at `trees/<digest>`, read without opening a `Store` (which creates directories). */
 export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | null {
-  const path = join(root, "trees", digest);
+  assertDigest(digest, "tree digest");
+  const path = storePath(root, "trees", digest);
   try {
     const record = JSON.parse(readFileSync(path, "utf8")) as TreeRecord;
     // A record from before the per-file digests existed, or a damaged one, cannot be replayed.
@@ -218,7 +320,8 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
 }
 
 export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
-  const path = join(root, "blobs", digest);
+  assertDigest(digest, "blob digest");
+  const path = storePath(root, "blobs", digest);
   try {
     assertRegularFile(path);
     return new Uint8Array(readFileSync(path));
@@ -301,9 +404,10 @@ export function assertNoLink(path: string, what = "a service file the hub writes
  * only a directory this call creates is chmodded (S1.4).
  */
 export function privateDir(dir: string): void {
-  const created = !existsSync(dir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (created) chmodSync(dir, 0o700);   // a directory that already exists is the person's, not a default to correct
+  // Tighten group/other bits an older hub or permissive umask left, but never reopen a directory its owner closed (S1.4).
+  const mode = lstatSync(dir).mode & 0o777;
+  if ((mode & 0o077) !== 0) chmodSync(dir, mode & ~0o077);
 }
 
 /**
@@ -312,8 +416,44 @@ export function privateDir(dir: string): void {
  * overwritten on every write (S1.4).
  */
 export function privateFile(path: string): void {
-  if ((statSync(path).mode & 0o777) & 0o077) chmodSync(path, 0o600);
+  if ((statSync(path).mode & 0o777) !== 0o600) chmodSync(path, 0o600);
 }
+
+/**
+ * A hub-private or staged write: unique sibling temp created 0600 with O_EXCL|O_NOFOLLOW, flushed,
+ * chmodded to the destination mode before the rename, and the parent directory flushed after it.
+ * Existing parent directories keep their mode; missing ones are born 0700 (D5).
+ */
+export function writePrivateAtomic(path: string, data: string | Uint8Array, mode: number = 0o600): void {
+  assertNoLink(path);
+  const dir = dirname(resolve(path));
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tmp = join(dir, `.installagents-tmp-${randomUUID()}`);
+  let fd: number | null = null;
+  try {
+    fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | constants.O_WRONLY, 0o600);
+    writeFileSync(fd, data);
+    fchmodSync(fd, mode & 0o777);
+    fsyncSync(fd);
+    closeSync(fd);
+    fd = null;
+    renameSync(tmp, path);
+    const entry = openSync(dir, "r");
+    try { fsyncSync(entry); } finally { closeSync(entry); }
+  } catch (error) {
+    if (fd !== null) { try { closeSync(fd); } catch { /* already failed */ } }
+    try { unlinkSync(tmp); } catch { /* nothing to add: the write already failed */ }
+    throw error;
+  }
+}
+
+/** Copy a readable regular file into a private slot (0600 unless a mode is given). */
+export function writePrivateCopy(src: string, dest: string, mode: number = 0o600): void {
+  assertNoLink(src, "a private copy source");
+  assertRegularFile(src, "copy source");
+  writePrivateAtomic(dest, readFileSync(src), mode);
+}
+
 
 /**
  * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final
@@ -362,15 +502,30 @@ export class Store {
     privateDir(join(root, "blobs"));
     privateDir(join(root, "trees"));
   }
-  private blobPath(d: Digest): string { return join(this.root, "blobs", d); }
+  private blobPath(d: Digest): string { assertDigest(d, "blob digest"); return storePath(this.root, "blobs", d); }
   /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
   put(bytes: Uint8Array): Digest {
-    const d = sha256(bytes);
+    const d = contentDigest(bytes);
     const path = this.blobPath(d);
     assertNoLink(path);
     if (existsSync(path)) assertRegularFile(path);
-    const held = existsSync(path) ? new Uint8Array(readFileSync(path)) : null;
-    if (held === null || sha256(held) !== d) { writeAtomic(path, bytes); privateFile(path); }
+    let intact = false;
+    let held: number | null = null;
+    try {
+      held = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (error) {
+      const cause = (error as NodeJS.ErrnoException).code;
+      if (cause !== "ENOENT") throw new StoreError(`cannot read the blob at ${path}: ${cause ?? "the open failed"}`);
+    }
+    if (held !== null) {
+      try {
+        const stats = fstatSync(held);
+        if (!stats.isFile()) throw new StoreError(`cannot read ${path}: it is a ${specialKind(stats)}, and only a regular file is a blob`);
+        intact = streamDigest(held) === d;
+      } finally { closeSync(held); }
+    }
+    if (!intact) writePrivateAtomic(path, bytes);
+    else privateFile(path);
     return d;
   }
   get(d: Digest): Uint8Array | null { return readBlobAt(this.root, d); }
@@ -383,21 +538,26 @@ export class Store {
         ? { path: f.path, mode: "symlink", target: f.target ?? "" }
         : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
     );
-    const d = this.treeDigest(files);
-    const path = join(this.root, "trees", d);
+    const d = treeDigestOf(record);
+    const path = storePath(this.root, "trees", d);
     assertNoLink(path);
-    writeAtomic(path, JSON.stringify(record));
-    privateFile(path);
+    let existing: TreeRecord | null = null;
+    try { existing = readTreeRecordAt(this.root, d); } catch { existing = null; }
+    if (existing !== null && JSON.stringify(existing) === JSON.stringify(record)) privateFile(path);
+    else writePrivateAtomic(path, JSON.stringify(record));
     return d;
   }
   /** The record `putTree` wrote for this digest, or null when the store holds none it can replay. */
   readTreeRecord(d: Digest): TreeRecord | null { return readTreeRecordAt(this.root, d); }
   /** Keyed by the tree digest, so a reader that resolves a digest resolves the same record. */
   putMeta(digest: Digest, meta: Metadata): void {
-    const path = join(this.root, "meta", `${digest}.json`);
-    assertNoLink(path);
+    assertDigest(digest, "metadata digest");
+    const path = storePath(this.root, "meta", `${digest}.json`);
     privateDir(dirname(path));
-    writeAtomic(path, JSON.stringify(meta));
-    privateFile(path);
+    assertNoLink(path);
+    let existing: Metadata | null = null;
+    try { existing = readMeta(this.root, digest); } catch { existing = null; }
+    if (existing !== null && JSON.stringify(existing) === JSON.stringify(meta)) privateFile(path);
+    else writePrivateAtomic(path, JSON.stringify(meta));
   }
 }

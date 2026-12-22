@@ -1,21 +1,40 @@
 import { describe, expect, it, vi } from "vitest";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, assertNoLink, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, StoreError, treeDigest, writeAtomic } from "../src/store.js";
+import { Store, TreeTooLargeError, assertDigest, assertNoLink, assertTreeReadable, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, storePath, StoreError, treeDigest, writeAtomic, writePrivateAtomic, writePrivateCopy } from "../src/store.js";
 
-// A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag readable from the hoisted
-// factory; every other `node:fs` export is the real one, so the rest of this file runs unmocked.
-const fsControl = vi.hoisted(() => ({ failRename: false }));
+// A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag and the read/digest counters
+// readable from the hoisted factories; every other export is the real module.
+const fsControl = vi.hoisted(() => ({ failRename: false, reads: [] as string[], readSyncs: 0, renames: [] as string[], shaCalls: 0 }));
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return {
     ...actual,
     renameSync: (...args: Parameters<typeof actual.renameSync>) => {
       if (fsControl.failRename) throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      fsControl.renames.push(String(args[1]));
       return actual.renameSync(...args);
     },
+    readFileSync: ((...args: unknown[]) => {
+      if (typeof args[0] === "string") fsControl.reads.push(args[0]);
+      return (actual.readFileSync as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readFileSync,
+    readSync: ((...args: unknown[]) => {
+      fsControl.readSyncs += 1;
+      return (actual.readSync as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readSync,
+  };
+});
+vi.mock("node:crypto", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:crypto")>();
+  return {
+    ...actual,
+    createHash: ((...args: Parameters<typeof actual.createHash>) => {
+      fsControl.shaCalls += 1;
+      return actual.createHash(...args);
+    }) as typeof actual.createHash,
   };
 });
 
@@ -227,10 +246,12 @@ it("keeps the mode of the file it replaces", () => {
     expect(s.readTreeRecord("f".repeat(64))).toBeNull();
     // A record written before the per-file digests existed cannot be replayed, and neither can a
     // damaged one: both read as no record so the caller can refuse with a sentence.
-    writeFileSync(join(s.root, "trees", "legacy"), JSON.stringify([{ path: "SKILL.md", mode: "file" }]));
-    writeFileSync(join(s.root, "trees", "damaged"), "{ not json");
-    expect(s.readTreeRecord("legacy")).toBeNull();
-    expect(s.readTreeRecord("damaged")).toBeNull();
+    const legacyDigest = "1".repeat(64);
+    const damagedDigest = "2".repeat(64);
+    writeFileSync(join(s.root, "trees", legacyDigest), JSON.stringify([{ path: "SKILL.md", mode: "file" }]));
+    writeFileSync(join(s.root, "trees", damagedDigest), "{ not json");
+    expect(s.readTreeRecord(legacyDigest)).toBeNull();
+    expect(s.readTreeRecord(damagedDigest)).toBeNull();
   });
   // A store nothing prunes holds every version it was built from: the listing, not a lock, is
   // what says which records exist.
@@ -250,10 +271,11 @@ it("keeps the mode of the file it replaces", () => {
   it("names the file when a meta record cannot be read", () => {
     const root = mkdtempSync(join(tmpdir(), "meta-"));
     mkdirSync(join(root, "meta"), { recursive: true });
-    const path = join(root, "meta", "abc.json");
+    const digest = "e".repeat(64);
+    const path = join(root, "meta", `${digest}.json`);
     writeFileSync(path, '{"license":');           // half a record: what a torn write used to leave
-    expect(() => readMeta(root, "abc")).toThrow(StoreError);
-    expect(() => readMeta(root, "abc")).toThrow(path);
+    expect(() => readMeta(root, digest)).toThrow(StoreError);
+    expect(() => readMeta(root, digest)).toThrow(path);
   });
 
   it("writes through a file-level symlink and leaves the link in place", () => {
@@ -277,9 +299,10 @@ it("keeps the mode of the file it replaces", () => {
   it("refuses a tree record that breaks the replay rules, naming the rule", () => {
     const root = mkdtempSync(join(tmpdir(), "record-"));
     mkdirSync(join(root, "trees"), { recursive: true });
+    const treeDigest = "d".repeat(64);
     const at = (record: unknown) => {
-      writeFileSync(join(root, "trees", "d"), JSON.stringify(record));
-      return readTreeRecordAt(root, "d");
+      writeFileSync(join(root, "trees", treeDigest), JSON.stringify(record));
+      return readTreeRecordAt(root, treeDigest);
     };
     const digest = "a".repeat(64);
     const rules: ReadonlyArray<readonly [unknown, RegExp]> = [
@@ -311,11 +334,12 @@ it("keeps the mode of the file it replaces", () => {
   it("reports a record it cannot read as that, not as bad JSON", () => {
     const root = mkdtempSync(join(tmpdir(), "unreadable-"));
     mkdirSync(join(root, "meta"), { recursive: true });
-    const path = join(root, "meta", "abc.json");
+    const digest = "e".repeat(64);
+    const path = join(root, "meta", `${digest}.json`);
     writeFileSync(path, "{}");
     chmodSync(path, 0o000);
-    expect(() => readMeta(root, "abc")).toThrow(StoreError);
-    expect(() => readMeta(root, "abc")).toThrow(/EACCES/);
+    expect(() => readMeta(root, digest)).toThrow(StoreError);
+    expect(() => readMeta(root, digest)).toThrow(/EACCES/);
     chmodSync(path, 0o600);                       // leave the fixture removable
   });
 
@@ -517,5 +541,234 @@ describe("readBlobAt on an unreadable directory (D-156)", () => {
       expect(() => readBlobAt(root, "b".repeat(64))).toThrow(StoreError);
       expect(() => readBlobAt(root, "b".repeat(64))).toThrow(/EACCES/);
     } finally { chmodSync(join(root, "blobs"), 0o700); }
+  });
+});
+
+describe("Stage 1 store foundations (D1/D5/D6)", () => {
+  const bytes = (s: string) => new TextEncoder().encode(s);
+
+  it("assertDigest accepts only 64 lowercase hex", () => {
+    expect(() => assertDigest("a".repeat(64))).not.toThrow();
+    for (const bad of ["", "a".repeat(39), "a".repeat(63), "A".repeat(64), "g".repeat(64), "../" + "a".repeat(61), "a".repeat(65), "a".repeat(64) + "\u0000"]) {
+      expect(() => assertDigest(bad), bad).toThrow(StoreError);
+      expect(() => assertDigest(bad), bad).toThrow(/64 lowercase hex/);
+    }
+  });
+
+  it("refuses a bad digest or a store path escape before touching the filesystem", () => {
+    const root = mkdtempSync(join(tmpdir(), "store-path-"));
+    for (const bad of ["../outside", "a".repeat(39), "A".repeat(64), "a".repeat(64) + "/.."]) {
+      expect(() => readMeta(root, bad)).toThrow(StoreError);
+      expect(() => readTreeRecordAt(root, bad)).toThrow(StoreError);
+      expect(() => readBlobAt(root, bad)).toThrow(StoreError);
+    }
+    expect(readdirSync(root)).toEqual([]);
+    expect(() => storePath(root, "..", "escape")).toThrow(StoreError);
+    expect(() => storePath(root, "blobs", "a/b")).toThrow(StoreError);
+    expect(() => storePath(root, "blobs", "..")).toThrow(StoreError);
+    expect(() => storePath(root, "blobs", "a\u0000b")).toThrow(StoreError);
+    expect(storePath(root, "blobs", "a".repeat(64))).toBe(join(root, "blobs", "a".repeat(64)));
+    const s = new Store(join(root, "store"));
+    expect(() => s.putMeta("../escape", { name: "x" } as never)).toThrow(StoreError);
+    expect(existsSync(join(root, "store", "meta"))).toBe(false);
+  });
+
+  it("readTree throws typed TreeTooLargeError at the ceiling and just over it", () => {
+    const at = mkdtempSync(join(tmpdir(), "ceiling-"));
+    writeFileSync(join(at, "a.txt"), "12345678");
+    expect(readTree(at, 8)).toHaveLength(1);
+    writeFileSync(join(at, "b.txt"), "x");
+    let caught: unknown;
+    try { readTree(at, 8); } catch (error) { caught = error; }
+    expect(caught).toBeInstanceOf(TreeTooLargeError);
+    expect(caught).toBeInstanceOf(StoreError);
+    expect((caught as Error).message).toContain("larger than");
+  });
+
+  it("writePrivateAtomic creates 0600 files, 0700 new parents, tightens rewrites, and leaves no temp", () => {
+    const dir = mkdtempSync(join(tmpdir(), "private-"));
+    chmodSync(dir, 0o755);
+    const path = join(dir, "nested", "deep", "file.json");
+    writePrivateAtomic(path, "one");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(join(dir, "nested")).mode & 0o777).toBe(0o700);
+    expect(statSync(join(dir, "nested", "deep")).mode & 0o777).toBe(0o700);
+    expect(statSync(dir).mode & 0o777).toBe(0o755);
+    chmodSync(path, 0o644);
+    writePrivateAtomic(path, "two");
+    expect(readFileSync(path, "utf8")).toBe("two");
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readdirSync(join(dir, "nested", "deep"))).toEqual(["file.json"]);
+  });
+
+  it("writePrivateAtomic stages the final mode and refuses a symlink without touching its target", () => {
+    const dir = mkdtempSync(join(tmpdir(), "private-mode-"));
+    const path = join(dir, "config.json");
+    writePrivateAtomic(path, "{}", 0o640);
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+    const target = join(dir, "target.json");
+    writeFileSync(target, "inside");
+    symlinkSync(target, join(dir, "link.json"));
+    expect(() => writePrivateAtomic(join(dir, "link.json"), "outside")).toThrow(/symlink/);
+    expect(readFileSync(target, "utf8")).toBe("inside");
+    expect(() => writePrivateCopy(target, join(dir, "link.json"))).toThrow(/symlink/);
+    expect(readFileSync(target, "utf8")).toBe("inside");
+  });
+
+  it("writePrivateCopy copies bytes into a private 0600 file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "private-copy-"));
+    const src = join(dir, "src.json");
+    writeFileSync(src, "original");
+    chmodSync(src, 0o644);
+    const dest = join(dir, "backup.json");
+    writePrivateAtomic(dest, "old", 0o644);
+    writePrivateCopy(src, dest);
+    expect(readFileSync(dest, "utf8")).toBe("original");
+    expect(statSync(dest).mode & 0o777).toBe(0o600);
+    expect(statSync(src).mode & 0o777).toBe(0o644);
+  });
+
+  it("canReplaceWithoutForce refuses an over-ceiling directory without force and allows it with force", () => {
+    const dest = mkdtempSync(join(tmpdir(), "huge-"));
+    const big = join(dest, "big.bin");
+    const fd = openSync(big, "w");
+    try { truncateSync(big, 64 * 1024 * 1024 + 1); } finally { closeSync(fd); }
+    const refused = canReplaceWithoutForce(null, dest, "a".repeat(64), false);
+    expect(refused.ok).toBe(false);
+    expect(refused.lines.join("\n")).toContain(dest);
+    expect(refused.lines.join("\n")).toContain("--force");
+    const forced = canReplaceWithoutForce(null, dest, "a".repeat(64), true);
+    expect(forced.ok).toBe(true);
+    expect(forced.lines[0]).toContain("replacing " + dest);
+  });
+
+  it("canReplaceWithoutForce handles a regular file and a symlink by lstat without following", () => {
+    const dir = mkdtempSync(join(tmpdir(), "kinds-"));
+    const file = join(dir, "file");
+    writeFileSync(file, "foreign");
+    const refusedFile = canReplaceWithoutForce(null, file, "a".repeat(64), false);
+    expect(refusedFile.ok).toBe(false);
+    const forcedFile = canReplaceWithoutForce(null, file, "a".repeat(64), true);
+    expect(forcedFile.ok).toBe(true);
+    expect(forcedFile.lines[0]).toContain("replacing " + file);
+    const target = join(dir, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "keep.txt"), "keep");
+    const link = join(dir, "link");
+    symlinkSync(target, link);
+    expect(canReplaceWithoutForce(null, link, "a".repeat(64), false).ok).toBe(false);
+    const forcedLink = canReplaceWithoutForce(null, link, "a".repeat(64), true);
+    expect(forcedLink.ok).toBe(true);
+    expect(forcedLink.lines[0]).toContain("symbolic link");
+    expect(readFileSync(join(target, "keep.txt"), "utf8")).toBe("keep");
+    const dangling = join(dir, "dangling");
+    symlinkSync(join(dir, "nowhere"), dangling);
+    expect(canReplaceWithoutForce(null, dangling, "a".repeat(64), false).ok).toBe(false);
+    expect(canReplaceWithoutForce(null, dangling, "a".repeat(64), true).ok).toBe(true);
+  });
+
+  it("canReplaceWithoutForce refuses an unreadable directory without force and allows it with force", () => {
+    const dest = mkdtempSync(join(tmpdir(), "unreadable-dest-"));
+    writeFileSync(join(dest, "SKILL.md"), "x");
+    chmodSync(dest, 0o000);
+    try {
+      const refused = canReplaceWithoutForce(null, dest, "a".repeat(64), false);
+      expect(refused.ok).toBe(false);
+      expect(refused.lines.join("\n")).toContain("--force");
+      const forced = canReplaceWithoutForce(null, dest, "a".repeat(64), true);
+      expect(forced.ok).toBe(true);
+    } finally { chmodSync(dest, 0o700); }
+  });
+
+  it("canReplaceWithoutForce refuses a FIFO even with force and never reads it", { timeout: 15_000 }, () => {
+    const dir = mkdtempSync(join(tmpdir(), "fifo-dest-"));
+    const dest = join(dir, "pipe");
+    const made = spawnSync("mkfifo", [dest]);
+    expect(made.status).toBe(0);
+    const refused = canReplaceWithoutForce(null, dest, "a".repeat(64), false);
+    expect(refused.ok).toBe(false);
+    const forced = canReplaceWithoutForce(null, dest, "a".repeat(64), true);
+    expect(forced.ok).toBe(false);
+    expect(forced.lines.join("\n")).toMatch(/fifo/);
+  });
+});
+
+
+describe("single-pass safe hashing and idempotent record writes (Stage 5 C3)", () => {
+  it("hashes each file content once for treeDigest and putTree, and streams an existing blob instead of buffering it", () => {
+    const s = mk();
+    const files = ["a", "b", "c"].map((path) => ({ path, mode: "file" as const, content: bytes(path) }));
+    fsControl.shaCalls = 0;
+    fsControl.readSyncs = 0;
+    fsControl.reads.length = 0;
+    fsControl.renames.length = 0;
+    const d = s.putTree(files);
+    expect(fsControl.shaCalls).toBe(4);                 // three content digests and one tree digest
+    expect(fsControl.readSyncs).toBe(0);                // a fresh store reads no blob back
+
+    fsControl.shaCalls = 0;
+    expect(treeDigest(files)).toBe(d);                  // cached content digests: only the tree line is hashed
+    expect(fsControl.shaCalls).toBe(1);
+
+    const fresh = [{ path: "x", mode: "file" as const, content: bytes("x") }];
+    fsControl.shaCalls = 0;
+    s.putTree(fresh);
+    expect(fsControl.shaCalls).toBe(2);                 // one blob digest and one tree digest
+  });
+
+  it("reuses an intact blob by streaming it and leaves identical tree and metadata records untouched", () => {
+    const s = mk();
+    const data = bytes("payload");
+    const files = [{ path: "SKILL.md", mode: "file" as const, content: data }];
+    const d = s.putTree(files);
+    const meta = { format: "parsed" as const, evidence: "fixture metadata" };
+    s.putMeta(d, meta);
+    const record = s.readTreeRecord(d)!;
+    const blobPath = join(s.root, "blobs", record[0]!.digest!);
+    const treePath = join(s.root, "trees", d);
+    const metaPath = join(s.root, "meta", `${d}.json`);
+    const before = { blob: statSync(blobPath), tree: statSync(treePath), meta: statSync(metaPath) };
+
+    fsControl.reads.length = 0;
+    fsControl.readSyncs = 0;
+    fsControl.renames.length = 0;
+    expect(s.putTree(files)).toBe(d);
+    s.putMeta(d, meta);
+    expect(fsControl.readSyncs).toBeGreaterThan(0);     // the existing blob was read in bounded chunks
+    expect(fsControl.reads).not.toContain(blobPath);    // never loaded whole through readFileSync
+    expect(fsControl.renames).not.toContain(blobPath);
+    expect(fsControl.renames).not.toContain(treePath);
+    expect(fsControl.renames).not.toContain(metaPath);
+    expect(statSync(blobPath).ino).toBe(before.blob.ino);
+    expect(statSync(blobPath).mtimeMs).toBe(before.blob.mtimeMs);
+    expect(statSync(treePath).ino).toBe(before.tree.ino);
+    expect(statSync(treePath).mtimeMs).toBe(before.tree.mtimeMs);
+    expect(statSync(metaPath).ino).toBe(before.meta.ino);
+    expect(statSync(metaPath).mtimeMs).toBe(before.meta.mtimeMs);
+  });
+
+  it("still detects and repairs a truncated existing blob while streaming", () => {
+    const s = mk();
+    const files = [{ path: "SKILL.md", mode: "file" as const, content: bytes("payload") }];
+    const d = s.putTree(files);
+    const blobPath = join(s.root, "blobs", s.readTreeRecord(d)![0]!.digest!);
+    truncateSync(blobPath, 2);
+    fsControl.readSyncs = 0;
+    fsControl.renames.length = 0;
+    expect(s.putTree(files)).toBe(d);
+    expect(readFileSync(blobPath, "utf8")).toBe("payload");
+    expect(fsControl.readSyncs).toBeGreaterThan(0);
+    expect(fsControl.renames).toContain(blobPath);
+  });
+
+  it("checks a tree's ceiling and readability without reading or hashing its files", () => {
+    const dir = mkdtempSync(join(tmpdir(), "readable-"));
+    writeFileSync(join(dir, "a.txt"), "123456");
+    fsControl.reads.length = 0;
+    fsControl.shaCalls = 0;
+    expect(() => assertTreeReadable(dir, 5)).toThrow(TreeTooLargeError);
+    expect(() => assertTreeReadable(dir, 6)).not.toThrow();
+    expect(fsControl.reads).toEqual([]);
+    expect(fsControl.shaCalls).toBe(0);
   });
 });

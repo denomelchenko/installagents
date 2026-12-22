@@ -1,6 +1,7 @@
-import { copyFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
-import { dirname } from "node:path";
-import { assertNoLink, writeAtomic } from "./store.js";
+import { createHash } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { assertNoLink, StoreError, writePrivateAtomic } from "./store.js";
 import { stable } from "./manifest.js";
 import * as jsonc from "jsonc-parser";
 import * as TOML from "@iarna/toml";
@@ -13,6 +14,8 @@ import * as TOML from "@iarna/toml";
  */
 export type ConfigFormat = "json" | "jsonc" | "toml";
 export interface ConfigSite { file: string; format: ConfigFormat; key: string }
+/** What the caller last knew the named entry to be: the recorded value, or absent. */
+export type ConfigExpectation = { expected: unknown } | { absent: true };
 export class ConfigError extends Error {}
 
 const read = (file: string): string | null => {
@@ -25,18 +28,156 @@ const read = (file: string): string | null => {
   }
 };
 
+/**
+ * jsonc.parse assigns properties onto ordinary objects, so a "__proto__" key is silently lost.
+ * The visitor builds null-prototype containers and keeps every own key, comments and trailing commas
+ * included, while collecting the same parse errors.
+ */
+function parseJsonc(body: string): { value: unknown; errors: jsonc.ParseErrorCode[] } {
+  const errors: jsonc.ParseErrorCode[] = [];
+  let root: unknown;
+  const stack: { container: Record<string, unknown> | unknown[]; key?: string }[] = [];
+  const add = (value: unknown): void => {
+    const top = stack[stack.length - 1];
+    if (!top) { root = value; return; }
+    if (Array.isArray(top.container)) top.container.push(value);
+    else top.container[top.key!] = value;
+  };
+  jsonc.visit(body, {
+    onObjectBegin: () => {
+      const object = Object.create(null) as Record<string, unknown>;
+      add(object);
+      stack.push({ container: object });
+    },
+    onObjectProperty: (property) => { stack[stack.length - 1]!.key = property; },
+    onObjectEnd: () => { stack.pop(); },
+    onArrayBegin: () => {
+      const array: unknown[] = [];
+      add(array);
+      stack.push({ container: array });
+    },
+    onArrayEnd: () => { stack.pop(); },
+    onLiteralValue: (value) => { add(value); },
+    onError: (error) => { errors.push(error); },
+  }, { allowTrailingComma: true });
+  return { value: root, errors };
+}
+
+/**
+ * @iarna/toml reads `table[key] || Table()` on ordinary objects, so a prototype-named key picks an
+ * inherited function (and mutates it). Mask every such key token with a collision-free bare name
+ * before parsing, then restore keys and string values into null-prototype containers.
+ */
+const TOML_PROTOTYPE_KEYS = new Set([...Object.getOwnPropertyNames(Object.prototype), "prototype", "__proto__"]);
+
+function decodeBasic(raw: string): string {
+  let out = "";
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (ch !== "\\") { out += ch; continue; }
+    const esc = raw[++i];
+    if (esc === undefined) return raw;
+    const simple: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
+    if (Object.hasOwn(simple, esc)) { out += simple[esc]; continue; }
+    const width = esc === "u" ? 4 : esc === "U" ? 8 : 0;
+    if (!width) return raw;
+    const hex = raw.slice(i + 1, i + 1 + width);
+    if (!new RegExp(`^[0-9a-fA-F]{${width}}$`).test(hex)) return raw;
+    const cp = parseInt(hex, 16);
+    if (cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return raw;
+    out += String.fromCodePoint(cp);
+    i += width;
+  }
+  return out;
+}
+
+function maskedToml(body: string): { text: string; names: Map<string, string> } {
+  let prefix = "__ia_toml_key_";
+  while (body.includes(prefix)) prefix += "_";
+  const names = new Map<string, string>();
+  const replacements = new Map<string, string>();
+  const placeholder = (name: string): string => {
+    let token = replacements.get(name);
+    if (!token) {
+      token = `${prefix}${replacements.size}__`;
+      replacements.set(name, token);
+      names.set(token, name);
+    }
+    return token;
+  };
+  let out = "";
+  for (let i = 0; i < body.length;) {
+    const ch = body[i]!;
+    if (ch === "#") {
+      let end = body.indexOf("\n", i);
+      if (end === -1) end = body.length;
+      out += body.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const triple = body.startsWith(ch.repeat(3), i);
+      let end = i + (triple ? 3 : 1);
+      let raw = "";
+      while (end < body.length) {
+        if (triple && body.startsWith(ch.repeat(3), end)) { end += 3; break; }
+        if (!triple && body[end] === ch) { end += 1; break; }
+        if (ch === '"' && body[end] === "\\") { raw += body[end]! + (body[end + 1] ?? ""); end += 2; continue; }
+        raw += body[end]!;
+        end += 1;
+      }
+      const decoded = triple ? null : ch === "'" ? raw : decodeBasic(raw);
+      // A quoted placeholder stays valid whether the token was a quoted key or a string value.
+      out += decoded !== null && TOML_PROTOTYPE_KEYS.has(decoded) ? `"${placeholder(decoded)}"` : body.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (/[A-Za-z0-9_-]/.test(ch)) {
+      let end = i + 1;
+      while (end < body.length && /[A-Za-z0-9_-]/.test(body[end]!)) end++;
+      const token = body.slice(i, end);
+      out += TOML_PROTOTYPE_KEYS.has(token) ? placeholder(token) : token;
+      i = end;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+  return { text: out, names };
+}
+
+function tomlValue(value: unknown, names: Map<string, string>): unknown {
+  if (Array.isArray(value)) return value.map((item) => tomlValue(item, names));
+  if (value instanceof Date) return new Date(value.getTime());
+  if (typeof value === "string") return names.get(value) ?? value;
+  if (value && typeof value === "object") {
+    const out = Object.create(null) as Record<string, unknown>;
+    for (const key of Object.keys(value)) {
+      const name = names.get(key) ?? key;
+      Object.defineProperty(out, name, { value: tomlValue((value as Record<string, unknown>)[key], names), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  return value;
+}
+
+function parseToml(body: string): unknown {
+  const masked = maskedToml(body);
+  return tomlValue(TOML.parse(masked.text), masked.names);
+}
+
 function parseDocument(body: string, site: ConfigSite): Record<string, unknown> {
   if (body.trim() === "") return {};
   let value: unknown;
   if (site.format === "toml") {
-    try { value = TOML.parse(body); }
+    try { value = parseToml(body); }
     catch { throw new ConfigError(`cannot read the config at ${site.file}: it is not valid TOML`); }
   } else {
     // jsonc.parse is tolerant by design: it answers a best-effort value and reports the errors
     // instead of throwing. A damaged file is refused, never read as empty.
-    const errors: jsonc.ParseError[] = [];
-    value = jsonc.parse(body, errors);
-    if (errors.length > 0) throw new ConfigError(`cannot read the config at ${site.file}: it is not valid JSON`);
+    const parsed = parseJsonc(body);
+    value = parsed.value;
+    if (parsed.errors.length > 0) throw new ConfigError(`cannot read the config at ${site.file}: it is not valid JSON`);
   }
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new ConfigError(`cannot read the config at ${site.file}: the document is not an object`);
@@ -45,6 +186,7 @@ function parseDocument(body: string, site: ConfigSite): Record<string, unknown> 
 }
 
 function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string, unknown> {
+  if (!Object.hasOwn(doc, site.key)) return {};
   const table = doc[site.key];
   if (table === undefined) return {};
   if (!table || typeof table !== "object" || Array.isArray(table)) {
@@ -53,11 +195,20 @@ function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string,
   return table as Record<string, unknown>;
 }
 
-function backup(file: string, before: string | null): void {
-  if (before !== null) copyFileSync(file, `${file}.hub-backup`);
-}
-
 export function readConfigEntries(site: ConfigSite): Record<string, unknown> {
+  // Reading follows the config path itself, and a FIFO would block before any parser ran: judge the leaf first.
+  let found;
+  try { found = lstatSync(site.file, { throwIfNoEntry: false }); }
+  catch (error) {
+    const cause = (error as NodeJS.ErrnoException).code;
+    throw new ConfigError(`cannot read the config at ${site.file}: ${cause ?? "the read failed"}`);
+  }
+  if (found?.isSymbolicLink()) {
+    throw new ConfigError(`refused: ${site.file} is a symlink, and ${basename(site.file)} is a config the hub reads at its own path`);
+  }
+  if (found && !found.isFile() && !found.isDirectory()) {
+    throw new ConfigError(`cannot read the config at ${site.file}: it is not a regular file`);
+  }
   const body = read(site.file);
   return body === null ? {} : tableOf(parseDocument(body, site), site);
 }
@@ -137,41 +288,106 @@ function verified<T>(site: ConfigSite, before: string | null, next: string, afte
   return result;
 }
 
-export function writeConfigEntry(site: ConfigSite, name: string, value: Record<string, unknown>): () => void {
-  // A harness config is edited in place at its own path. Following a link out of it writes the
-  // person's bytes somewhere the hub never named, so the link is refused before anything is read.
-  assertNoLink(site.file, "a config the hub edits at its own path");
-  const before = read(site.file);
-  const doc = before === null ? {} : parseDocument(before, site);
-  tableOf(doc, site);
-  const next = site.format === "toml"
-    ? tomlBody(before ?? "", site, name, value, false)
-    : jsonBody(before, site, name, value, false);
-  verified(site, before, next, (parsed) => {
-    if (!sameJson(tableOf(parsed, site)[name], value)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not land`);
-  });
-  mkdirSync(dirname(site.file), { recursive: true });
-  backup(site.file, before);
-  writeAtomic(site.file, next);
-  return () => { if (before === null) rmSync(site.file, { force: true }); else writeAtomic(site.file, before); };
+/** One own entry, never one inherited from Object.prototype. */
+export function configEntry(table: Record<string, unknown>, name: string): unknown {
+  return Object.hasOwn(table, name) ? table[name] : undefined;
 }
 
-export function removeConfigEntry(site: ConfigSite, name: string): { removed: boolean; undo: () => void } {
+/** Runtime guard: the expectation is required and names exactly one of expected or absent. */
+export function configExpectation(value: unknown): ConfigExpectation {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ConfigError("refused: a config expectation is required: { expected } or { absent: true }");
+  }
+  const keys = Object.keys(value);
+  const expected = Object.hasOwn(value, "expected");
+  const absent = Object.hasOwn(value, "absent");
+  if (expected === absent || keys.some((k) => k !== "expected" && k !== "absent") || (absent && (value as { absent?: unknown }).absent !== true)) {
+    throw new ConfigError("refused: a config expectation requires exactly one of { expected } or { absent: true }");
+  }
+  return value as ConfigExpectation;
+}
+
+function matches(table: Record<string, unknown>, name: string, want: ConfigExpectation): boolean {
+  const present = Object.hasOwn(table, name);
+  if (Object.hasOwn(want, "absent")) return !present;
+  return present && sameJson(table[name], (want as { expected: unknown }).expected);
+}
+
+function modeOf(file: string): number {
+  return statSync(file).mode & 0o777;
+}
+
+/** Refuse to read a config that is not a regular file, before a FIFO or device could block the read. */
+function assertConfigFile(file: string): void {
+  const found = lstatSync(file, { throwIfNoEntry: false });
+  if (found && !found.isFile()) throw new ConfigError(`cannot read the config at ${file}: it is not a regular file`);
+}
+
+export interface RenderedConfigWrite {
+  before: string | null;
+  next: string;
+  mode: number;
+  beforeDigest: string | null;
+  afterDigest: string;
+}
+
+/** Pure preparation for the transaction engine: never writes, refuses a link, non-file or unreadable config. */
+export function renderConfigWrite(site: ConfigSite, name: string, value: Record<string, unknown>, expectation: ConfigExpectation): RenderedConfigWrite {
+  const want = configExpectation(expectation);
   assertNoLink(site.file, "a config the hub edits at its own path");
+  assertConfigFile(site.file);
   const before = read(site.file);
-  if (before === null) return { removed: false, undo: () => {} };
+  const doc = before === null ? {} : parseDocument(before, site);
+  const table = tableOf(doc, site);
+  if (!matches(table, name, want)) {
+    throw new ConfigError(Object.hasOwn(want, "absent") ? `refused: ${site.file} already holds ${name}` : `refused: ${site.file} holds a different ${name} than expected`);
+  }
+  const mode = before === null ? 0o600 : modeOf(site.file);
+  const next = site.format === "toml" ? tomlBody(before ?? "", site, name, value, false) : jsonBody(before, site, name, value, false);
+  verified(site, before, next, (parsed) => {
+    const written = tableOf(parsed, site);
+    if (!Object.hasOwn(written, name) || !sameJson(written[name], value)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not land`);
+  });
+  return { before, next, mode, beforeDigest: before === null ? null : createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: createHash("sha256").update(next, "utf8").digest("hex") };
+}
+
+export interface RenderedConfigRemoval { removed: boolean; before: string | null; next: string | null; mode: number; beforeDigest: string | null; afterDigest: string | null }
+
+/** Pure preparation for removing one named entry by atomic rewrite (never unlink) through the transaction engine. */
+export function renderConfigRemoval(site: ConfigSite, name: string, expectation: ConfigExpectation): RenderedConfigRemoval {
+  const want = configExpectation(expectation);
+  assertNoLink(site.file, "a config the hub edits at its own path");
+  assertConfigFile(site.file);
+  const before = read(site.file);
+  if (before === null) {
+    if (!matches({}, name, want)) throw new ConfigError(`refused: ${site.file} holds a different ${name} than expected`);
+    return { removed: false, before: null, next: null, mode: 0o600, beforeDigest: null, afterDigest: null };
+  }
   const doc = parseDocument(before, site);
   const table = tableOf(doc, site);
-  if (!(name in table)) return { removed: false, undo: () => {} };
-  const next = site.format === "toml"
-    ? tomlBody(before, site, name, null, true)
-    : jsonBody(before, site, name, null, true);
+  if (!matches(table, name, want)) throw new ConfigError(`refused: ${site.file} holds a different ${name} than expected`);
+  if (!Object.hasOwn(table, name)) return { removed: false, before, next: null, mode: modeOf(site.file), beforeDigest: createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: null };
+  const mode = modeOf(site.file);
+  const next = site.format === "toml" ? tomlBody(before, site, name, null, true) : jsonBody(before, site, name, null, true);
   verified(site, before, next, (parsed) => {
-    if (name in tableOf(parsed, site)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not leave`);
+    if (Object.hasOwn(tableOf(parsed, site), name)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not leave`);
   });
-  backup(site.file, before);
-  writeAtomic(site.file, next);
-  return { removed: true, undo: () => writeAtomic(site.file, before) };
+  const digest = (body: string) => createHash("sha256").update(body, "utf8").digest("hex");
+  return { removed: true, before, next, mode, beforeDigest: digest(before), afterDigest: digest(next) };
+}
+
+export function writeConfigEntry(site: ConfigSite, name: string, value: Record<string, unknown>, expectation: ConfigExpectation): () => void {
+  const rendered = renderConfigWrite(site, name, value, expectation);
+  mkdirSync(dirname(site.file), { recursive: true, mode: 0o700 });
+  writePrivateAtomic(site.file, rendered.next, rendered.mode);
+  return () => { if (rendered.before === null) rmSync(site.file, { force: true }); else writePrivateAtomic(site.file, rendered.before, rendered.mode); };
+}
+
+export function removeConfigEntry(site: ConfigSite, name: string, expectation: ConfigExpectation): { removed: boolean; undo: () => void } {
+  const rendered = renderConfigRemoval(site, name, expectation);
+  if (!rendered.removed || rendered.next === null || rendered.before === null) return { removed: false, undo: () => {} };
+  writePrivateAtomic(site.file, rendered.next, rendered.mode);
+  return { removed: true, undo: () => writePrivateAtomic(site.file, rendered.before!, rendered.mode) };
 }
 
 export function sameJson(a: unknown, b: unknown): boolean { return stable(a) === stable(b); }

@@ -1,6 +1,6 @@
 # installagents
 
-An MCP server that lets an agent **install skills and MCP servers into its own harness** — and a
+An MCP server that lets an agent **install skills and MCP servers into its own harness**, and a
 local console that shows a human what is installed, where it landed, and what has drifted.
 
 Status: P1 in progress. Nothing is published yet.
@@ -13,15 +13,47 @@ Installing skills across harnesses is already solved by other tools. What is not
 the **agent** do it: today every MCP skill server is read-only or cache-scoped, and every installer
 that writes into `.claude/skills`-style targets is a human-run CLI. `installagents` closes that gap
 with an honest trust floor: four trust axes (format, provenance, scanned, signed) carried as
-evidence, never a single "safe" badge.
+declared metadata with evidence, never a single "safe" badge.
 
 ## For agents
 
-Add the server to your MCP config, then call `hub_search`, `hub_inspect`, `hub_install`, `hub_verify`.
+Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_inspect`,
+`hub_install`, `hub_remove`, `hub_update`, `hub_verify`, `hub_list`, `hub_doctor` and
+`hub_repair`.
+
+- `hub_search` searches the **installed lock only**: there is no source catalog or search yet.
+  Its `data` is an array of lock entries; its `lines` carry the note that the installed lock is the
+  only source and that `hub_install` needs an existing local directory and explicit targets.
+- `hub_inspect` returns the lock entry, the four trust axes and one row per harness, with the same
+  note. A missing name returns `data.error`.
+- `hub_install` requires `target`, a comma-separated list of harness ids. Repeated tokens are
+  normalised and deduplicated in first-seen order; blank or unknown ids are refused, and at most 32
+  remain after dedupe. The source must be an existing local directory. Without `project: true` it
+  installs at user scope.
+- `hub_update` takes a name and optional `targets`. Targets are **additive only**: the update
+  covers the union of the requested targets and the recorded ones, in every root holding the name.
+  Requesting a subset still updates the recorded harnesses; a new target is installed too.
+  Narrowing means removing the harness first. The tool never passes `--force`.
+- `hub_remove`, `hub_repair`, `hub_install` and `hub_update` never take `confirmed` or
+  `force` from wire arguments. Each plans first (recovering a previously interrupted transaction
+  if one is already on disk and disclosing that in the preview), asks the native OS approval dialog at
+  call time with a concise action summary and the full plan digest, rechecks the digest, and only
+  then executes. A refused dialog or changed plan applies no new changes to installed targets or
+  lock, state or store content: MCP records only a refusal journal entry when the state root
+  already exists, and a fresh state root gets none.
+  `hub_remove` asks once with an aggregate digest bound to every planned affected root.
+  `hub_update` asks once only when at least one root is moving, with an aggregate digest over the
+  moving roots; unchanged roots need no dialog. After approval it re-plans every physical root,
+  including roots shown unchanged, and refuses if any digest changed or a previously unchanged
+  root no longer matches. An all-unchanged update asks no dialog and applies no new changes.
+  `hub_repair` replaces nothing that cannot be proven ours and always runs with
+  force off.
+- A writing tool never takes scope `all`: writes take one root (`project: true` for project,
+  user otherwise). `hub_verify`, `hub_doctor` and `hub_list` read both roots.
 
 ## For humans
 
-The package is not on a registry yet, so nothing here is reached through `npx` — it is reached
+The package is not on a registry yet, so nothing here is reached through `npx`: it is reached
 from a checkout, after a build:
 
 ```bash
@@ -32,85 +64,241 @@ Then, with `<path/to/your-skill>` standing for the directory that holds the skil
 
 ```bash
 node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex --confirm
+node dist/cli/src/bin.js update <name> [--project] [--confirm] [--force]  # one scope; user by default
 node dist/cli/src/bin.js list                     # matrix: artifact × harness, with state
 node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
-node dist/cli/src/bin.js doctor                   # what needs repair
+node dist/cli/src/bin.js doctor                   # what needs repair, and whether the store can replay it
 node dist/cli/src/bin.js remove <name> --confirm  # takes back what this tool installed
 node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes nothing names; previews unless --confirm
-node dist/cli/src/bin.js export --out dist/site   # static site
+node dist/cli/src/bin.js export --out /tmp/site --confirm   # static site; add --include-journal to publish the journal
 node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
-node dist/cli/src/bin.js authorize --source <dir> --targets codex  # grant once, in a terminal
+node dist/cli/src/bin.js unlock [--project]       # clear a writer lock only when its holder is confirmed dead
 ```
 
+`--confirm` never authorizes a write by itself: it asks for the native OS approval dialog at
+action time. Without it, a write prints its preview and exits `5`. Every CLI write run with
+`--confirm`, and every MCP write tool, shows a concise action summary and the full plan digest
+in that dialog and rechecks the digest before touching any target (see "OS approval" below).
+
 `--target` takes a comma-separated list of harness ids, or a single one, and names the harnesses the
-write lands in; without it the command refuses and lists the ids it knows. The artifact is named
-after the directory you point it at, which is the name `list`, `remove` and `verify` then use, and
-`--name <name>` says that name outright — which is how an update reinstalls from a source directory
-that is called something else. `remove --target <harness>` takes the artifact back from that
-harness only; without `--target` it takes back every harness the lock names.
+write lands in; without it the command refuses and lists the ids it knows. Repeated ids are
+normalised and deduplicated in first-seen order, not rejected; the same applies when a hand-edited
+lock repeats a target. The artifact is named after the directory you point it at, which is the name
+`list`, `remove` and `verify` then use, and `--name <name>` says that name outright. `remove
+--target <harness>` takes the artifact back from that harness only; without `--target` it takes
+back every harness the lock names.
+
+`update <name>` updates exactly one scope: user by default, project with `--project` or
+`--scope project`; `--scope all` is refused. It uses the harness targets recorded in the lock (the
+CLI has no targets flag) and the same shared core as the MCP tool. `--force` is accepted by the
+CLI and forwarded to that core; the MCP tool always passes false. Sources are local directories
+only: install and update record a lock entry with `source: "local"` and the source directory as
+`ref`, and a local artifact's manifest declares `source` as `{ "kind": "local", "ref": … }`; the
+lock reader also accepts a canonical `https://` URL without credentials as a stored reference.
+There is no git, registry or remote catalog fetch.
 
 `--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
 the preview names the key and the length of its value in bytes, never the value itself, and a tool
 surface has no such flag at all.
 
-By default a run touches two places under your home directory, which is what the rows above show.
-The harness roots get the skill itself — `~/.agents/skills/<name>/` for `codex` and `openhands`,
-`~/.claude/skills/<name>/` for `claude-code`. The hub's own state sits beside them, in
-`~/.installagents/`: `lock.json` records what was installed and with which digest, and `store/`
-holds the content-addressed blobs and trees it was built from. `list`, `verify` and `doctor` read
-that lock.
+## Harnesses
 
-Those three harnesses are the whole of version one. A cloud or container harness — one whose "home
-directory" is a remote service rather than a directory this process can write — is out of scope until
-an adapter names one; the hub's every guarantee is a statement about files it can read back and hash.
+Seven harnesses are supported today:
 
-A first install of a skill keeps its bytes on disk about twice over: the store holds its own copy and
-the harness root gets another. The store keeps superseded versions rather than reclaiming them, so
-disk use grows with every reinstall until `prune` runs. An `mcp_server` artifact is stored once and
-only wired into a config file. A reinstall holds the new tree and the one it replaces at once. Every
-read — `list`, `verify`, `doctor` and the console — re-reads and re-hashes each installed copy rather
-than the lock, so it costs more than the artifact's size, and its peak grows with the largest
-installed artifact rather than with how many are installed. An artifact larger than 64 MB is refused
-before it is read, so a wrong path costs the ceiling rather than the tree.
+| Id | User skill root | Project skill root | MCP config (user, project) |
+|---|---|---|---|
+| `claude-code` | `~/.claude/skills` | `.claude/skills` | `~/.claude.json`, `.mcp.json` |
+| `codex` | `~/.agents/skills` | `.agents/skills` | `~/.codex/config.toml`, `.codex/config.toml` |
+| `cursor` | `~/.cursor/skills` | `.cursor/skills` | `~/.cursor/mcp.json`, `.cursor/mcp.json` |
+| `opencode` | `~/.config/opencode/skills` | `.opencode/skills` | `~/.config/opencode/opencode.json`, `opencode.json` |
+| `dsh` | `~/.dsh/skills` | `.dsh/skills` | none |
+| `windsurf-devin` | `~/.config/devin/skills` | `.devin/skills` | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json` |
+| `openhands` | `~/.agents/skills` | `.agents/skills` | none |
 
-`install` also takes a `--project` flag, which keeps both the bytes and the hub's own state — the
-lock and the store — inside the current project instead of your home directory. It is read in every
-position after the install directory:
+`dsh` and `openhands` have no documented MCP entry file, so an MCP server install for them refuses
+and writes nothing. A cloud or container harness (one whose "home directory" is a remote service
+rather than a directory this process can write) is out of scope until an adapter names one; the
+hub's every guarantee is a statement about files it can read back and hash.
+
+Plugin artifacts are not supported: `parseManifest` refuses `kind: "plugin"` on every install
+path with `manifest kind plugin is not supported`, and state records accept only skill records or
+the legacy `kind: "skill"` spelling.
+
+## State, scopes and ownership
+
+By default a run touches the harness roots above and the hub's own state in
+`~/.installagents/`: `lock.json` records what was installed and with which digest, `state.json` is
+the HMAC-signed ownership record, `store/` holds the content-addressed blobs and trees, `journal`
+is the write trail, `keys/` holds the authentication keys, and `exports/` holds the export
+registry and recovery markers. `list`, `verify` and `doctor` read that state back and re-hash
+the installed copies.
+
+`install` also takes a `--project` flag, which puts the bytes and the hub's project state (lock,
+state, store, journal) under `<project>/.installagents`, instead of your home directory. It is
+read in every position after the install directory:
 `install <dir> --target codex --project --confirm`,
 `install <dir> --project --target codex --confirm` and
-`install <dir> --target codex --scope project --confirm` all exit `0`, put both roots under the
-project and leave your home untouched. The one ordering the usage line does not print is refused
-rather than guessed at: `install --project <dir>`, with the flag ahead of the directory, exits `5`
-and writes nothing.
+`install <dir> --target codex --scope project --confirm` all exit `0`. The flag ahead of the
+directory is refused rather than guessed at: `install --project <dir>` exits `5` and writes
+nothing.
 
-Two of these are meant to be scripted, and their exit codes are the interface. `verify` exits `0`
-when every installed artifact still matches its recorded digest, `3` when one has drifted, and `1`
-when one is missing; `doctor` exits `0` when there is nothing to repair and otherwise `3` for drift, `3` for a
-temporary a killed install left in a harness root, or `1` for a missing artifact. A pass whose only finding
-is a wider mode — a state root, a reusable blob — exits `1` as well: the line is printed, nothing is missing,
-and `drift 0` in the counts stays true. A drift-class finding (a row the hub did not install, a stale
-writer lock, a temp a killed install left) exits `3`. Anything else is a CLI error rather than a health verdict.
+Project scope is not fully home-free. Authentication keys always live in the user-private
+`~/.installagents/keys/` (a project key is `project-<hash>.key`), and `$HOME` must therefore be
+writable even for a project write. The hub refuses before mutating project state when it cannot
+create or read the key. The only artifact written outside the project is that user-private key;
+no hub state, store or lock is written to the user root for a project operation. Files left by
+earlier versions under `~/.installagents/projects/` are inert legacy grants: never read as
+authority and never deleted automatically.
 
-### Granting the capability
+The state document is authenticated as a whole with HMAC-SHA256: records, server claims, legacy
+intent fields and any pending transaction are signed together, bound to the scope and project
+root. When the project root is the home directory, or the project and user state roots resolve to
+the same directory (directly or through aliases), the hub uses the user-scope authentication
+identity and canonicalises both scopes to the canonical user state root for private IO.
 
-A write asks for `--confirm` unless a person has granted it first. `authorize` writes that grant, and
-it runs in a terminal only: it names the sources (a root, or any path under it), the harness ids, the
-operations — `install` and `update` by default, and `remove`, `repair` or `prune` only if you write
-them — and an optional expiry, `--expires 2026-11-01T00:00:00Z`. It prints the grant and asks you to
-type the source path back; with stdin not a terminal it refuses. That refusal is a barrier against an
-automated call, not a guarantee against a shell, which can always write
-`~/.installagents/grant.json` by hand. `authorize --revoke` deletes the file, and deleting it by hand
-is the same act. `doctor` prints the grant in words, so a permission given three weeks ago is not
-forgotten.
+An unsigned or wrongly signed **project** state is untrusted. The hub refuses every project write,
+including an explicit `--force`, until the metadata is reset by hand: remove the project's
+`.installagents/state.json` (inspect `installagents doctor` first). A forged or unsigned project
+lock is never ownership evidence. Legacy unsigned user state is read as legacy and re-signed on the
+next user write.
 
-A grant on a directory covers whatever is put in it later, and that is the honest limit: a grant to
-install a skill is a grant to run its code with the agent's privileges. The source list is the only
-boundary that means anything, which is why it is required.
+Ownership is per artifact kind:
+
+- A **skill** is owned through signed state records naming its digest and targets.
+- An **MCP server** at project scope is owned through a signed per-site `ServerClaim` in the whole
+  project state: kind `mcp_server`, name, `artifactDigest` equal to the lock entry digest,
+  `adapterId`, canonical `siteFile`, `expectedFragmentDigest` of the config fragment derived from
+  the replay manifest, state `committed`. Pending transactions carry `claimsAfter`, so claims are
+  committed atomically with the rest of the state.
+- A forged, unsigned or legacy config entry with no matching claim is unclaimed and foreign. The
+  hub never adopts, overwrites, repairs or removes it, even with `--force`. Remove the entry from
+  the harness config by hand and reinstall the server.
+- Two servers in one config file are independent: each has its own claim and digest, and removing
+  or repairing one leaves the other's entry untouched.
+- On a shared root (project root equal to home, or aliased state roots), every user or project
+  MCP server write maintains `ServerClaim` records atomically. A mutation with a different digest
+  that would not rewrite every claimed site is refused with `SharedRootClaimConflictError` before
+  any mutation. Removal and repair advance per covered physical claimed site, preserving uncovered
+  claims, config bytes, the replay manifest and the lock entry until the last claim is removed. A
+  shared-root entry with no claim is refused as unclaimed even with force, and its lock is kept.
+  An absent covered config file drops only that site's claim; a missing named entry in an existing
+  covered file is strict drift and refuses.
+
+## OS approval
+
+Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and every MCP
+write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
+approval at action time. The dialog shows a concise action summary and the full plan digest, plus
+bounded detail lines for targets, destinations, source, `from`/`to`, `force` and replacements.
+Planning is recovery-first: if a previously interrupted transaction is already on disk, it is
+recovered before the prompt and the preview carries a recovery note. Apart from that recovery and
+hub-private lock or state bookkeeping needed to plan, no target, lock, state or store content
+changes before the person approves that dialog, and the plan digest is rechecked immediately
+before execution. A changed plan applies no new changes to installed targets or lock, state or
+store content: the CLI exits `5` with its plan-changed sentence; MCP records only a refusal
+journal entry when the state root already exists and returns `needsConfirmation` with the new
+preview, plan digest and plan-changed error.
+
+On the CLI, `--confirm` only requests that OS dialog. It never authorizes a write by itself, and
+there is no stdin or TTY `yes` prompt. Without `--confirm` the command prints its preview and
+exits `5`, as before. On MCP, wire arguments never carry `confirmed` or `force`: a write tool
+plans without writing, asks the OS, rechecks the digest, and executes with the approved plan
+digest. `hub_install` asks once. `hub_remove` plans every affected physical root and asks once
+with an aggregate digest bound to each planned affected root's digest; after approval it
+re-plans each of them and refuses if any digest changed. `hub_update` plans every physical root
+but asks once only when at least one root is moving, with an aggregate digest bound to the
+moving roots; roots that are already unchanged need no dialog. After approval it re-plans
+every physical root, including previously unchanged roots, and refuses if any digest
+changed or a previously unchanged root no longer matches. `hub_repair` never forces, and an all-unchanged
+`hub_update` asks no dialog and applies no new changes.
+
+| Platform | Native dialog |
+|---|---|
+| macOS | `/usr/bin/osascript` argv dialog with fixed title `installagents approval`, buttons `Cancel` and `Approve`, default and cancel button `Cancel`, icon caution, giving up after the timeout |
+| Linux | `/usr/bin/zenity`, then `/usr/bin/kdialog` if zenity is unavailable, cannot launch or fails to start its toolkit, with fixed title `installagents approval` and `Cancel` as the default |
+| anything else | no dialog, fails closed |
+
+The providers use absolute binary paths, pass every value as one argv item, use no shell, and have
+no environment variable bypass. The timeout is 120 seconds; the outer process kill fires slightly
+later. Cancelled, timed out, unavailable (no graphical dialog or unsupported platform) and failed
+dialogs all fail closed: the CLI prints one sentence and exits `5`, MCP records a refusal
+journal entry and returns `needsConfirmation` with the preview, plan and approval reason. A
+denial applies no new changes to installed targets, lock, state or store content and appends no
+journal success event; apart from the disclosed recovery of an interrupted transaction already on
+disk and the MCP refusal journal entry described below, no earlier work is added. MCP records
+only the refusal journal entry (verb `refusal`, with the artifact name, targets and scope); if
+the state root is fresh, the refusal creates nothing. A plan whose digest changed after approval
+is refused the same way, without applying new changes.
+
+Persistent grants are removed. There is no `authorize` command and no grant authority anywhere;
+`list --json` prints `{ "rows": [...] }` only. A `grant.json` or `projects/*.json` left by an
+earlier version is inert: it authorizes nothing, is never read as authority, and is never deleted
+automatically. The journal still reads legacy `grant` and `revoke` events if an existing journal
+holds them, and writes no new ones.
+
+The threat boundary is explicit. OS approval separates the approve or deny decision from the
+CLI/MCP protocol and from agent-supplied arguments, so an agent cannot confirm a write by passing
+a flag or a tool argument. It is not a boundary against arbitrary code already running as the
+same OS user: that code can edit config and state files, invoke the CLI, or call the library
+directly. OS account, container or VM isolation is required to contain adversarial same-user
+code; choosing that isolation remains a deployment decision for the owner.
+
+## Repair and update
+
+`doctor` and `verify` distinguish drift from what the store cannot replay. When a skill copy has
+drifted and the store holds its bytes, `doctor` prints a scope-aware repair command
+(`repair <name> --confirm`, adding `--force` when ownership cannot be proven and `--project` for a
+project-scope finding). `repair <name> --force --confirm` replaces a proven-drift skill with the
+stored copy. When the store cannot replay the entry, repair is not the fix: the message says so,
+and you reinstall from the original source with `install --force --confirm` after removing any
+unowned manual entry, or remove `<name>` by hand from the listed config files. For an MCP server
+entry that is unclaimed or whose signed claim does not match, the hub likewise refuses to touch it
+and tells you to remove the manual config entry and reinstall. Every printed `--confirm` command
+asks the native OS approval dialog when run; a refused dialog exits `5` and applies no new changes.
+
+`update` repairs and advances artifacts through the same core as install, from the local source
+recorded in the lock. It takes one scope, updates all materialised targets recorded for the entry
+(after dedupe), and reports `from`, `to` and `unchanged` lists.
+
+## Exit codes
+
+Two commands are meant to be scripted: `verify` exits `0` when every installed artifact still
+matches its recorded digest, `3` when one has drifted, and `1` when one is missing; `doctor`
+exits `0` when there is nothing to repair and otherwise `3` for drift or a temporary file a killed
+install left in a harness root, or `1` for a missing artifact. A pass whose only finding is a wider
+mode (a state root, a reusable blob) exits `1` as well: the line is printed, nothing is missing,
+and `drift 0` in the counts stays true. A drift-class finding (a row the hub did not install, a
+stale writer lock, a temp a killed install left) exits `3`. On the CLI, a refused plan, a refused or failed
+OS approval (cancelled, timed out, unavailable or error) and a refusal that needs a human decision
+exit `5` and apply no new changes. Anything else is a CLI error rather than a health verdict.
+
+## Recovering from a killed writer
+
+One writer at a time holds `<stateRoot>/lock.json.writer` per scope and state root. The owner file
+is published atomically and complete; a crash before publication leaves only a non-authoritative
+temp. A confirmed-dead owner is never taken over automatically: the next writer fails fast, names
+the holder pid and start time, and tells you to run `installagents unlock` (user default) or
+`installagents unlock --project`. You can also `--scope project`. A live holder is waited on; an
+empty, malformed, unreadable or unknown owner is treated as busy, inspected only by hand, and never
+evicted automatically.
+
+`unlock` refuses a live holder, refuses an unreadable or unknown owner (inspect those by hand),
+and clears only a confirmed-dead owner, quarantining and re-verifying it so it cannot remove a
+successor. Before clearing it takes the break file `<stateRoot>/lock.json.writer.unlock`
+(`unlockBreakPath(lockFile)` in core); `WRITER(lockFile)` is `<stateRoot>/lock.json.writer`. If
+unlock reports another unlock in progress when none is running, or a stale break file remains,
+inspect and remove `<stateRoot>/lock.json.writer.unlock` by hand, then retry `unlock`. For a
+partially written or unknown owner the only manual path is to inspect the lock file by hand; do
+not delete a lock whose holder may still be running.
+
+The next explicit export recovers unfinished export work in the same way: unlock a dead writer
+first, then retry the export. After a crash the original owner, break file or export marker is the
+evidence; the hub keeps it when recovery conflicts.
 
 ## Connecting the MCP server
 
 The agent-facing half is a stdio MCP server at `dist/mcp/src/bin.js`. Both clients below are
-given an absolute path, because a client launches the server from its own working directory — a
+given an absolute path, because a client launches the server from its own working directory: a
 relative path only works while you are standing in the checkout. The server calls itself
 `installagents`.
 
@@ -152,29 +340,32 @@ the command a harness will run:
 }
 ```
 
-`install` registers that launch in the harness's own MCP config file and copies nothing into a skills
-root:
+`install` registers that launch in the harness's own MCP config file and copies nothing into a
+skills root:
 
 ```bash
 node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --confirm
 ```
 
-Five rows have a documented file: `claude-code` (`~/.claude.json`, `.mcp.json`), `codex`
-(`~/.codex/config.toml`, `.codex/config.toml`), `cursor` (`~/.cursor/mcp.json`, `.cursor/mcp.json`),
-`opencode` (`~/.config/opencode/opencode.json`, `opencode.json`), and `windsurf-devin`
-(`~/.config/devin/mcp_config.json`, `.devin/mcp_config.json`). `openhands` and `dsh` have no
-documented MCP entry file, so an install for them refuses and writes nothing.
+The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
+MCP entry file, so an MCP install for them refuses and writes nothing.
 
-The entry is merged, never rewritten: every other key and comment in the file stays, the previous
-file is kept as `<config>.hub-backup`, and the write lands through a temporary sibling and a rename.
-That installs a registration, not the server's code: the harness runs the command with its own
-privileges, and the source root in the grant is the only boundary that means anything.
+The entry is merged, never rewritten: every other key and comment in the file stays. No permanent
+backup file is kept; the write lands through a private sibling slot and an atomic rename, and on
+failure the original bytes are restored. That installs a registration, not the server's code: the
+harness runs the command with its own privileges. The source root shown in the OS approval dialog
+is what the person approves; that approval is not a boundary against other code running as the
+same OS user (see "OS approval").
+
+A config-only MCP server install still leaves a committed, signed `state.json` (and nothing
+pending) even though `records` is empty: there is no skill record, and at project scope the file
+carries the `ServerClaim` ownership metadata.
 
 ## Viewing what is installed
 
 `list` walks every harness target and prints one line per artifact, `name`, `harness`, `state`.
-This is the real output of `install <path/to/your-skill> --target claude-code,codex --confirm` followed by
-`list`, for a skill directory named `skill`:
+For a skill directory named `skill` installed for `claude-code,codex` and listed with
+`list --scope all`:
 
 ```text
 • skill	claude-code	copy
@@ -182,20 +373,80 @@ This is the real output of `install <path/to/your-skill> --target claude-code,co
 • skill	openhands	copy
 ```
 
-A leading `•` marks origin — the artifact is in this tool's lock and is its to update or remove;
+A leading `•` marks origin: the artifact is in this tool's lock and is its to update or remove;
 a leading space means the bytes were put there by somebody else and are left alone. `state` is
 `copy` for bytes that still match the recorded digest, `drift` for bytes that changed since
 install, `missing` for an artifact the lock expects but that is no longer on disk, and `symlink`
-for a target that is linked rather than copied. One artifact can appear several times, which is
-why there are three rows above for one install: `codex` and `openhands` share the `.agents/skills`
-root, so the same bytes are reported under each harness that reads it, while `claude-code` has its
-own `~/.claude/skills`.
+for a target that is linked rather than copied. One artifact can appear several times because
+`codex` and `openhands` share the `.agents/skills` root, so the same bytes are reported under
+each harness that reads it, while `claude-code` has its own `~/.claude/skills`.
 
-`list --json` prints the rows as structured objects for a script or a UI, together with the grant for the selected scope, as `{ "grant": …, "rows": [...] }` with `grant` null when nothing is granted. `export` produces the
-static version of the same view, and `serve` is its local host: it binds `127.0.0.1` only, on port
-`7317` unless `--port` says otherwise, and stays up until a signal stops it — Ctrl-C or `SIGTERM`,
-which a shell reports as `130` and `143`. It installs no signal handler, so it is the signal itself
-that ends it, not a shutdown path of its own.
+`list --json` prints the rows as structured objects for a script or a UI, as `{ "rows": [...] }`;
+there is no grant field.
+
+## Export and serve
+
+`export --out <dir>` writes a static site; there is no default destination and no inferred
+`./dist`. Without `--confirm` it previews the plan and exits `5`. With `--confirm` it requests
+native OS approval for the previewed plan, rechecks the plan digest under the writer lock, and
+exports only after approval; a changed plan or a refused OS dialog exits `5` and applies no new
+changes (planning may create hub-private lock or state bookkeeping; no export file is written).
+By default it renders
+`index.html`, `installed.html`, `catalog.html`, `404.html` and one page per artifact under `a/`,
+plus `llms.txt`, per-artifact JSON, `catalog.json`, `sitemap.xml`, `robots.txt` and the manifest
+`.export-manifest.json`. The doctor page is never exported because it names this
+machine's drift.
+
+The **journal is opt-in**: without `--include-journal` it is not in the site and no journal nav
+link is rendered. With it, the exported `journal.html` and `journal.jsonl` carry the newest 100
+validated events, newest first, one JSON object per line, with name, targets, source, ref and
+transaction id sanitised for a public site. The same sanitizer is used across exported pages:
+paths under home show as `~/…`, paths under the project root as `./…`, other absolute or
+home-relative paths as `(external path)`, a bare empty or trailing-slash reference as `(path)`,
+and non-http(s) links as `(external link)`. `serve` renders the live local view and keeps
+absolute paths; it binds `127.0.0.1` only, on port `7317` unless `--port` says otherwise, and
+stays up until a signal stops it (Ctrl-C or `SIGTERM`, which a shell reports as `130` and `143`).
+It installs no signal handler, so it is the signal itself that ends it, not a shutdown path of its
+own.
+
+### Ownership, `--replace` and crash recovery
+
+An export is owned only through the hub's export registry at
+`~/.installagents/exports/registry.json`, keyed by canonical output directory and holding the
+directory's device and inode plus the manifest and entries digests. The manifest lists each
+regular file in `files`, including `.export-manifest.json`; its `entries` list one `{path, size,
+sha256}` per rendered file and exclude the manifest itself. The entries digest is taken over that
+sorted entries list.
+
+- **Without `--replace`**, a new or empty real directory is accepted. An existing non-empty
+  output must be registered, on the same device and inode, with a no-follow manifest whose digest
+  matches, an exact tree of regular files matching the manifest paths and sizes, and only then are
+  its per-file contents hashed and compared. An output that fails any check (foreign, tampered,
+  unregistered or produced by an older version without a registry entry) is refused as not owned;
+  a foreign candidate is refused before its content is read or hashed. The error tells you to retry
+  with `export --replace`.
+- **With `--replace`**, for every existing non-empty output, owned or foreign or unregistered, the
+  preview states exactly:
+  `the existing tree will be moved wholesale to backup and replaced; contents not enumerated`.
+  No extras list is shown, and planning never enumerates, traverses, reads, hashes or sizes that
+  old tree. Without `--replace` an owned output previews that it was verified and will be replaced.
+
+The output directory is refused, with or without `--replace`, when it overlaps a hub-private root
+(the user state root, keys, exports directory, project state root, store roots) or their parents
+or children, or when it equals or is a parent of the home directory or project root. It must not
+be a symbolic link or a non-directory.
+
+A nested output whose parents do not exist is allowed. The export creates each missing parent
+privately, records it in a marker under `~/.installagents/exports/` with `created:false` before
+the mkdir and `created:true` after. A kill between those steps conservatively leaves
+`created:false`, so recovery never removes a directory it cannot prove it created. Recovery of
+unfinished exports runs under the writer lock before planning; pending transactions are recovered
+before the project snapshot. After a crash, `unlock` a dead writer first and then retry the export.
+Replacement moves the old tree to a private backup beside the output, places the verified stage,
+records the registry entry and only then removes the backup. Backup cleanup is recursive without
+following symlinks (foreign symlinks, FIFOs and sockets are unlinked as entries, never traversed)
+and verifies the backup's device and inode before removing it. A failure or recovery conflict
+retains the marker and its evidence.
 
 ## Licence
 
@@ -203,15 +454,15 @@ Apache-2.0.
 
 ## Working in this repository
 
-This repository is the product. The project's working documents — the ordered backlog, the record of
-what was measured, the defect register and the decisions waiting on the owner — are kept outside it
-and are not published here.
+This repository is the product. The project's working documents (the ordered backlog, the record
+of what was measured, the defect register and the decisions waiting on the owner) are kept outside
+it and are not published here.
 
 `package.json` carries the checks CI runs, and each one is measured:
 
-- `pnpm typecheck` — `tsc --noEmit` over the TypeScript sources
-- `pnpm test` — vitest over the test files under the packages
-- `pnpm build` — `tsc -p tsconfig.build.json`
-- `pnpm check:package` — packs the tarball and inspects what would ship
-- `pnpm test:e2e` — an end-to-end run against the built server
-- `pnpm check:tokens` — the token sheet and its two generated copies must stay byte-identical
+- `pnpm typecheck`: `tsc --noEmit` over the TypeScript sources
+- `pnpm test`: vitest over the test files under the packages
+- `pnpm build`: `tsc -p tsconfig.build.json`
+- `pnpm check:package`: packs the tarball and inspects what would ship
+- `pnpm test:e2e`: an end-to-end run against the built server
+- `pnpm check:tokens`: the token sheet and its two generated copies must stay byte-identical

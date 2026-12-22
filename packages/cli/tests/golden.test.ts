@@ -11,7 +11,14 @@ import { runCli } from "../src/index.js";
 // world, `$FIXTURE` is that world's root, so a snapshot carries no machine path.
 const GOLDEN = fileURLToPath(new URL("../../../tests/golden/", import.meta.url));
 
-const deps = (fixture: string) => ({ home: join(fixture, "home"), projectRoot: join(fixture, "project"), out: () => {} });
+// Confirmation snapshots stand on the OS approval seam: the injected approver approves and the
+// captured lines are what the command prints around the native dialog.
+const deps = (fixture: string) => ({
+  home: join(fixture, "home"),
+  projectRoot: join(fixture, "project"),
+  out: () => {},
+  approveOs: async () => ({ approved: true as const }),
+});
 
 function demoSkill(fixture: string): string {
   const skill = join(fixture, "demo-skill");
@@ -20,10 +27,15 @@ function demoSkill(fixture: string): string {
   return skill;
 }
 
-/** The two snapshots of a write are taken over an install that already happened. */
+/** Snapshots of an update, verify, or remove stand on an install that already happened. */
 async function installed(fixture: string): Promise<void> {
   const skill = demoSkill(fixture);
   expect(await runCli(["install", skill, "--target", "codex", "--confirm"], deps(fixture)), "the install the snapshot stands on").toBe(0);
+}
+
+async function installedProject(fixture: string): Promise<void> {
+  const skill = demoSkill(fixture);
+  expect(await runCli(["install", skill, "--target", "codex", "--project", "--confirm"], deps(fixture)), "the project install the snapshot stands on").toBe(0);
 }
 
 // A setting-up is either a few sync writes or an install that has to finish first.
@@ -37,10 +49,6 @@ const worlds: Record<string, Setup> = {
     mkdirSync(theirs, { recursive: true });
     writeFileSync(join(theirs, "SKILL.md"), "# theirs, not the hub's");
   },
-  "grant-refusal": (fixture) => {
-    mkdirSync(join(fixture, "home"), { recursive: true });
-    demoSkill(fixture);
-  },
   "broken-state": (fixture) => {
     mkdirSync(join(fixture, "home", ".installagents"), { recursive: true });
     writeFileSync(join(fixture, "home", ".installagents", "state.json"), "{ not json");
@@ -51,13 +59,30 @@ const worlds: Record<string, Setup> = {
   },
   "verify-clean": installed,
   "remove-preview": installed,
+  "remove-project-preview": installedProject,
+  "unlock-cleared": (fixture) => {
+    mkdirSync(join(fixture, "home", ".installagents"), { recursive: true });
+    writeFileSync(join(fixture, "home", ".installagents", "lock.json.writer"), "999999\n");
+  },
+  "update-preview": async (fixture) => {
+    await installed(fixture);
+    writeFileSync(join(fixture, "demo-skill", "SKILL.md"), "# demo v2");
+  },
+  "update-scope-all": installed,
+  "remove-scope-all": installed,
+  "export-preview": (fixture) => mkdirSync(join(fixture, "home"), { recursive: true }),
+  "export-replace-preview": (fixture) => {
+    mkdirSync(join(fixture, "home"), { recursive: true });
+    mkdirSync(join(fixture, "site"), { recursive: true });
+    writeFileSync(join(fixture, "site", "theirs.txt"), "not ours\n");
+  },
   // `doctor` prints a finding per thing a person must fix and answers exit 3 for any of them — a note
   // included, since D-103 found it answering 1 while printing `missing 0` — so the empty world and a
   // world with one stale writer lock are the two ends a move of this verb has to keep.
   "doctor-clean": (fixture) => mkdirSync(join(fixture, "home"), { recursive: true }),
   "doctor-stale-lock": (fixture) => {
     mkdirSync(join(fixture, "home", ".installagents"), { recursive: true });
-    // A pid no process holds: the lock is stale, and the next install is what clears it.
+    // A pid no process holds: the lock is stale, and only an explicit unlock clears it.
     writeFileSync(join(fixture, "home", ".installagents", "lock.json.writer"), "999999\n");
   },
 };
@@ -112,9 +137,12 @@ describe("golden CLI snapshots", () => {
         // The world's own tmp path goes back to the placeholder; anything else machine-specific is a
         // snapshot that cannot be compared on another machine, and it fails here rather than drifting.
         // `realpath` first: macOS hands out `/var/…` and the hub resolves it to `/private/var/…`.
+        // The plan digest hashes canonical absolute paths under the random temp root, so its
+        // value cannot be portable; normalizing only well-formed 64-hex lines keeps their shape checked.
         const got = render(argv, stdout, stderr, exit)
           .split(realpathSync(root)).join("$FIXTURE")
-          .split(root).join("$FIXTURE");
+          .split(root).join("$FIXTURE")
+          .replace(/^(  plan digest )[0-9a-f]{64}$/gm, "$1$PLAN_DIGEST");
         // `GOLDEN_WRITE=1` rewrites the snapshot instead of comparing it. It exists because a
         // snapshot nobody can regenerate is one people stop trusting; a review reads the diff.
         if (process.env.GOLDEN_WRITE === "1") { writeFileSync(join(GOLDEN, file), got); return; }

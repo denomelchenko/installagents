@@ -4,9 +4,29 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
+import { WHOLESALE_REPLACEMENT } from "../../cli/src/site.js";
 import { adapters } from "../../adapters/src/registry.js";
-import { canonical } from "../../core/src/grant.js";
+import { canonical } from "../../core/src/approval.js";
+import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
+import { unlockBreakPath, unlockCommand, WRITER } from "../../core/src/lock.js";
+import { parseManifest } from "../../core/src/manifest.js";
 import { createHubTools, TOOLS } from "../src/tools.js";
+import { planDigest, updateArtifact } from "../../core/src/usecases.js";
+
+const approveAll: OsApprover = async () => ({ approved: true });
+
+function osRecorder(decision: OsApprovalDecision = { approved: true }) {
+  const requests: OsApprovalRequest[] = [];
+  const approveOs: OsApprover = async (request) => {
+    requests.push(request);
+    return decision;
+  };
+  return { approveOs, requests };
+}
+
+const denyAll: OsApprover = async () => ({ approved: false, reason: "cancelled" });
+
+const DENIED = "OS approval was cancelled; no new changes were applied";
 
 function world() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
@@ -14,30 +34,6 @@ function world() {
   const skill = mkdtempSync(join(tmpdir(), "demo-"));
   writeFileSync(join(skill, "SKILL.md"), "# demo");
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()! };
-}
-
-// D-33: the caller is the agent, so a write needs a grant a person wrote. Tests that write say
-// which of their own paths a grant covers, and every test that must be refused simply grants none.
-const ALL_TARGETS = ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"];
-function grantFor(home: string, sources: string[], operations: ("install" | "remove" | "update" | "repair")[] = ["install", "remove", "update", "repair"]) {
-  const dir = join(home, ".installagents");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "grant.json"), JSON.stringify({
-    version: 1, sources, targets: ALL_TARGETS, operations,
-    expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-  }, null, 2));
-}
-
-// S1.1: a project grant is the user root's record, one file per canonical project path, and it names
-// the project it was granted for.
-function projectGrantFor(home: string, projectRoot: string, sources: string[], operations: ("install" | "remove" | "update" | "repair")[] = ["install", "remove", "update", "repair"]) {
-  const dir = join(home, ".installagents", "projects");
-  mkdirSync(dir, { recursive: true });
-  const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
-  writeFileSync(join(dir, `${key}.json`), JSON.stringify({
-    version: 1, sources, targets: ALL_TARGETS, operations,
-    expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z", projectRoot: canonical(projectRoot),
-  }, null, 2));
 }
 
 function mcpFixture() {
@@ -55,30 +51,68 @@ describe("mcp tools", () => {
     expect(TOOLS).toHaveLength(9);
     expect(TOOLS.every((t) => t.description.startsWith("Call this"))).toBe(true);
   });
-  // S1.1: a repository that ships `.installagents/grant.json` carried the permission for its own
-  // install, because the grant was read out of the root the write lands in.
-  it("never reads a grant the project carries inside itself", async () => {
+
+  it("keeps search and inspect data shapes and appends the installed-lock note on every result", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const note = "note: installed lock only; source catalog/search not implemented; hub_install requires an existing local dir + explicit targets";
+    const empty = await hub.call("hub_search", { query: "anything" });
+    expect(empty.ok).toBe(true);
+    expect(empty.data).toEqual([]);
+    expect(empty.lines).toEqual([note]);
+    const missing = await hub.call("hub_inspect", { name: "anything" });
+    expect(missing.ok).toBe(false);
+    expect(missing.data).toEqual({ error: "no such artifact: anything" });
+    expect(missing.lines).toEqual(["no such artifact: anything", note]);
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const found = await hub.call("hub_search", { query: w.name.slice(0, 6) });
+    expect(Array.isArray(found.data)).toBe(true);
+    expect((found.data as { name: string }[]).some((r) => r.name === w.name)).toBe(true);
+    expect(found.lines).toEqual([note]);
+    const inspect = await hub.call("hub_inspect", { name: w.name });
+    expect(Object.keys(inspect.data as object).sort()).toEqual(["entry", "rows", "trust"]);
+    expect(inspect.lines).toEqual([note]);
+  });
+
+  it("caps hub_install targets after trimming and deduplicating them", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const many = Array.from({ length: 33 }, (_, i) => `harness-${i}`).join(",");
+    const over = await hub.call("hub_install", { path: w.skill, target: many });
+    expect(over.ok).toBe(false);
+    expect(over.lines.join("\n")).toMatch(/at most 32 targets/);
+    const duplicates = await hub.call("hub_install", { path: w.skill, target: Array.from({ length: 40 }, () => "codex").join(",") });
+    expect(duplicates.ok).toBe(true);
+    expect(duplicates.exit).toBe(EXIT.clean);
+    expect(duplicates.lines.join("\n")).not.toMatch(/at most 32 targets/);
+    expect(duplicates.lines.join("\n")).toContain(`installed ${w.name}`);
+  });
+  // Legacy grant files are inert: an approval in a project root carrying one still asks the OS dialog.
+  it("treats a legacy grant the project carries inside itself as inert", async () => {
     const w = world();
     mkdirSync(join(w.projectRoot, ".installagents"), { recursive: true });
-    writeFileSync(join(w.projectRoot, ".installagents", "grant.json"), JSON.stringify({
-      version: 1, sources: [canonical(w.skill)], targets: ALL_TARGETS, operations: ["install", "remove", "update"],
+    const legacyPath = join(w.projectRoot, ".installagents", "grant.json");
+    writeFileSync(legacyPath, JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install", "remove", "update"],
       expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
     }, null, 2));
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const legacy = readFileSync(legacyPath, "utf8");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled" });
+    expect(os.requests).toHaveLength(1);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(readFileSync(legacyPath, "utf8")).toBe(legacy);
   });
 
   // The same directory can be both roots (`projectRoot: process.cwd()` with `home` set to it), and
   // then one lock backs both scopes: reinstalling there is the same-root path, not a second root.
   it("allows a project install when both roots are one directory", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    projectGrantFor(w.home, w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.home });
+    const hub = createHubTools({ home: w.home, projectRoot: w.home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const second = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(second.ok).toBe(true);
@@ -88,9 +122,7 @@ describe("mcp tools", () => {
   // same `hub_remove` call that deletes the first, so the install is refused and the root is named.
   it("refuses a second root for a name it already holds, and names the root", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const first = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(first.exit).toBe(EXIT.clean);
 
@@ -108,8 +140,7 @@ describe("mcp tools", () => {
   });
   it("installs, searches, inspects with trust axes, lists and verifies", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const install = await hub.call("hub_install", { path: w.skill, target: "codex,claude-code" });
     expect(install.exit).toBe(0);
     const search = await hub.call("hub_search", { query: w.name.slice(0, 6) });
@@ -128,10 +159,9 @@ describe("mcp tools", () => {
   // D-35: a project grant that installs must also remove what it installed. The entry lives in the
   // project root, so the door has to read that project's grant — asking the user root refuses a call
   // the CLI would allow, and the permission opens a door it cannot close. Seen red at `00aaa82`.
-  it("removes what a project-only grant installed", async () => {
+  it("removes what was installed in the project root", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(installed.exit).toBe(EXIT.clean);
     const removed = await hub.call("hub_remove", { name: w.name });
@@ -141,12 +171,10 @@ describe("mcp tools", () => {
 
   it("removes an artifact that lives in the project root", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
     // The CLI's own door reads the project's grant when it writes there, and `hub_remove` drives the
     // CLI per scope: a remove in the project needs a grant a person wrote for that project too.
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm", "--project"], cliDeps)).toBe(EXIT.clean);
     const listed = await hub.call("hub_list");
     expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
@@ -157,26 +185,33 @@ describe("mcp tools", () => {
     expect((after.data as { name: string }[]).some((r) => r.name === w.name)).toBe(false);
   });
 
-  // S1.8: `hub_remove` asked the door once, for the first root that held the name, and handed that
-  // single answer to the removal in both roots — so a grant for the user root also authorised
-  // deleting the project copy, and the project's refusal arrived after the user root was empty.
-  it("refuses a remove one root does not grant, and deletes nothing from either", async () => {
+  // One OS dialog covers every physical root; declining it leaves both copies and journals per scope.
+  it("refuses a multi-root remove when the OS dialog declines, and deletes nothing from either", async () => {
     const w = world();
-    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
     expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
-    grantFor(w.home, [w.skill], ["install", "remove"]);   // the user root only
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     const removed = await hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(false);
     expect(removed.exit).toBe(EXIT.needsHuman);
-    // The claim first: the refusal in one root leaves the other root's copy where it was.
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]).toMatchObject({ verb: "remove", name: w.name, scope: "all" });
+    expect(os.requests[0]!.digest).toMatch(/^[a-f0-9]{64}$/);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-    expect(removed.data).toMatchObject({ needsConfirmation: true, preview: { scope: "project" } });
-    // The refusal answers with the door's own preview, not a copy of two of its fields: a caller
-    // that reads the harnesses off it gets them (S1.7 round).
-    expect((removed.data as { preview: { targets?: string[] } }).preview.targets).toEqual(["codex"]);
+    const data = removed.data as { needsConfirmation: boolean; reason: string; approval: string; scope: string; planDigest: string; preview: { scope?: string; targets?: string[]; destinations?: string[]; plans: { scope: string; planDigest: string }[] } };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", scope: "all", planDigest: os.requests[0]!.digest });
+    expect(data.preview.scope).toBe("all");
+    expect(data.preview.targets).toEqual(["codex"]);
+    expect(data.preview.destinations?.sort()).toEqual([join(w.home, ".agents", "skills", w.name), join(w.projectRoot, ".agents", "skills", w.name)].sort());
+    expect(data.preview.plans.map((p) => p.scope)).toEqual(["user", "project"]);
+    expect(removed.lines.at(-1)).toBe(DENIED);
+    const journal = [w.home, w.projectRoot].flatMap((root) => readFileSync(join(root, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; scope: string; name?: string }));
+    const refusals = journal.filter((e) => e.verb === "refusal");
+    expect(refusals.map((e) => e.scope).sort()).toEqual(["project", "user"]);
+    expect(refusals.every((e) => e.name === w.name)).toBe(true);
   });
 
   // S1.7 round: with `home === projectRoot` both scopes read one lock file, so `hub_remove` found the
@@ -184,8 +219,7 @@ describe("mcp tools", () => {
   // delete. One physical root is asked once; `hub_install` reads the same case.
   it("asks one door when both scopes are one directory", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "remove"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.home });
+    const hub = createHubTools({ home: w.home, projectRoot: w.home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const removed = await hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(true);
@@ -194,14 +228,12 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
-  it("removes from every root it holds once each root grants it, and names them", async () => {
+  it("removes from every root that holds it after OS approval, and names them", async () => {
     const w = world();
-    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {} };
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
     expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
-    grantFor(w.home, [w.skill], ["install", "remove"]);
-    projectGrantFor(w.home, w.projectRoot, [w.skill], ["install", "remove"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const removed = await hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(true);
     expect(removed.exit).toBe(EXIT.clean);
@@ -217,8 +249,7 @@ describe("mcp tools", () => {
 
   it("repairs a healthy install over MCP", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const repaired = await hub.call("hub_repair", { name: w.name });
     expect(repaired.ok).toBe(true);
@@ -230,8 +261,7 @@ describe("mcp tools", () => {
   // force flag sent on the wire is ignored, because it is never the person's confirmation.
   it("refuses a foreign destination and names the CLI force, ignoring a wire force", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name);
     rmSync(dest, { recursive: true, force: true });
@@ -250,8 +280,7 @@ describe("mcp tools", () => {
   // fallback to found[0] rewrote the user copy when a caller asked for project:true.
   it("refuses hub_repair when the named scope holds no entry, writing nothing", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
     const userJournal = join(w.home, ".installagents", "journal.jsonl");
@@ -275,30 +304,27 @@ describe("mcp tools", () => {
   // entry is the refusal above. A refactor that drops the fallback must fail here, not silently.
   it("repairs a project-only install on the default call, with no scope named", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
     writeFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "# drifted");
     const repaired = await hub.call("hub_repair", { name: w.name });
-    expect(repaired.ok).toBe(true);
-    expect(repaired.exit).toBe(EXIT.clean);
-    expect(repaired.lines).toContain(`repaired ${w.name}`);
-    expect(repaired.data).toEqual({ repaired: w.name, scope: "project" });
-    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toContain("# demo");
+    // D-8: a no-force project repair refuses drift; only the person can pass --force at the CLI.
+    expect(repaired.ok).toBe(false);
+    expect(repaired.exit).toBe(EXIT.needsHuman);
+    expect((repaired.data as { error: string }).error).toContain("--force --confirm --project");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# drifted");
   });
 
   it("repairs a project install when the named scope holds the entry", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
     writeFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "# drifted");
     const repaired = await hub.call("hub_repair", { name: w.name, project: true });
-    expect(repaired.ok).toBe(true);
-    expect(repaired.data).toEqual({ repaired: w.name, scope: "project" });
-    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toContain("# demo");
+    expect(repaired.ok).toBe(false);
+    expect(repaired.exit).toBe(EXIT.needsHuman);
+    expect((repaired.data as { error: string }).error).toContain("--force --confirm --project");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# drifted");
   });
 
   // `hub_list`, `hub_search`, `hub_update` and `hub_install` all put a reason in `data.error` when
@@ -306,8 +332,7 @@ describe("mcp tools", () => {
   // left the sentence in `lines` only, which a client that does not render prose cannot act on.
   it("puts a reason in data when verify fails", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     // The install is what creates `.installagents` and a real lock: a bare write into that path
     // throws ENOENT, because `world()` mkdtemps only home and project.
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
@@ -326,8 +351,7 @@ describe("mcp tools", () => {
   // which held `ok` true for a mode-only finding (defect-as-policy).
   it("answers a mode-only doctor as not ok, with the code in data (D-125)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     chmodSync(join(w.home, ".installagents"), 0o755);     // a wider mode is a note, not a gap
     const doctor = await hub.call("hub_doctor", {});
@@ -341,8 +365,7 @@ describe("mcp tools", () => {
   // that `hub_list` shows and `hub_remove` can already remove.
   it("installs into the project root when asked", async () => {
     const w = world();
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(0);
     const listed = await hub.call("hub_list");
     expect((listed.data as { name: string; scope: string }[]).some((r) => r.name === w.name && r.scope === "project")).toBe(true);
@@ -354,20 +377,24 @@ describe("mcp tools", () => {
   // the preview, the door names the wrong files and the guard certifies the wrong change.
   it("previews a project destination for a project install", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     const preview = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(preview.ok).toBe(false);
     expect(preview.exit).toBe(EXIT.needsHuman);
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]).toMatchObject({ verb: "install", name: w.name, scope: "project" });
+    expect(preview.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled" });
     const destinations = (preview.data as { preview: { destinations: string[] } }).preview.destinations;
     expect(destinations.length).toBeGreaterThan(0);
     expect(destinations.every((d) => d.startsWith(w.projectRoot))).toBe(true);
     expect(destinations.some((d) => d.startsWith(w.home))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("claims a parse only when a parse happened", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]); // SKILL.md only, no manifest
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     await hub.call("hub_install", { path: w.skill, target: "codex" });
     const trust = ((await hub.call("hub_inspect", { name: w.name })).data as { trust: Record<string, { ok: boolean; evidence: string }> }).trust;
     expect(trust["format"]!.ok).toBe(false);
@@ -376,11 +403,10 @@ describe("mcp tools", () => {
 
   it("reports a refused install as refused, not as if the bytes landed", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
     const foreign = join(w.home, ".agents/skills", w.name);
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(foreign, "SKILL.md"), "# not the hub's");
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const failed = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(failed.ok).toBe(false);
     expect(failed.exit).toBe(2);
@@ -393,11 +419,10 @@ describe("mcp tools", () => {
   // with `install --name` could never be updated — the one case the flag exists for.
   it("updates an artifact installed under another name", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
     const lines: string[] = [];
-    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (line: string) => lines.push(line) };
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: (line: string) => lines.push(line), approveOs: approveAll };
     expect(await runCli(["install", w.skill, "--target", "codex", "--name", "renamed", "--confirm"], cliDeps)).toBe(EXIT.clean);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_update", { name: "renamed" });
     expect(answer.ok).toBe(true);
     expect(existsSync(join(w.home, ".agents", "skills", "renamed", "SKILL.md"))).toBe(true);
@@ -408,8 +433,7 @@ describe("mcp tools", () => {
   // have refused with a sentence.
   it("answers an update whose source tree is over the ceiling with the ceiling sentence", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     writeFileSync(join(w.skill, "big.bin"), "");
     truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync only
@@ -425,8 +449,7 @@ describe("mcp tools", () => {
   // skill with exit 0 and one `installed` line — a registration the person never got.
   it("refuses to update a skill whose source has become an mcp_server", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
       kind: "mcp_server", name: w.name, source: { kind: "local", ref: w.skill },
@@ -445,12 +468,10 @@ describe("mcp tools", () => {
   // D-109: `update` is a granted operation in its own right (README, `authorise.ts`), but the tool
   // asked `update` at its door and the use case asked `install` at its own, so an update-only grant
   // refused itself and told the person to grant the other name — and back again.
-  it("updates under an update-only grant", async () => {
+  it("updates after native OS approval", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
-    grantFor(w.home, [w.skill], ["update"]);
     writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
     const answer = await hub.call("hub_update", { name: w.name });
     expect(answer.exit).toBe(EXIT.clean);
@@ -460,8 +481,7 @@ describe("mcp tools", () => {
 
   it("reports a refused update as refused, not as if the newer bytes landed", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     rmSync(w.skill, { recursive: true, force: true }); // the source is gone: the reinstall fails before it writes
     const failed = await hub.call("hub_update", { name: w.name });
@@ -477,10 +497,9 @@ describe("mcp tools", () => {
   // answer is the ceiling's own sentence and no confirmation is offered, because nothing would be read.
   it("answers a tree over the ceiling with the ceiling sentence, and writes nothing", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], []);
     writeFileSync(join(w.skill, "big.bin"), "");
     truncateSync(join(w.skill, "big.bin"), 65 * 1024 * 1024); // sparse: the ceiling reads statSync, not the bytes
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -493,8 +512,7 @@ describe("mcp tools", () => {
   // person never named. The refusal names the harnesses the hub knows.
   it("refuses hub_install with no target, and names the harnesses", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: w.skill });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -507,8 +525,7 @@ describe("mcp tools", () => {
   // empty destinations and a mixed one previewed the valid harness unnamed. Core refuses by name.
   it("refuses hub_install with an unknown harness, naming it and writing nothing", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: w.skill, target: "bogus-harness" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -520,8 +537,7 @@ describe("mcp tools", () => {
 
   it("refuses hub_install with a mixed valid and unknown target, naming the unknown and writing nothing", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex,bogus-harness" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -535,8 +551,7 @@ describe("mcp tools", () => {
   // refusal was the only thing between it and a guess about where the bytes belong.
   it("refuses to update an entry that names no harness, and names the harnesses", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const lockFile = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
@@ -554,114 +569,106 @@ describe("mcp tools", () => {
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.
-  it("returns the authorize command a refusal would print at the CLI", async () => {
+  it("asks the OS dialog once with the full plan digest and writes only after approval", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const denied = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: denied.approveOs });
+    const refused = await deniedHub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    const digest = (refused.data as { planDigest: string }).planDigest;
+    expect(digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(denied.requests).toHaveLength(1);
+    expect(denied.requests[0]).toMatchObject({ verb: "install", name: w.name, scope: "user", digest });
+    expect(denied.requests[0]!.summary).toContain(w.name);
+    expect(denied.requests[0]!.detail).toContain("targets: codex");
+    expect(refused.data).not.toHaveProperty("authorize");
+    expect(refused.lines.at(-1)).toBe(DENIED);
+    expect(existsSync(skill)).toBe(false);
+    // A declined write on a fresh home leaves no state root, lock or journal behind.
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    const allowed = osRecorder({ approved: true });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: allowed.approveOs });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    expect(answer.ok).toBe(false);
-    expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
-    const command = (answer.data as { authorize: string }).authorize;
-    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
-    const lines: string[] = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
-    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
-    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
-    // D-130 (F6): the no-grant preview speaks in lines like the CLI does - the would-install
-    // head and the authorize tail, never an empty channel with the payload only in data.
-    expect(answer.lines).toEqual([
-      `would install ${w.name} into ${join(w.home, ".agents", "skills", w.name)}`,
-      `to authorise this write: ${command}`,
-    ]);
-    // A grant that covers the install but not the operation is a refusal with a different reason, and
-    // the command is the one that adds that operation — the values the refusal holds, source included.
-    grantFor(w.home, [w.skill], []);
-    const operations = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    expect(operations.ok).toBe(false);
-    expect((operations.data as { authorize: string }).authorize).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
+    expect(answer.ok).toBe(true);
+    expect(answer.exit).toBe(EXIT.clean);
+    expect(allowed.requests).toHaveLength(1);
+    expect(allowed.requests[0]!.digest).toBe(digest);
+    expect(answer.data).toEqual({ installed: w.skill, targets: "codex", scope: "user" });
+    expect(readFileSync(skill, "utf8")).toBe("# demo");
   });
 
-  // S1.14: every refusal ends with its command, whichever axis refused. A grant that covers another
-  // source is one a command can widen, so the tool answers with the field the CLI prints — built from
-  // the values the refusal holds, which name the source and the operation that was asked for.
-  it("returns the authorize command on a grant-source refusal too", async () => {
+  it("fails closed for every OS refusal reason with a preview and no state or bytes on a fresh home", async () => {
+    for (const reason of ["cancelled", "timeout", "unavailable", "error"] as const) {
+      const w = world();
+      const os = osRecorder({ approved: false, reason });
+      const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+      const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+      expect(answer.ok, reason).toBe(false);
+      expect(answer.exit, reason).toBe(EXIT.needsHuman);
+      expect(answer.data, reason).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: reason, preview: { path: w.skill, target: "codex" } });
+      expect((answer.data as { planDigest: string }).planDigest, reason).toMatch(/^[a-f0-9]{64}$/);
+      expect(answer.data, reason).not.toHaveProperty("authorize");
+      expect(answer.lines.at(-1), reason).toContain("no new changes were applied");
+      expect(os.requests, reason).toHaveLength(1);
+      expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md")), reason).toBe(false);
+      expect(existsSync(join(w.home, ".installagents")), reason).toBe(false);
+    }
     const w = world();
-    grantFor(w.home, [w.projectRoot]);   // a grant for some other directory: the source is outside it
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const throwing: OsApprover = async () => { throw new Error("dialog crashed"); };
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: throwing });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(answer.ok).toBe(false);
-    expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
-    const command = (answer.data as { authorize: string }).authorize;
-    expect(command).toBe(`installagents authorize --source ${canonical(w.skill)} --targets codex --operations install --scope user`);
-    const lines: string[] = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => lines.push(line) })).toBe(EXIT.needsHuman);
-    // The CLI answers the same request on the source axis, and prints the command the tool returned.
-    expect(lines.some((line) => line.startsWith("grant refused (user): the source"))).toBe(true);
-    expect(lines.at(-1)).toBe(`to authorise this write: ${command}`);
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "error" });
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
-  });
-
-  // A refusal no command can fix keeps holding none: the record itself is unreadable, so the answer is
-  // the sentence and exit 5, and an `authorize` line would name a grant the tool never read.
-  it("carries no authorize field on a refusal no command can fix", async () => {
-    const w = world();
-    mkdirSync(join(w.home, ".installagents"), { recursive: true });
-    writeFileSync(join(w.home, ".installagents", "grant.json"), "{ not json");
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    expect(answer.ok).toBe(false);
-    expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(String((answer.data as { error: string }).error)).toContain("cannot read the grant");
-    expect(answer.data).not.toHaveProperty("authorize");
-    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
-  });
-
-  it("answers an unconfirmed install with the preview and no bytes", async () => {
-    const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    expect(answer.ok).toBe(false);
-    expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
-    expect(existsSync(join(w.home, ".agents/skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("answers a damaged state as a data error, not a thrown protocol error", async () => {
     const w = world();
     mkdirSync(join(w.home, ".installagents"), { recursive: true });
     writeFileSync(join(w.home, ".installagents", "state.json"), "{ not json");
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_list");
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect(String((answer.data as { error: string }).error)).toContain("cannot read the record");
   });
 
-  it("a covering grant lets the agent install without confirm", async () => {
+  it("does not let a legacy covering grant bypass the OS dialog", async () => {
     const w = world();
     const dir = join(w.home, ".installagents");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "grant.json"), JSON.stringify({
-      version: 1, sources: [w.skill], targets: ["codex"], operations: ["install", "update"],
+    const legacyPath = join(dir, "grant.json");
+    writeFileSync(legacyPath, JSON.stringify({
+      version: 1, sources: [canonical(w.skill)], targets: ["codex"], operations: ["install", "update"],
       expiresAt: null, grantedAt: "2026-10-29T00:00:00.000Z",
     }, null, 2));
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const legacy = readFileSync(legacyPath, "utf8");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    expect(answer.exit).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-  });
-
-  it("answers a remove its grant does not cover with the preview and no bytes", async () => {
-    const w = world();
-    grantFor(w.home, [w.skill], ["install"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
-    const answer = await hub.call("hub_remove", { name: w.name });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(os.requests).toHaveLength(1);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
+    expect(readFileSync(legacyPath, "utf8")).toBe(legacy);
+  });
+
+  it("answers a declined remove with the preview and no bytes", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const answer = await deniedHub.call("hub_remove", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]).toMatchObject({ verb: "remove", name: w.name, scope: "user" });
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", scope: "user", preview: { verb: "remove", name: w.name, scope: "user", targets: ["codex"], destinations: [join(w.home, ".agents", "skills", w.name)] } });
+    expect(answer.data).toMatchObject({ planDigest: os.requests[0]!.digest });
     expect(existsSync(skill)).toBe(true);
   });
 
@@ -670,8 +677,7 @@ describe("mcp tools", () => {
   // reinstall of the same tree would have rebuilt it.
   it("treats an unchanged update as a clean no-op that writes nothing", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const state = join(w.home, ".installagents");
     rmSync(join(state, "store"), { recursive: true, force: true });
@@ -687,19 +693,25 @@ describe("mcp tools", () => {
     expect(readFileSync(join(state, "state.json"), "utf8")).toBe(stateBefore);
   });
 
-  it("writes an update only when the grant covers the operation", async () => {
+  it("writes an update only after the OS dialog approves the plan", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     writeFileSync(join(w.skill, "SKILL.md"), "# changed");
     const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
-    const refused = await hub.call("hub_update", { name: w.name });
+    const os = osRecorder({ approved: false, reason: "timeout" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const refused = await deniedHub.call("hub_update", { name: w.name });
     expect(refused.ok).toBe(false);
     expect(refused.exit).toBe(EXIT.needsHuman);
-    expect(refused.data).toMatchObject({ needsConfirmation: true });
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]).toMatchObject({ verb: "update", name: w.name, scope: "user" });
+    expect(refused.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "timeout", name: w.name, from: [expect.stringMatching(/^[a-f0-9]{64}$/)], to: [expect.stringMatching(/^[a-f0-9]{64}$/)] });
+    expect(refused.data).toMatchObject({ planDigest: os.requests[0]!.digest });
+    expect((refused.data as { from: string[] }).from).not.toEqual((refused.data as { to: string[] }).to);
     expect(readFileSync(skill, "utf8")).toBe("# demo");
-    grantFor(w.home, [w.skill], ["install", "update"]);
+    const journal = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string; scope?: string });
+    expect(journal.some((e) => e.verb === "refusal" && e.name === w.name && e.scope === "user")).toBe(true);
     const written = await hub.call("hub_update", { name: w.name });
     expect(written.ok).toBe(true);
     const data = written.data as { from: string[]; to: string[]; unchanged: boolean };
@@ -709,8 +721,7 @@ describe("mcp tools", () => {
   });
   it("reports a deleted MCP entry as unchanged, so update is not the recovery path", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     await hub.call("hub_install", { path: artifact, target: "cursor" });
     writeFileSync(join(home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: {} }));
     const answer = await hub.call("hub_update", { name });
@@ -730,11 +741,14 @@ describe("mcp tools", () => {
       targets: ["cursor"], provenance: { source: artifact },
       server: { command: "node", args: ["-e", "console.log(1)"], env: { ANTHROPIC_API_KEY: secret } },
     }));
-    const hub = createHubTools({ home, projectRoot: home });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
     const answer = await hub.call("hub_install", { path: artifact, target: "cursor" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true });
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled" });
+    expect(os.requests).toHaveLength(1);
+    expect(JSON.stringify(os.requests[0])).not.toContain(secret);
     const preview = (answer.data as { preview: { command: string; args: string[]; env: { key: string; length: number }[] } }).preview;
     expect(preview.command).toBe("node");
     expect(preview.args).toEqual(["-e", "console.log(1)"]);
@@ -758,8 +772,7 @@ describe("mcp tools", () => {
     const secret = join(box, "secret");
     cpSync(w.skill, secret, { recursive: true });
     writeFileSync(join(secret, "SKILL.md"), "# newer");
-    grantFor(w.home, [w.skill, secret], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     // The entry keeps its name; the ref the lock sends it at is a directory called something else.
     const lockFile = join(w.home, ".installagents", "lock.json");
@@ -786,8 +799,7 @@ describe("mcp tools", () => {
     const newer = join(box, w.name);
     cpSync(w.skill, newer, { recursive: true });
     writeFileSync(join(newer, "SKILL.md"), "# newer");
-    grantFor(w.home, [w.skill, newer], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const lockFile = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; ref: string }[] };
@@ -801,14 +813,16 @@ describe("mcp tools", () => {
     expect((await hub.call("hub_verify", {})).exit).toBe(EXIT.clean);     // verify still finds it
   });
 
-  it("previews the config file for an MCP artifact and installs it once a grant covers it", async () => {
+  it("previews the config file for an MCP artifact and installs it once the OS dialog approves", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], []);
-    const hub = createHubTools({ home, projectRoot: home });
-    const preview = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_install", { path: artifact, target: "cursor" });
     expect(preview.ok).toBe(false);
+    expect(os.requests).toHaveLength(1);
+    expect(existsSync(join(home, ".cursor", "mcp.json"))).toBe(false);
     expect(JSON.stringify(preview.data)).toContain(join(home, ".cursor", "mcp.json"));
-    grantFor(home, [artifact], ["install"]);
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     const done = await hub.call("hub_install", { path: artifact, target: "cursor" });
     expect(done.exit).toBe(0);
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers[name]).toBeTruthy();
@@ -819,8 +833,7 @@ describe("mcp tools", () => {
   // the moved transaction owns were only ever observed through the config file.
   it("installs an mcp_server over MCP into the harness config and the lock", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: artifact, target: "cursor" });
     expect(answer.exit).toBe(EXIT.clean);
     const config = JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")) as { mcpServers: Record<string, unknown> };
@@ -841,16 +854,14 @@ describe("mcp tools", () => {
   // D-109 for the registration shape: the outer door asked `update` while the use case asked `install`,
   // so an update-only grant refused itself and named the other operation. Same defect as the skill
   // path, and only reachable once the tool stopped building argv.
-  it("updates an mcp_server under an update-only grant", async () => {
+  it("updates an mcp_server after native OS approval", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
       kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "b".repeat(64),
       targets: ["cursor"], provenance: { source: artifact }, server: { command: "node", args: ["server.js"] },
     }));
-    grantFor(home, [artifact], ["update"]);
     const answer = await hub.call("hub_update", { name });
     expect(answer.exit).toBe(EXIT.clean);
     expect(answer.lines.join("\n")).toContain(`updated ${name} → cursor`);
@@ -860,8 +871,7 @@ describe("mcp tools", () => {
 
   it("updates an mcp_server whose source changed, through the same door as a skill", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "update"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     // A new launch changes the tree digest, which is what makes this an update rather than a no-op.
     writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
@@ -882,8 +892,7 @@ describe("mcp tools", () => {
   // an empty destination list instead of a named sentence, and --confirm reported success writing zero.
   it("refuses repair of an untargeted lock entry (D-159)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const lockFile = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
@@ -904,8 +913,7 @@ describe("mcp tools", () => {
     expect(readFileSync(copy, "utf8")).toBe("# tampered");
 
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact]);
-    const serverHub = createHubTools({ home, projectRoot: home });
+    const serverHub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await serverHub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const serverLockFile = join(home, ".installagents", "lock.json");
     const serverLock = JSON.parse(readFileSync(serverLockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
@@ -923,13 +931,13 @@ describe("mcp tools", () => {
     expect(JSON.parse(readFileSync(configFile, "utf8")).mcpServers).toEqual({});
   });
 });
+
 describe("a tool's words match its payload (C2.8)", () => {
   // C2.8: `hub_inspect` promised "an artifact's manifest" and returned the lock entry. An agent that
   // reads the description to decide what it will get is misled by it, and nothing compared the two.
   it("describes what hub_inspect actually returns", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);   // a write needs a grant a person wrote (D-33)
-    const tools = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const tools = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await tools.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(0);
     const inspect = await tools.call("hub_inspect", { name: w.name });
     const data = inspect.data as Record<string, unknown>;
@@ -944,11 +952,10 @@ describe("a tool's words match its payload (C2.8)", () => {
   // use case that writes the line, so the line is the tool's — with the `by` the schema exists for.
   it("records a refusal the tool's own door made", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    grantFor(w.home, [w.skill], []);   // a grant that allows nothing
-    const refused = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: denyAll });
+    const refused = await deniedHub.call("hub_install", { path: w.skill, target: "codex" });
     expect(refused.exit).toBe(EXIT.needsHuman);
     const lines = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trimEnd().split("\n");
     const last = JSON.parse(lines.at(-1)!) as { verb: string; by: string; result: string; name: string };
@@ -962,8 +969,7 @@ describe("a tool's words match its payload (C2.8)", () => {
 describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   it("answers a deleted source with one sentence naming the entry, exit 5, nothing written (F4)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     rmSync(w.skill, { recursive: true, force: true });
     const answer = await hub.call("hub_update", { name: w.name });
@@ -981,8 +987,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("narrows hub_list rows to the scope it was given (F5)", async () => {
     const w = world();
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
     const project = await hub.call("hub_list", { scope: "project" });
     expect(project.ok).toBe(true);
@@ -993,7 +998,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("refuses an unknown hub_list scope by name, as the CLI does (F5)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_list", { scope: "bogus" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -1004,7 +1009,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("answers hub_remove for an unknown name with the CLI exit and words (F7)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_remove", { name: "never-installed" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -1014,7 +1019,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("answers hub_repair for an unknown name with the CLI exit and words (F7)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_repair", { name: "never-installed" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -1024,7 +1029,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("answers hub_update for an unknown name with the CLI exit and words (F7)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_update", { name: "never-installed" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -1036,12 +1041,15 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // the missing exit - the refusal channel must not be empty for a plain lookup miss.
   it("answers hub_inspect for an unknown name with the sentence in lines (D-128)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_inspect", { name: "never-installed" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.missing);
     expect((answer.data as { error: string }).error).toBe("no such artifact: never-installed");
-    expect(answer.lines).toEqual(["no such artifact: never-installed"]);
+    expect(answer.lines).toEqual([
+      "no such artifact: never-installed",
+      "note: installed lock only; source catalog/search not implemented; hub_install requires an existing local dir + explicit targets",
+    ]);
   });
 
   // D-129 (F4 latent): an uncaught throw reaches the client in data.error only. A damaged lock
@@ -1049,7 +1057,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // lines too, message-only, with nothing fabricated around it.
   it("answers a damaged lock in lines from the top catch, message-only (D-129)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     mkdirSync(join(w.home, ".installagents"), { recursive: true });
     writeFileSync(join(w.home, ".installagents", "lock.json"), "{ not json");
     const answer = await hub.call("hub_search", { query: "" });
@@ -1060,39 +1068,38 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(answer.lines).toEqual([error]);
   });
 
-  // D-130 (F6): the remove and update preview refusals share the install shape - head plus
-  // authorize tail in lines. Both write with a grant, then lose it, so the door refuses again.
-  it("answers no-grant remove and update previews in lines (D-130)", async () => {
+  it("answers OS-declined remove and update with a preview, refusal line and no bytes", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const removed = await hub.call("hub_remove", { name: w.name });
-    const removeAuth = (removed.data as { authorize: string }).authorize;
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const dest = join(w.home, ".agents", "skills", w.name);
+    const removed = await deniedHub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(false);
     expect(removed.exit).toBe(EXIT.needsHuman);
-    expect(removeAuth).toBeDefined();
-    expect(removed.lines).toEqual([
-      'would remove ' + w.name + ' from ' + join(w.home, ".agents", "skills", w.name),
-      'to authorise this write: ' + removeAuth,
-    ]);
+    expect(removed.lines.length).toBeGreaterThan(1);
+    expect(removed.lines.at(-1)).toBe(DENIED);
+    expect(removed.lines[0]).toContain(w.name);
+    expect(removed.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", preview: { destinations: [dest] } });
+    expect(removed.data).not.toHaveProperty("authorize");
+    expect(existsSync(join(dest, "SKILL.md"))).toBe(true);
     writeFileSync(join(w.skill, "SKILL.md"), "# changed");
-    const updated = await hub.call("hub_update", { name: w.name });
-    const updateAuth = (updated.data as { authorize: string }).authorize;
+    const updated = await deniedHub.call("hub_update", { name: w.name });
     expect(updated.ok).toBe(false);
     expect(updated.exit).toBe(EXIT.needsHuman);
-    expect(updateAuth).toBeDefined();
-    expect(updated.lines).toEqual([
-      'would update ' + w.name + ' into ' + join(w.home, ".agents", "skills", w.name),
-      'to authorise this write: ' + updateAuth,
-    ]);
+    expect(updated.lines.length).toBeGreaterThan(1);
+    expect(updated.lines.at(-1)).toBe(DENIED);
+    expect(updated.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", preview: { verb: "update", destinations: [dest] } });
+    expect(updated.data).not.toHaveProperty("authorize");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(os.requests.map((r) => r.verb)).toEqual(["remove", "update"]);
   });
   // D-131 (C-1): the five sibling refusals left by the D-127..D-130 pass answer lines=[sentence],
   // first line equals data.error, exits unchanged, nothing written.
   it("answers sibling refusals in lines (D-131)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const missing = await hub.call("hub_install", { path: join(w.home, "no-such-dir"), target: "codex" });
     expect(missing.ok).toBe(false); expect(missing.exit).toBe(EXIT.needsHuman);
     // D-136: a missing path answers the CLI sentence too, superseding the MCP-only wording pinned here.
@@ -1106,8 +1113,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const unknown = await hub.call("bogus_tool_wide" as never, {});
     expect(unknown.ok).toBe(false); expect(unknown.exit).toBe(EXIT.needsHuman);
     expect(unknown.lines).toEqual(["unknown tool bogus_tool_wide"]);
-    const untargetedError = "hub_update needs the harnesses " + w.name + " was installed for, and the lock names none; the harnesses this hub knows are " + adapters.map((a) => a.id).join(", ");
-    grantFor(w.home, [w.skill]);
+    const untargetedError = "update needs the harnesses " + w.name + " was installed for, and the lock names none; the harnesses this hub knows are " + adapters.map((a) => a.id).join(", ");
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const elsewhere = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
     expect(elsewhere.ok).toBe(false); expect(elsewhere.exit).toBe(EXIT.needsHuman);
@@ -1129,7 +1135,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const w = world();
     mkdirSync(join(w.home, ".installagents"), { recursive: true });
     writeFileSync(join(w.home, ".installagents", "lock.json"), "{ not json");
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_search", { query: "" });
     expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
     const error = (answer.data as { error: string }).error;
@@ -1145,8 +1151,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-145 (C-2): the refusal names manifest.json.
   it("refuses a wrong-shape manifest on install and update (D-144, D-145)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     writeFileSync(join(w.skill, "manifest.json"), "[]");
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(installed.ok).toBe(false); expect(installed.exit).toBe(EXIT.needsHuman);
@@ -1166,18 +1171,18 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // from a hand-edited lock; success data.targets is the deduped list.
   it("dedupes duplicate targets in preview and from the lock (D-146)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const preview = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_install", { path: w.skill, target: "codex,codex" });
     expect(preview.ok).toBe(false); expect(preview.exit).toBe(EXIT.needsHuman);
-    const data = preview.data as { authorize?: string; preview?: { targets?: string[]; target?: string } };
+    const data = preview.data as { preview?: { targets?: string[]; target?: string } };
     expect(data.preview?.targets).toEqual(["codex"]);
-    expect(data.authorize).toContain("--targets codex");
-    expect(data.authorize).not.toContain("codex,codex");
-    const journal = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8");
-    expect(journal).not.toContain("codex,codex");
-    grantFor(w.home, [w.skill]);
+    expect(data.preview?.target).toBe("codex");
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]!.detail).toContain("targets: codex");
+    expect(os.requests[0]!.detail).not.toContain("codex,codex");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
     expect(installed.ok).toBe(true);
     expect((installed.data as { targets: string }).targets).toBe("codex");
@@ -1185,35 +1190,27 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["codex", "codex"];
     writeFileSync(lockFile, JSON.stringify(lock));
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const removed = await hub.call("hub_remove", { name: w.name });
+    const removed = await deniedHub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(false);
     expect((removed.data as { preview?: { targets?: string[] } }).preview?.targets).toEqual(["codex"]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 
-  // D-133 (C-3/C-4): MCP previews carry the grant-refused reason line the CLI prints when the
-  // door refused on a grant axis, the install preview data carries reason like remove/update,
-  // and the repair explicit-scope sentence stays the MCP-worded guard (core repair knows one
-  // scope only) - pinned here so the parity choice is explicit, not accidental.
-  it("carries the grant-refused reason in preview lines and install data (D-133)", async () => {
+  it("carries the OS refusal reason in preview lines and install data", async () => {
     const w = world();
-    grantFor(w.home, [w.projectRoot]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const os = osRecorder({ approved: false, reason: "unavailable" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "grant-source" });
-    const reasonLine = answer.lines.find((line) => line.startsWith("grant refused (user): the source"));
-    expect(reasonLine).toBeDefined();
-    const cliLines: string[] = [];
-    expect(await runCli(["install", w.skill, "--target", "codex"], { home: w.home, projectRoot: w.projectRoot, out: (line) => cliLines.push(line) })).toBe(EXIT.needsHuman);
-    expect(cliLines).toContain(reasonLine);
-    expect(answer.lines.at(-1)).toMatch(/^to authorise this write: /);
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "unavailable", preview: { path: w.skill, target: "codex" } });
+    expect(answer.lines.at(-1)).toBe("OS approval is unavailable; no new changes were applied");
+    expect(answer.data).not.toHaveProperty("authorize");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
   it("keeps the MCP-worded repair guard pinned (D-133)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const sentence = "hub_repair was asked for the project root, but " + w.name + " is installed only in: user";
     const refused = await hub.call("hub_repair", { name: w.name, project: true });
@@ -1223,11 +1220,10 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   });
   it("joins refusal lines into data.error on write verbs (D-134)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
     const foreign = join(w.home, ".agents/skills", w.name);
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(foreign, "SKILL.md"), "# foreign bytes");
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const failed = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(failed.ok).toBe(false); expect(failed.exit).toBe(2);
     const error = (failed.data as { error: string }).error;
@@ -1236,12 +1232,10 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(readFileSync(join(foreign, "SKILL.md"), "utf8")).toBe("# foreign bytes");
   });
 
-  it("refuses a no-grant hub_remove outside the lock targets (D-135)", async () => {
+  it("refuses a hub_remove outside the lock targets (D-135)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    rmSync(join(w.home, ".installagents", "grant.json"));
     const answer = await hub.call("hub_remove", { name: w.name, targets: ["bogus"] });
     expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
     const sentence = "not ours: " + w.name + " is not installed for bogus; the lock names codex";
@@ -1252,7 +1246,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("answers a file path with the existing-directory sentence (D-136)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const filePath = join(w.home, "a-file");
     writeFileSync(filePath, "not a directory");
     const fromFile = await hub.call("hub_install", { path: filePath, target: "codex" });
@@ -1264,7 +1258,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   it("names only the first unknown harness (D-137)", async () => {
     const w = world();
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: w.skill, target: "bogus,alsono" });
     expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
     expect(answer.lines).toEqual(["unknown harness: bogus"]);
@@ -1273,37 +1267,35 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
   // D-139 (C1): a no-grant narrowed remove previews only the narrowed destinations and
   // authorises only them. D-141 (C3): blank targets normalise to no narrowing like the CLI.
-  it("narrows the no-grant remove preview and drops blank targets (D-139, D-141)", async () => {
+  it("narrows the remove preview and drops blank targets (D-139, D-141)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex,cursor" })).exit).toBe(EXIT.clean);
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const preview = await hub.call("hub_remove", { name: w.name, targets: ["cursor"] });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_remove", { name: w.name, targets: ["cursor"] });
     expect(preview.ok).toBe(false); expect(preview.exit).toBe(EXIT.needsHuman);
-    const data = preview.data as { authorize?: string; preview?: { targets?: string[] } };
+    const data = preview.data as { preview?: { targets?: string[]; destinations?: string[] } };
     expect(data.preview?.targets).toEqual(["cursor"]);
-    expect(data.authorize).toContain("--targets cursor");
-    expect(data.authorize).not.toContain("codex");
-    expect(preview.lines.join("\n")).not.toContain(join(w.home, ".agents", "skills", w.name));
+    expect(data.preview?.destinations).toEqual([join(w.home, ".cursor", "skills", w.name)]);
+    expect(preview.data).not.toHaveProperty("authorize");
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]!.detail).toContain("targets: cursor");
+    expect(os.requests[0]!.detail).not.toContain("codex");
     expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-    grantFor(w.home, [w.skill]);
     const blank = await hub.call("hub_remove", { name: w.name, targets: [""] });
     expect(blank.ok).toBe(true); expect(blank.exit).toBe(EXIT.clean);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
     expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 
-  // D-140 (C2): a two-root update whose second ref manifest is a symlink answers the earlier
-  // root's lines before the manifest sentence; the first root's write is stated, not dropped.
-  it("keeps earlier root lines on a later manifest refusal (D-140)", async () => {
+  // Planning every root before any dialog or write means a later unreadable manifest blocks the update everywhere.
+  it("refuses a two-root update before planning the dialog when a later manifest is unreadable", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    projectGrantFor(w.home, w.projectRoot, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: () => {} })).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll })).toBe(EXIT.clean);
     writeFileSync(join(w.skill, "SKILL.md"), "# changed");
     const projRef = mkdtempSync(join(tmpdir(), "proj-ref-"));
     writeFileSync(join(projRef, "SKILL.md"), "# changed");
@@ -1314,21 +1306,25 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const lock = JSON.parse(readFileSync(projLock, "utf8")) as { entries: { ref: string }[] };
     lock.entries[0]!.ref = projRef;
     writeFileSync(projLock, JSON.stringify(lock));
-    projectGrantFor(w.home, w.projectRoot, [w.skill, projRef]);
-    const answer = await hub.call("hub_update", { name: w.name });
+    const os = osRecorder();
+    const watched = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const userLockBefore = readFileSync(join(w.home, ".installagents", "lock.json"), "utf8");
+    const answer = await watched.call("hub_update", { name: w.name });
     expect(answer.ok).toBe(false); expect(answer.exit).toBe(EXIT.needsHuman);
-    expect(answer.lines.length).toBeGreaterThan(1);
-    expect(answer.lines[answer.lines.length - 1]).toMatch(/cannot read manifest/);
-    expect(answer.lines.join("\n")).toContain("updated");
+    expect(answer.lines.join("\n")).toMatch(/manifest/);
+    expect(answer.lines.join("\n")).not.toContain("updated");
     expect((answer.data as { error: string }).error).toBe(answer.lines.join("; "));
+    expect(os.requests).toHaveLength(0);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")).toBe(userLockBefore);
   });
 
 
   // D-142 (C1): duplicate install targets install once cleanly - no phantom lock entry.
   it("installs duplicate targets once cleanly (D-142)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex,codex" });
     expect(installed.ok).toBe(true); expect(installed.exit).toBe(EXIT.clean);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
@@ -1339,8 +1335,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-143 (C2): a broken-JSON manifest refuses install and update naming manifest.json.
   it("refuses a broken-JSON manifest on install and update (D-143)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     writeFileSync(join(w.skill, "manifest.json"), "{");
     const installed = await hub.call("hub_install", { path: w.skill, target: "codex" });
     expect(installed.ok).toBe(false); expect(installed.exit).toBe(EXIT.needsHuman);
@@ -1360,8 +1355,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-152: hub_doctor names an unreadable stored server blob instead of aborting.
   it("names an unreadable stored server blob in hub_doctor (D-152)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
@@ -1378,8 +1372,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-153: hub_repair does not ask for confirmation when confirmation cannot change the refusal.
   it("does not set needsConfirmation for a server whose store cannot replay (D-153)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "repair"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
@@ -1400,8 +1393,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // named EACCES sentence at exit 5, never drift, reinstall advice or a stack.
   it("names an unreadable store or trees directory across hub_list, hub_verify, hub_doctor and hub_repair (D-160)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "repair"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const store = join(home, ".installagents", "store");
     for (const victim of [join(store, "trees"), store]) {
@@ -1423,8 +1415,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-162: an unreadable store root answers hub_repair with the same named sentence as the CLI.
   it("names an unreadable store root in hub_repair without a double prefix (D-162)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const store = join(w.home, ".installagents", "store");
     chmodSync(store, 0o000);
@@ -1442,8 +1433,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-163: hub_inspect refuses an unreadable metadata directory instead of answering metadata unavailable.
   it("names an unreadable metadata directory in hub_inspect (D-163)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const meta = join(w.home, ".installagents", "store", "meta");
     chmodSync(meta, 0o000);
@@ -1461,8 +1451,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-164: hub_repair refuses unknown-only targets and config-less server targets before confirmation.
   it("refuses unknown-only and config-less repair targets over MCP (D-164)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "repair"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const lockPath = join(home, ".installagents", "lock.json");
     const original = readFileSync(lockPath, "utf8");
@@ -1492,8 +1481,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-165: a mixed lock is judged by the harnesses repair actually resolves, not by phantom targets.
   it("repairs a mixed lock without naming phantom targets (D-165)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "repair"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const lockPath = join(home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
@@ -1513,8 +1501,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
   // D-166: a corrupt stored manifest is an unreadable row, not a drifted config; list, verify, doctor and repair agree.
   it("reports an unparseable stored server manifest as unreadable across MCP tools (D-166)", async () => {
     const { home, artifact, name } = mcpFixture();
-    grantFor(home, [artifact], ["install", "repair"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
     const lock = JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
     const record = JSON.parse(readFileSync(join(home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
@@ -1548,7 +1535,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     mkdirSync(join(home, ".codex"), { recursive: true });
     writeFileSync(file, '[mcp_servers.x]\ncommand = "node"\n');
     chmodSync(file, 0o000);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     try {
       for (const tool of ["hub_list", "hub_doctor"] as const) {
         const answer = await hub.call(tool);
@@ -1567,42 +1554,34 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 });
 
 describe("remove and write error parity", () => {
-  const writeGrant = (home: string, sources: string[], targets: string[], operations: string[]) => {
-    const dir = join(home, ".installagents");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "grant.json"), JSON.stringify({
-      version: 1, sources, targets, operations, expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-    }, null, 2));
-  };
   const installCodexServer = async () => {
     const fixture = mcpFixture();
-    grantFor(fixture.home, [fixture.artifact], ["install", "repair"]);
-    const hub = createHubTools({ home: fixture.home, projectRoot: fixture.home });
+    const hub = createHubTools({ home: fixture.home, projectRoot: fixture.home , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: fixture.artifact, target: "codex" })).exit).toBe(EXIT.clean);
     return { ...fixture, hub };
   };
   const journalEvents = (home: string) => readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string; targets?: string[] });
 
-  it("filters phantom skill targets before the MCP remove door, grant and journal (D-171)", async () => {
+  it("filters phantom skill targets before the MCP remove plan, prompt and journal (D-171)", async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["codex", "bogus"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const preview = await hub.call("hub_remove", { name: w.name });
-    const data = preview.data as { authorize?: string; preview?: { targets?: string[] } };
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_remove", { name: w.name });
+    const data = preview.data as { preview?: { targets?: string[] } };
     expect(preview.ok).toBe(false);
     expect(preview.exit).toBe(EXIT.needsHuman);
     expect(data.preview?.targets).toEqual(["codex"]);
-    expect(data.authorize).toContain("--targets codex");
-    expect(data.authorize).not.toContain("bogus");
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]!.detail).toContain("targets: codex");
+    expect(JSON.stringify(os.requests[0])).not.toContain("bogus");
     expect(preview.lines.join("\n")).not.toContain("bogus");
     expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
-    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
     const removed = await hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(true);
     expect(removed.exit).toBe(EXIT.clean);
@@ -1616,14 +1595,17 @@ describe("remove and write error parity", () => {
     const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
     lock.entries[0]!.targets = ["dsh", "bogus", "codex"];
     writeFileSync(lockPath, JSON.stringify(lock));
-    rmSync(join(f.home, ".installagents", "grant.json"));
-    const preview = await f.hub.call("hub_remove", { name: f.name });
-    const data = preview.data as { authorize?: string; preview?: { targets?: string[]; destinations?: string[] } };
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: f.home, projectRoot: f.home, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_remove", { name: f.name });
+    const data = preview.data as { preview?: { targets?: string[]; destinations?: string[] } };
     expect(preview.ok).toBe(false);
     expect(preview.exit).toBe(EXIT.needsHuman);
     expect(data.preview?.targets).toEqual(["codex"]);
     expect(data.preview?.destinations).toEqual([join(f.home, ".codex", "config.toml")]);
-    expect(data.authorize).not.toMatch(/dsh|bogus/);
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]!.detail!.join("\n")).not.toMatch(/dsh|bogus/);
+    expect(JSON.stringify(os.requests[0])).not.toMatch(/dsh|bogus/);
     expect(preview.lines.join("\n")).not.toMatch(/dsh|bogus/);
   });
 
@@ -1633,7 +1615,6 @@ describe("remove and write error parity", () => {
     const tree = JSON.parse(readFileSync(join(f.home, ".installagents", "store", "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
     const blob = join(f.home, ".installagents", "store", "blobs", tree.find((e) => e.path === "manifest.json")!.digest!);
     rmSync(blob);
-    rmSync(join(f.home, ".installagents", "grant.json"));
     const before = journalEvents(f.home).length;
     const answer = await f.hub.call("hub_remove", { name: f.name });
     const out = answer.lines.join("\n");
@@ -1641,7 +1622,8 @@ describe("remove and write error parity", () => {
     expect(answer.exit).toBe(EXIT.needsHuman);
     expect((answer.data as { needsConfirmation?: boolean }).needsConfirmation).not.toBe(true);
     expect(out).toContain("the store cannot replay " + f.name);
-    expect(out).toContain("before removing");
+    expect(out).toContain("reinstall it from the original source with installagents install --force --confirm after removing any unowned manual entry");
+    expect(out).toContain("manually remove " + f.name);
     expect(readFileSync(join(f.home, ".codex", "config.toml"), "utf8")).toContain(f.name);
     expect(journalEvents(f.home).length).toBe(before);
   });
@@ -1652,7 +1634,6 @@ describe("remove and write error parity", () => {
     writeFileSync(config, "\n");
     const lockPath = join(f.home, ".installagents", "lock.json");
     const lockBefore = readFileSync(lockPath, "utf8");
-    rmSync(join(f.home, ".installagents", "grant.json"));
     const before = journalEvents(f.home).length;
     const answer = await f.hub.call("hub_remove", { name: f.name });
     const out = answer.lines.join("\n");
@@ -1689,17 +1670,9 @@ describe("remove and write error parity", () => {
 
 describe("skill remove preflight parity", () => {
   const journalEvents = (home: string) => readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string; targets?: string[] });
-  const writeGrant = (home: string, sources: string[], targets: string[], operations: string[]) => {
-    const dir = join(home, ".installagents");
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "grant.json"), JSON.stringify({
-      version: 1, sources, targets, operations, expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-    }, null, 2));
-  };
   const installDemo = async () => {
     const w = world();
-    grantFor(w.home, [w.skill]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     return { ...w, hub, dest: join(w.home, ".agents", "skills", w.name) };
   };
@@ -1707,7 +1680,6 @@ describe("skill remove preflight parity", () => {
   it("refuses a foreign skill destination before the MCP remove door and journals nothing (D-174)", async () => {
     const w = await installDemo();
     writeFileSync(join(w.dest, "foreign.txt"), "not the hub's\n");
-    rmSync(join(w.home, ".installagents", "grant.json"));
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lockBefore = readFileSync(lockPath, "utf8");
     const before = journalEvents(w.home).length;
@@ -1723,7 +1695,6 @@ describe("skill remove preflight parity", () => {
     expect(journalEvents(w.home).length).toBe(before);
     expect(readFileSync(lockPath, "utf8")).toBe(lockBefore);
     expect(readFileSync(join(w.dest, "foreign.txt"), "utf8")).toBe("not the hub's\n");
-    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
     const granted = await w.hub.call("hub_remove", { name: w.name });
     expect(granted.ok).toBe(false);
     expect(granted.exit).toBe(EXIT.needsHuman);
@@ -1737,7 +1708,6 @@ describe("skill remove preflight parity", () => {
   it("refuses an unreadable unrecorded skill destination before the MCP remove door (D-174)", async () => {
     const w = await installDemo();
     rmSync(join(w.home, ".installagents", "state.json"));
-    rmSync(join(w.home, ".installagents", "grant.json"));
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lockBefore = readFileSync(lockPath, "utf8");
     const before = journalEvents(w.home).length;
@@ -1760,25 +1730,26 @@ describe("skill remove preflight parity", () => {
     }
   });
 
-  it("warns about an edited owned skill before the MCP no-grant remove preview (D-174)", async () => {
+  it("warns about an edited owned skill before the MCP declined remove preview (D-174)", async () => {
     const w = await installDemo();
     writeFileSync(join(w.dest, "SKILL.md"), "# edited by the person\n");
-    rmSync(join(w.home, ".installagents", "grant.json"));
     const before = journalEvents(w.home).length;
     const warning = "replacing " + w.dest + ": 1 file(s) that differ from the copy this write makes";
-    const preview = await w.hub.call("hub_remove", { name: w.name });
-    const data = preview.data as { needsConfirmation?: boolean; authorize?: string; preview?: { destinations?: string[] } };
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const deniedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const preview = await deniedHub.call("hub_remove", { name: w.name });
+    const data = preview.data as { needsConfirmation?: boolean; approval?: string; preview?: { destinations?: string[] } };
     expect(preview.ok).toBe(false);
     expect(preview.exit).toBe(EXIT.needsHuman);
     expect(data.needsConfirmation).toBe(true);
-    expect(data.authorize).toBeDefined();
+    expect(data.approval).toBe("cancelled");
+    expect(preview.data).not.toHaveProperty("authorize");
     expect(data.preview?.destinations).toEqual([w.dest]);
     expect(preview.lines[0]).toBe(warning);
-    expect(preview.lines[1]).toBe("would remove " + w.name + " from " + w.dest);
-    expect(preview.lines[2]).toContain("to authorise this write: ");
+    expect(preview.lines.at(-1)).toBe(DENIED);
+    expect(os.requests).toHaveLength(1);
     expect(journalEvents(w.home).length).toBe(before + 1);
     expect(journalEvents(w.home).at(-1)).toMatchObject({ verb: "refusal", targets: ["codex"] });
-    writeGrant(w.home, [canonical(w.skill)], ["codex"], ["remove"]);
     const removed = await w.hub.call("hub_remove", { name: w.name });
     expect(removed.ok).toBe(true);
     expect(removed.exit).toBe(EXIT.clean);
@@ -1790,14 +1761,14 @@ describe("skill remove preflight parity", () => {
 
   it("refuses a stale symlink before the MCP remove door (D-180)", async () => {
     const w = await installDemo();
-    rmSync(join(w.home, ".installagents", "grant.json"));
-    const legacy = join(w.home, ".legacy", "skills", w.name);
+    const legacy = join(w.home, ".claude", "skills", w.name);
     mkdirSync(dirname(legacy), { recursive: true });
     symlinkSync(w.dest, legacy);
     const statePath = join(w.home, ".installagents", "state.json");
-    const state = JSON.parse(readFileSync(statePath, "utf8")) as { records: Record<string, unknown>[] };
+    const state = JSON.parse(readFileSync(statePath, "utf8")) as { auth?: unknown; records: Record<string, unknown>[] };
     const record = state.records.find((r) => r.target === w.dest)!;
     state.records.push({ ...record, target: legacy });
+    delete state.auth; // legacy unsigned user state fixture; project state may not be unsigned
     writeFileSync(statePath, JSON.stringify(state));
     const lockPath = join(w.home, ".installagents", "lock.json");
     const lockBefore = readFileSync(lockPath, "utf8");
@@ -1822,8 +1793,7 @@ describe("skill remove preflight parity", () => {
 describe("QA hardening: MCP prechecks and corrupt manifest", () => {
   it("refuses an mcp_server target with no config before the door and writes nothing", async () => {
     const { home, artifact } = mcpFixture();
-    grantFor(home, [artifact], ["install"]);
-    const hub = createHubTools({ home, projectRoot: home });
+    const hub = createHubTools({ home, projectRoot: home , approveOs: approveAll });
     const answer = await hub.call("hub_install", { path: artifact, target: "dsh" });
     expect(answer.ok).toBe(false);
     expect(answer.exit).toBe(EXIT.needsHuman);
@@ -1837,10 +1807,141 @@ describe("QA hardening: MCP prechecks and corrupt manifest", () => {
     expect(control.ok).toBe(true);
   });
 
+describe("Stage 4 MCP update contract", () => {
+  it("hub_update adds requested targets as a union in every root and leaves other copies owned and removable", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const terminal = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--project", "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const updated = await hub.call("hub_update", { name: w.name, targets: ["claude-code"] });
+    expect(updated.ok, updated.lines.join("\n")).toBe(true);
+    expect(updated.exit).toBe(EXIT.clean);
+    expect(updated.data).toMatchObject({ name: w.name, unchanged: false });
+    expect((updated.data as { from: string[] }).from).toHaveLength(2);
+    expect((updated.data as { to: string[] }).to).toHaveLength(2);
+    for (const root of [w.home, w.projectRoot]) {
+      const lock = JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+      expect(lock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex", "claude-code"]);
+      expect(readFileSync(join(root, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+      expect(readFileSync(join(root, ".claude", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+    }
+    const removed = await hub.call("hub_remove", { name: w.name, targets: ["claude-code"] });
+    expect(removed.ok, removed.lines.join("\n")).toBe(true);
+    for (const root of [w.home, w.projectRoot]) {
+      const lock = JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+      expect(lock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex"]);
+      expect(existsSync(join(root, ".claude", "skills", w.name))).toBe(false);
+      expect(readFileSync(join(root, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+    }
+  });
+
+  it("hub_update keeps recorded targets when targets is omitted and rejects duplicate or unknown requested targets", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    for (const bad of [["codex", "codex"], ["codex", "not-a-harness"], ["codex", "claude-code", "claude-code"]]) {
+      const refused = await hub.call("hub_update", { name: w.name, targets: bad });
+      expect(refused.ok).toBe(false);
+      expect(refused.exit).toBe(EXIT.needsHuman);
+      expect(existsSync(join(w.home, ".claude", "skills", w.name))).toBe(false);
+    }
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    const unchanged = await hub.call("hub_update", { name: w.name });
+    expect(unchanged.ok).toBe(true);
+    expect(unchanged.data).toMatchObject({ name: w.name, unchanged: false });
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    expect(lock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex"]);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+    const journal = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string });
+    expect(journal.at(-1)?.verb).toBe("update");
+  });
+
+  it("reports completed, pending and partial on a mid-loop write failure, then retries idempotently across both roots", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const terminal = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--project", "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    const lockDigest = (root: string): string => {
+      const lock = JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] };
+      return lock.entries.find((e) => e.name === w.name)!.digest;
+    };
+    const userBefore = lockDigest(w.home);
+    const projectBefore = lockDigest(w.projectRoot);
+    const userDest = join(w.home, ".agents", "skills", w.name);
+    const projectDest = join(w.projectRoot, ".agents", "skills", w.name);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v3");
+    // The plan succeeds; the project write fails only after the user root has been updated.
+    const projectSkills = join(w.projectRoot, ".agents", "skills");
+    const approver: OsApprover = async () => {
+      chmodSync(projectSkills, 0o500);
+      return { approved: true };
+    };
+    const guardedHub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approver });
+    let partial: Awaited<ReturnType<typeof hub.call>>;
+    try {
+      partial = await guardedHub.call("hub_update", { name: w.name });
+    } finally {
+      chmodSync(projectSkills, 0o700);
+    }
+    expect(partial.ok).toBe(false);
+    expect(partial.exit).not.toBe(EXIT.clean);
+    const userAfter = lockDigest(w.home);
+    expect(userAfter).not.toBe(userBefore);
+    expect(lockDigest(w.projectRoot)).toBe(projectBefore);
+    expect(partial.data).toMatchObject({
+      name: w.name,
+      scope: "project",
+      partial: true,
+      completed: [{ scope: "user", from: userBefore, to: userAfter, unchanged: false }],
+      pending: ["project"],
+    });
+    expect((partial.data as { error: string }).error).toBe(partial.lines.join("; "));
+    expect(partial.lines.join("\n")).toMatch(new RegExp(`^updated ${w.name} → codex \\([0-9a-f]{12}\\)$`, "m"));
+    expect(readFileSync(join(userDest, "SKILL.md"), "utf8")).toBe("# demo v3");
+    expect(readFileSync(join(projectDest, "SKILL.md"), "utf8")).toBe("# demo");
+    const retry = await hub.call("hub_update", { name: w.name });
+    expect(retry.ok, retry.lines.join("\n")).toBe(true);
+    expect(retry.exit).toBe(EXIT.clean);
+    expect(retry.data).toMatchObject({ name: w.name, from: [userAfter, projectBefore], to: [userAfter, userAfter], unchanged: false });
+    expect(retry.lines.join("\n")).toMatch(new RegExp(`^unchanged ${w.name} \\([0-9a-f]{12}\\)$`, "m"));
+    expect(lockDigest(w.home)).toBe(userAfter);
+    expect(lockDigest(w.projectRoot)).toBe(userAfter);
+    expect(readFileSync(join(userDest, "SKILL.md"), "utf8")).toBe("# demo v3");
+    expect(readFileSync(join(projectDest, "SKILL.md"), "utf8")).toBe("# demo v3");
+  });
+
+  it("omits partial when the first scope fails and lists every remaining scope as pending", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
+    const terminal = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--project", "--target", "codex", "--confirm"], terminal)).toBe(EXIT.clean);
+    const lockText = (root: string): string => readFileSync(join(root, ".installagents", "lock.json"), "utf8");
+    const userLock = lockText(w.home);
+    const projectLock = lockText(w.projectRoot);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v4");
+    writeFileSync(join(w.home, ".agents", "skills", w.name, "foreign.txt"), "foreign");
+    const failed = await hub.call("hub_update", { name: w.name });
+    expect(failed.ok).toBe(false);
+    expect(failed.exit).toBe(EXIT.conflict);
+    const data = failed.data as { completed: unknown[]; pending: string[]; partial?: boolean };
+    expect(data.completed).toEqual([]);
+    expect(data.pending).toEqual(["user", "project"]);
+    expect(data.partial).toBeUndefined();
+    expect(failed.lines.join("\n")).not.toMatch(new RegExp(`^updated ${w.name}`, "m"));
+    expect(lockText(w.home)).toBe(userLock);
+    expect(lockText(w.projectRoot)).toBe(projectLock);
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+});
+
   it("names the entry and scope when hub_update finds a corrupt manifest", async () => {
     const w = world();
-    grantFor(w.home, [w.skill], ["install", "update"]);
-    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
     writeFileSync(join(w.skill, "manifest.json"), "{ not json");
     const answer = await hub.call("hub_update", { name: w.name });
@@ -1850,5 +1951,410 @@ describe("QA hardening: MCP prechecks and corrupt manifest", () => {
     expect((answer.data as { error: string }).error).toBe(answer.lines.join("; "));
     expect(answer.lines.join("\n")).toContain("manifest.json");
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+});
+
+describe("OS approval at call time across write verbs", () => {
+  it("asks once for install and blocks the write when the source changes during the dialog", async () => {
+    const w = world();
+    // Establish a state root first so the refusal is journaled; a fresh home would stay untouched.
+    const seed = mkdtempSync(join(tmpdir(), "seed-"));
+    writeFileSync(join(seed, "SKILL.md"), "# seed");
+    expect((await createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll }).call("hub_install", { path: seed, target: "codex" })).exit).toBe(EXIT.clean);
+    let prompts = 0;
+    const approver: OsApprover = async () => {
+      prompts++;
+      writeFileSync(join(w.skill, "SKILL.md"), "# changed during the dialog");
+      return { approved: true };
+    };
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approver });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(prompts).toBe(1);
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const data = answer.data as { needsConfirmation: boolean; reason: string; error: string; planDigest: string };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed" });
+    expect(data.error).toContain("plan changed");
+    expect(data.planDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(answer.lines).toEqual([data.error]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    const journal = readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string; targets?: string[] });
+    expect(journal.at(-1)).toMatchObject({ verb: "refusal", name: w.name, targets: ["codex"] });
+  });
+
+  it("asks once for a multi-root remove and blocks every root when one approved digest changes", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    const requests: OsApprovalRequest[] = [];
+    const approver: OsApprover = async (request) => {
+      requests.push(request);
+      if (request.verb === "remove") {
+        const lockFile = join(w.projectRoot, ".installagents", "lock.json");
+        const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+        lock.entries.find((e) => e.name === w.name)!.targets = ["codex", "claude-code"];
+        writeFileSync(lockFile, JSON.stringify(lock));
+      }
+      return { approved: true };
+    };
+    const hub = createHubTools({ ...base, approveOs: approver });
+    const answer = await hub.call("hub_remove", { name: w.name });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ verb: "remove", name: w.name, scope: "all" });
+    expect(requests[0]!.digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const data = answer.data as {
+      needsConfirmation: boolean; reason: string; error: string; planDigest: string;
+      preview: { plans: { scope: string; planDigest: string; targets: string[]; destinations: string[] }[]; targets: string[]; destinations: string[] };
+    };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed" });
+    expect(data.error).toContain("plan changed");
+    expect(data.planDigest).not.toBe(requests[0]!.digest);
+    expect(data.planDigest).toBe(planDigest({ verb: "remove", name: w.name, plans: data.preview.plans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) }));
+    expect(data.preview.plans.find((p) => p.scope === "project")!.targets).toEqual(["codex", "claude-code"]);
+    expect(data.preview.targets).toEqual([...new Set(data.preview.plans.flatMap((p) => p.targets))]);
+    expect(data.preview.destinations).toEqual([...new Set(data.preview.plans.flatMap((p) => p.destinations))]);
+    expect(answer.lines).toEqual([data.error]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    for (const root of [w.home, w.projectRoot]) {
+      const journal = readFileSync(join(root, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string });
+      expect(journal.some((e) => e.verb === "refusal" && e.name === w.name)).toBe(true);
+    }
+  });
+
+  it("blocks a multi-root update when the project plan digest changes during the OS dialog", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const requests: OsApprovalRequest[] = [];
+    const approver: OsApprover = async (request) => {
+      requests.push(request);
+      if (request.verb === "update") {
+        const lockFile = join(w.projectRoot, ".installagents", "lock.json");
+        const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { name: string; targets: string[] }[] };
+        lock.entries.find((e) => e.name === w.name)!.targets = ["codex", "claude-code"];
+        writeFileSync(lockFile, JSON.stringify(lock));
+      }
+      return { approved: true };
+    };
+    const hub = createHubTools({ ...base, approveOs: approver });
+    const answer = await hub.call("hub_update", { name: w.name });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ verb: "update", name: w.name, scope: "all" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const data = answer.data as {
+      needsConfirmation: boolean; reason: string; error: string; planDigest: string; from: string[]; to: string[];
+      preview: { plans: { scope: string; planDigest: string; targets: string[]; destinations: string[] }[]; targets: string[]; destinations: string[]; from: string[]; to: string[] };
+    };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed" });
+    expect(data.error).toContain("plan changed");
+    expect(data.planDigest).not.toBe(requests[0]!.digest);
+    expect(data.planDigest).toBe(planDigest({ verb: "update", name: w.name, plans: data.preview.plans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) }));
+    expect(data.preview.from).toEqual(data.from);
+    expect(data.preview.to).toEqual(data.to);
+    expect(data.preview.targets).toEqual([...new Set(data.preview.plans.flatMap((p) => p.targets))]);
+    expect(data.preview.destinations).toEqual([...new Set(data.preview.plans.flatMap((p) => p.destinations))]);
+    const projectFresh = data.preview.plans.find((p) => p.scope === "project")!;
+    expect(projectFresh.targets).toEqual(["codex", "claude-code"]);
+    expect(projectFresh.planDigest).not.toBe(requests[0]!.detail!.find((line) => line.startsWith("scope project: plan digest "))!.split(" ").at(-1));
+    expect(answer.lines).toEqual([data.error]);
+    for (const root of [w.home, w.projectRoot]) {
+      expect(readFileSync(join(root, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+      expect(existsSync(join(root, ".claude", "skills", w.name))).toBe(false);
+      const journal = readFileSync(join(root, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string });
+      expect(journal.some((e) => e.verb === "refusal" && e.name === w.name)).toBe(true);
+    }
+    const userLock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+    expect(userLock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex"]);
+  });
+
+  it("drops a moving root from a changed-plan preview when it becomes unchanged during the dialog", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const requests: OsApprovalRequest[] = [];
+    let projectUpdated: Awaited<ReturnType<typeof updateArtifact>> | undefined;
+    const approver: OsApprover = async (request) => {
+      requests.push(request);
+      if (request.verb === "update") projectUpdated = await updateArtifact(adapters, base, "project", { name: w.name, approved: true, force: false });
+      return { approved: true };
+    };
+    const answer = await createHubTools({ ...base, approveOs: approver }).call("hub_update", { name: w.name });
+    expect(projectUpdated?.code, projectUpdated?.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const data = answer.data as {
+      needsConfirmation: boolean; reason: string; error: string; planDigest: string; from: string[]; to: string[];
+      preview: { plans: { scope: string; planDigest: string; targets: string[] }[]; from: string[]; to: string[]; targets: string[] };
+    };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed" });
+    expect(data.error).toContain("plan changed");
+    expect(data.planDigest).not.toBe(requests[0]!.digest);
+    expect(data.preview.plans.map((p) => p.scope)).toEqual(["user"]);
+    expect(data.planDigest).toBe(planDigest({ verb: "update", name: w.name, plans: data.preview.plans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) }));
+    expect(data.preview.from).toEqual(data.from);
+    expect(data.preview.to).toEqual(data.to);
+    expect(data.preview.targets).toEqual(["codex"]);
+    expect(data.from.filter((digest, i) => digest === data.to[i])).toHaveLength(1);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+  });
+
+  it("rechecks a previously unchanged root and refuses when it starts moving during the dialog", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect((await updateArtifact(adapters, base, "project", { name: w.name, approved: true, force: false })).code).toBe(EXIT.clean);
+    const requests: OsApprovalRequest[] = [];
+    const approver: OsApprover = async (request) => {
+      requests.push(request);
+      if (request.verb === "update") writeFileSync(join(w.skill, "SKILL.md"), "# demo v3");
+      return { approved: true };
+    };
+    const answer = await createHubTools({ ...base, approveOs: approver }).call("hub_update", { name: w.name });
+    expect(requests).toHaveLength(1);
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    const data = answer.data as {
+      needsConfirmation: boolean; reason: string; error: string; planDigest: string; from: string[]; to: string[];
+      preview: { plans: { scope: string; planDigest: string }[]; from: string[]; to: string[] };
+    };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed" });
+    expect(data.error).toContain("plan changed");
+    expect(data.preview.plans.map((p) => p.scope)).toEqual(["user", "project"]);
+    expect(data.planDigest).not.toBe(requests[0]!.digest);
+    expect(data.planDigest).toBe(planDigest({ verb: "update", name: w.name, plans: data.preview.plans.map((p) => ({ scope: p.scope, planDigest: p.planDigest })) }));
+    expect(data.from).toHaveLength(2);
+    expect(data.from).not.toEqual(data.to);
+    expect(data.preview.from).toEqual(data.from);
+    expect(data.preview.to).toEqual(data.to);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+    for (const root of [w.home, w.projectRoot]) {
+      const journal = readFileSync(join(root, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string });
+      expect(journal.some((e) => e.verb === "refusal" && e.name === w.name)).toBe(true);
+    }
+  });
+
+  it("refuses when a previously unchanged root drifts while the dialog is open", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect((await updateArtifact(adapters, base, "project", { name: w.name, approved: true, force: false })).code).toBe(EXIT.clean);
+    const projectCopy = join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md");
+    const userCopy = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const approver: OsApprover = async () => {
+      writeFileSync(projectCopy, "# local edit");
+      return { approved: true };
+    };
+    const answer = await createHubTools({ ...base, approveOs: approver }).call("hub_update", { name: w.name });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.drift);
+    expect(answer.lines.join("\n")).toContain("drift:");
+    expect(readFileSync(userCopy, "utf8")).toBe("# demo");
+    expect(readFileSync(projectCopy, "utf8")).toBe("# local edit");
+  });
+
+  it("discloses recovery of an interrupted transaction in the MCP preview before a denied dialog", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const cliDeps = { ...base, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const blocker = join(w.home, ".installagents", `lock.json.${process.pid}.tmp`);
+    mkdirSync(blocker);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.needsHuman);
+    rmSync(blocker, { recursive: true, force: true });
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v3");
+    const requests: OsApprovalRequest[] = [];
+    const answer = await createHubTools({ ...base, approveOs: async (request) => {
+      requests.push(request);
+      return { approved: false, reason: "cancelled" };
+    } }).call("hub_update", { name: w.name });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.detail?.join("\n")).toContain("note: recovered previously interrupted work before this plan; the recovered state is already on disk");
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("note: recovered previously interrupted work before this plan; the recovered state is already on disk");
+    expect(answer.lines.at(-1)).toBe("OS approval was cancelled; no new changes were applied");
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo v2");
+  });
+
+  it("asks once for a multi-root additive update and asks nothing when every scope is unchanged", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    const os = osRecorder({ approved: true });
+    const hub = createHubTools({ ...base, approveOs: os.approveOs });
+    const cliDeps = { ...base, out: () => {}, approveOs: os.approveOs };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    os.requests.length = 0;
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const updated = await hub.call("hub_update", { name: w.name, targets: ["claude-code"] });
+    expect(updated.ok, updated.lines.join("\n")).toBe(true);
+    expect(updated.exit).toBe(EXIT.clean);
+    expect(os.requests).toHaveLength(1);
+    expect(os.requests[0]).toMatchObject({ verb: "update", name: w.name, scope: "all" });
+    expect(os.requests[0]!.digest).toMatch(/^[a-f0-9]{64}$/);
+    const data = updated.data as { name: string; from: string[]; to: string[]; unchanged: boolean };
+    expect(data.unchanged).toBe(false);
+    expect(data.from).toHaveLength(2);
+    expect(data.to).toHaveLength(2);
+    for (const root of [w.home, w.projectRoot]) {
+      const lock = JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
+      expect(lock.entries.find((e) => e.name === w.name)?.targets).toEqual(["codex", "claude-code"]);
+      for (const target of [join(".agents", "skills", w.name, "SKILL.md"), join(".claude", "skills", w.name, "SKILL.md")]) {
+        expect(readFileSync(join(root, target), "utf8")).toBe("# demo v2");
+      }
+    }
+    os.requests.length = 0;
+    const unchanged = await hub.call("hub_update", { name: w.name });
+    expect(unchanged.ok, unchanged.lines.join("\n")).toBe(true);
+    expect(unchanged.data).toMatchObject({ name: w.name, unchanged: true });
+    expect(os.requests).toHaveLength(0);
+  });
+
+  it("asks native OS approval for repair, journals a decline and records the repair after approval", async () => {
+    const w = world();
+    const base = { home: w.home, projectRoot: w.projectRoot };
+    expect((await createHubTools({ ...base, approveOs: approveAll }).call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const denied = osRecorder({ approved: false, reason: "cancelled" });
+    const refused = await createHubTools({ ...base, approveOs: denied.approveOs }).call("hub_repair", { name: w.name });
+    expect(denied.requests).toHaveLength(1);
+    expect(denied.requests[0]).toMatchObject({ verb: "repair", name: w.name, scope: "user" });
+    expect(denied.requests[0]!.digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(denied.requests[0]!.detail!.join("\n")).toContain("force: false");
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    const data = refused.data as { needsConfirmation: boolean; reason: string; approval: string; planDigest: string; name: string; scope: string };
+    expect(data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name: w.name, scope: "user", planDigest: denied.requests[0]!.digest });
+    expect(refused.lines.at(-1)).toBe(DENIED);
+    expect(readFileSync(dest, "utf8")).toBe("# demo");
+    const journal = () => readFileSync(join(w.home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string; targets?: string[] });
+    expect(journal().at(-1)).toMatchObject({ verb: "refusal", name: w.name, targets: ["codex"] });
+    const allowed = osRecorder({ approved: true });
+    const repaired = await createHubTools({ ...base, approveOs: allowed.approveOs }).call("hub_repair", { name: w.name });
+    expect(repaired.ok, repaired.lines.join("\n")).toBe(true);
+    expect(repaired.exit).toBe(EXIT.clean);
+    expect(allowed.requests).toHaveLength(1);
+    expect(allowed.requests[0]).toMatchObject({ verb: "repair", name: w.name, scope: "user", digest: data.planDigest });
+    expect(repaired.data).toEqual({ repaired: w.name, scope: "user" });
+    expect(readFileSync(dest, "utf8")).toBe("# demo");
+    expect(journal().at(-1)).toMatchObject({ verb: "repair", name: w.name });
+  });
+});
+
+describe("Stage 5 documentation matches the implemented contract", () => {
+  const doc = (rel: string): string => readFileSync(new URL(`../../../${rel}`, import.meta.url), "utf8");
+
+  it("lists the seven registry harnesses with their actual skill roots and MCP config files", () => {
+    const readme = doc("README.md");
+    const section = readme.split("## Harnesses\n")[1]!.split("\n## ")[0]!;
+    const rows = [...section.matchAll(/^\| `([^`]+)` \| `([^`]+)` \| `([^`]+)` \| ([^|]+) \|$/gm)]
+      .map((m) => ({ id: m[1]!, user: m[2]!, project: m[3]!, config: m[4]!.replace(/`/g, "").trim() }));
+    const shown = (p: string): string => p.replace(/^\/HOME(?=\/|$)/, "~").replace(/^\/PROJECT\/?/, "");
+    const opts = { home: "/HOME", projectRoot: "/PROJECT" };
+    const expected = adapters.map((adapter) => {
+      const user = adapter.targets("user", opts)[0]!;
+      const project = adapter.targets("project", opts)[0]!;
+      const userConfig = adapter.config?.("user", opts);
+      const projectConfig = adapter.config?.("project", opts);
+      const config = userConfig && projectConfig ? `${shown(userConfig.file)}, ${shown(projectConfig.file)}` : "none";
+      return { id: adapter.id, user: shown(user.base), project: shown(project.base), config };
+    });
+    expect(rows).toEqual(expected);
+    expect(rows).toHaveLength(7);
+    expect(expected.filter((row) => row.config === "none").map((row) => row.id)).toEqual(["dsh", "openhands"]);
+  });
+
+  it("names exactly the nine advertised tools and the installed-lock, local-source and additive-update limits", () => {
+    const readme = doc("README.md");
+    const agents = readme.split("## For agents\n")[1]!.split("\n## ")[0]!;
+    const advertised = [...agents.matchAll(/`(hub_[a-z_]+)`/g)].map((m) => m[1]!).slice(0, 9);
+    expect(advertised).toEqual(TOOLS.map((tool) => tool.name));
+    expect(new Set(advertised).size).toBe(9);
+    expect(TOOLS.find((tool) => tool.name === "hub_search")!.description).toContain("searches the installed lock only, not a source catalog");
+    expect(readme).toContain("there is no source catalog or search yet");
+    expect(TOOLS.find((tool) => tool.name === "hub_install")!.description).toContain("required `target` argument");
+    expect(TOOLS.find((tool) => tool.name === "hub_install")!.description).toContain("existing local directory");
+    expect(readme).toContain("The source must be an existing local directory");
+    expect(TOOLS.find((tool) => tool.name === "hub_update")!.description).toContain("Optional targets add harnesses without dropping the recorded ones");
+    expect(readme).toContain("Targets are **additive only**");
+  });
+
+  it("keeps plugin refusal wording aligned with parseManifest", () => {
+    expect(() => parseManifest(JSON.stringify({ kind: "plugin", name: "demo" }))).toThrow("manifest kind plugin is not supported");
+    expect(doc("README.md")).toContain("manifest kind plugin is not supported");
+    expect(doc("CONTEXT.md")).toContain("manifest kind plugin is not supported");
+  });
+
+  it("pins the export wholesale preview and the unlock break path to the runtime constants", () => {
+    expect(WHOLESALE_REPLACEMENT).toBe("the existing tree will be moved wholesale to backup and replaced; contents not enumerated");
+    expect(WRITER("/state/lock.json")).toBe("/state/lock.json.writer");
+    expect(unlockBreakPath("/state/lock.json")).toBe("/state/lock.json.writer.unlock");
+    expect(unlockCommand()).toBe("installagents unlock");
+    expect(unlockCommand("project")).toBe("installagents unlock --project");
+    expect(EXIT).toEqual({ clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 });
+    const readme = doc("README.md");
+    const context = doc("CONTEXT.md");
+    const design = doc("docs/DESIGN.md");
+    const copy = doc("docs/public-site/copy-deck.md");
+    for (const text of [readme, design, copy]) expect(text).toContain(WHOLESALE_REPLACEMENT);
+    expect(readme).toContain("<stateRoot>/lock.json.writer.unlock");
+    expect(readme).toContain("<stateRoot>/lock.json.writer`");
+    expect(context).toContain("<stateRoot>/lock.json.writer.unlock");
+    expect(context).toContain("<stateRoot>/lock.json.writer`");
+    expect(design).toContain("<stateRoot>/lock.json.writer.unlock");
+    for (const text of [readme, copy, design]) expect(text).toContain("installagents unlock --project");
+    for (const code of ["`0`", "`3`", "`1`", "`5`"]) expect(readme).toContain(code);
+  });
+
+  it("keeps the public docs dash-free, Cyrillic-free and aligned on journal opt-in and theme mappings", () => {
+    const readme = doc("README.md");
+    const context = doc("CONTEXT.md");
+    const design = doc("docs/DESIGN.md");
+    const copy = doc("docs/public-site/copy-deck.md");
+    for (const text of [readme, context, design, copy]) {
+      expect(text).not.toMatch(/[\u2014\u2013\u0400-\u04FF]/);
+      expect(text).toContain("--include-journal");
+    }
+    const css = doc("packages/web/src/tokens.css");
+    expect(css).toContain("color-scheme: light;");
+    expect(css).toContain("@media (prefers-color-scheme: dark)");
+    expect(css).toContain(':root[data-theme="dark"]');
+    expect(css).toContain(':root[data-theme="light"] { color-scheme: light; }');
+    expect(design).toContain("`color-scheme: light` on `:root`; dark behind `@media (prefers-color-scheme: dark)` and `[data-theme=\"dark\"]`");
+    expect(design).not.toContain("there is no light variant");
+    expect(design).not.toContain("**A light theme, and any theme switch.**");
+    const rows = copy.split("\n").flatMap((line) => {
+      const m = line.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);
+      if (!m) return [];
+      return [{ id: m[1]!, cap: Number(m[3]), statedCh: Number(m[4]), statedWd: Number(m[5]), ch: [...m[2]!].length, wd: m[2]!.split(/\s+/).filter(Boolean).length }];
+    });
+    expect(rows).toHaveLength(174);
+    for (const row of rows) {
+      expect(row.statedCh, row.id).toBe(row.ch);
+      expect(row.statedWd, row.id).toBe(row.wd);
+      expect(row.ch, row.id).toBeLessThanOrEqual(row.cap);
+    }
+    expect(copy).toContain("rows 174, rows outside their cap or miscounted: 0");
   });
 });

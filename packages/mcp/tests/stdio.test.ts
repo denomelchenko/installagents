@@ -1,39 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { canonical } from "../../core/src/grant.js";
+import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
 import { createMcpServer, runStdio } from "../src/stdio.js";
 import { createHubTools } from "../src/tools.js";
 
-// D-33: a wire call has no confirmation of its own, so a write needs a grant a person wrote. These
-// cases are about the transport, not the authority, so each grants what it is about to install.
-const ALL_TARGETS = ["codex", "claude-code", "cursor", "windsurf", "dsh", "devin", "opencode", "openhands"];
-function grantAt(home: string, sources: string[]) {
-  const dir = join(home, ".installagents");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "grant.json"), JSON.stringify({
-    version: 1, sources, targets: ALL_TARGETS,
-    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-  }, null, 2));
+// Writes are authorised only by the native OS dialog asked at call time. Tests inject that seam,
+// record every request, and never touch a real dialog.
+function approvals(decision: OsApprovalDecision = { approved: true }) {
+  const requests: OsApprovalRequest[] = [];
+  const approveOs: OsApprover = async (request) => {
+    requests.push(request);
+    return decision;
+  };
+  return { approveOs, requests };
 }
-
-// S1.1: a project grant is the user root's record for one canonical project path, and it names it.
-function projectGrantAt(home: string, projectRoot: string, sources: string[]) {
-  const dir = join(home, ".installagents", "projects");
-  mkdirSync(dir, { recursive: true });
-  const key = createHash("sha256").update(canonical(projectRoot)).digest("hex").slice(0, 12);
-  writeFileSync(join(dir, `${key}.json`), JSON.stringify({
-    version: 1, sources, targets: ALL_TARGETS,
-    operations: ["install", "remove", "update"], expiresAt: null, grantedAt: "2026-11-06T00:00:00.000Z",
-    projectRoot: canonical(projectRoot),
-  }, null, 2));
-}
+const allowAll: OsApprover = async () => ({ approved: true });
 
 /** The list half of a real client connection, which is the only way to read the registered schemas. */
 async function listToolsOf(server: ReturnType<typeof createMcpServer>) {
@@ -53,8 +40,8 @@ describe("mcp stdio server", () => {
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
 
-    grantAt(home, [skill]);
-    const server = createMcpServer({ home, projectRoot });
+    const { approveOs, requests } = approvals();
+    const server = createMcpServer({ home, projectRoot, approveOs });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -67,6 +54,10 @@ describe("mcp stdio server", () => {
 
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
     expect(install.isError).toBeFalsy();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ verb: "install", name: basename(skill), scope: "user" });
+    expect(requests[0]!.digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(requests[0]!.summary).toContain(basename(skill));
     const list = await client.callTool({ name: "hub_list", arguments: {} });
     const payload = JSON.parse((list.content as { type: string; text: string }[])[0]!.text) as { data: { name: string; origin: string }[] };
     expect(payload.data.some((r) => r.origin === "hub")).toBe(true);
@@ -78,31 +69,83 @@ describe("mcp stdio server", () => {
   // The schema a client sees is `SCHEMAS` in stdio.ts, and the SDK strips a key it does not
   // declare. So an argument declared anywhere else is unreachable from every real client, and a
   // unit case that calls `hub.call` directly cannot notice, because it never traverses the schema.
-  // D-33: the caller is the agent, so a `confirm` it sends cannot be the authority. The schema
-  // must not advertise the argument at all, and a call that sends it anyway must not write.
-  it("does not advertise a confirm argument on the writing tools", async () => {
+  // The caller is the agent, so `confirm`, `force` or any wire flag cannot be the authority. The
+  // schemas must not advertise such an argument, an undeclared one is rejected, and a normal call
+  // refused by the native OS dialog on a fresh home writes nothing and creates no state root.
+  it("never accepts approval or force as wire arguments and leaves no state on a fresh-home OS refusal", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
-    const server = createMcpServer({ home, projectRoot });
+    const { approveOs, requests } = approvals({ approved: false, reason: "cancelled" });
+    process.env.INSTALLAGENTS_APPROVED = "1";
+    process.env.INSTALLAGENTS_APPROVAL = "yes";
+    const server = createMcpServer({ home, projectRoot, approveOs });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "0.0.0" });
     await client.connect(clientTransport);
 
     const listed = await client.listTools();
-    for (const name of ["hub_install", "hub_remove", "hub_update"]) {
+    for (const name of ["hub_install", "hub_remove", "hub_update", "hub_repair"]) {
       const tool = listed.tools.find((t) => t.name === name)!;
       const props = Object.keys((tool.inputSchema as { properties?: Record<string, unknown> }).properties ?? {});
       expect(props).not.toContain("confirm");
+      expect(props).not.toContain("approved");
+      expect(props).not.toContain("force");
+      expect(tool.description).toMatch(/native OS approval/i);
+      expect(tool.description).toMatch(/no (persistent )?grants/i);
     }
 
+    for (const args of [{ path: skill, target: "codex", confirm: true }, { path: skill, target: "codex", force: true }, { path: skill, target: "codex", approved: true }]) {
+      const rejected = await client.callTool({ name: "hub_install", arguments: args as Record<string, unknown> });
+      expect(rejected.isError).toBe(true);
+    }
+    expect(requests).toHaveLength(0);
+
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
-    const payload = JSON.parse((install.content as { type: string; text: string }[])[0]!.text) as { ok: boolean };
+    const payload = JSON.parse((install.content as { type: string; text: string }[])[0]!.text) as { ok: boolean; data: { needsConfirmation?: boolean; reason?: string; approval?: string } };
     expect(payload.ok).toBe(false);
+    expect(payload.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled" });
+    expect(requests).toHaveLength(1);
     expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(false);
+    expect(existsSync(join(home, ".installagents"))).toBe(false);
+    delete process.env.INSTALLAGENTS_APPROVED;
+    delete process.env.INSTALLAGENTS_APPROVAL;
     await client.close();
+  });
+
++  it("journals an OS refusal when the state root already exists and writes nothing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const allowed = approvals();
+    const server = createMcpServer({ home, projectRoot, approveOs: allowed.approveOs });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    const installed = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
+    expect(installed.isError).toBeFalsy();
+    expect(existsSync(join(home, ".installagents", "journal.jsonl"))).toBe(true);
+    await client.close();
+
+    const denied = approvals({ approved: false, reason: "cancelled" });
+    const deniedServer = createMcpServer({ home, projectRoot, approveOs: denied.approveOs });
+    const [deniedClientTransport, deniedServerTransport] = InMemoryTransport.createLinkedPair();
+    await deniedServer.connect(deniedServerTransport);
+    const deniedClient = new Client({ name: "test-client", version: "0.0.0" });
+    await deniedClient.connect(deniedClientTransport);
+    const removed = await deniedClient.callTool({ name: "hub_remove", arguments: { name: basename(skill) } });
+    const payload = JSON.parse((removed.content as { type: string; text: string }[])[0]!.text) as { ok: boolean; data: { needsConfirmation?: boolean; reason?: string; approval?: string } };
+    expect(payload.ok).toBe(false);
+    expect(payload.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled" });
+    expect(denied.requests).toHaveLength(1);
+    expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(true);
+    const journal = readFileSync(join(home, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as { verb: string; name: string; targets: string[] });
+    expect(journal.at(-1)).toMatchObject({ verb: "refusal", name: basename(skill), targets: ["codex"] });
+    await deniedClient.close();
   });
 
   it("advertises the project argument and honours it over the wire", async () => {
@@ -110,8 +153,8 @@ describe("mcp stdio server", () => {
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
-    projectGrantAt(home, projectRoot, [skill]);
-    const server = createMcpServer({ home, projectRoot });
+    const { approveOs, requests } = approvals();
+    const server = createMcpServer({ home, projectRoot, approveOs });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -123,6 +166,9 @@ describe("mcp stdio server", () => {
 
     const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex", project: true } });
     expect(install.isError).toBeFalsy();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ verb: "install", name: basename(skill), scope: "project" });
+    expect(requests[0]!.summary).toMatch(/in project$/);
     const listedRows = await client.callTool({ name: "hub_list", arguments: {} });
     const payload = JSON.parse((listedRows.content as { type: string; text: string }[])[0]!.text) as { data: { scope: string }[] };
     expect(payload.data.some((r) => r.scope === "project")).toBe(true);
@@ -134,11 +180,39 @@ describe("mcp stdio server", () => {
   it("declares what a tool requires and whether it writes", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
-    const { tools } = await listToolsOf(createMcpServer({ home, projectRoot }));
+    const { tools } = await listToolsOf(createMcpServer({ home, projectRoot, approveOs: allowAll }));
     const install = tools.find((t) => t.name === "hub_install")!;
-    expect(install.inputSchema.required).toEqual(["path"]);
+    expect(install.inputSchema.required).toEqual(["path", "target"]);
     expect(install.annotations?.destructiveHint).toBe(true);
     expect(tools.find((t) => t.name === "hub_list")!.annotations?.readOnlyHint).toBe(true);
+    expect(install.description).toMatch(/native OS approval at call time/i);
+    expect(install.description).toMatch(/no persistent grants/i);
+    for (const name of ["hub_install", "hub_remove", "hub_update", "hub_repair"]) {
+      expect(tools.find((t) => t.name === name)!.description).toMatch(/`force` is not accepted/i);
+    }
+  });
+
+  it("rejects a missing, blank or oversized target over the wire", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const server = createMcpServer({ home, projectRoot, approveOs: allowAll });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    for (const args of [{ path: skill }, { path: skill, target: "  " }, { path: skill, target: "  , , " }]) {
+      const result = await client.callTool({ name: "hub_install", arguments: args as Record<string, unknown> });
+      expect(result.isError).toBe(true);
+    }
+    const unknown = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex, not-a-harness" } });
+    expect(unknown.isError).toBe(true);
+    const payload = JSON.parse((unknown.content as { type: string; text: string }[])[0]!.text) as { ok: boolean; lines: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.lines.join("\n")).toMatch(/unknown harness: not-a-harness/);
+    expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(false);
+    await client.close();
   });
 
   // Finding 11, second half: a filesystem failure reached the client as a protocol error. The tool
@@ -149,8 +223,7 @@ describe("mcp stdio server", () => {
     const skill = mkdtempSync(join(tmpdir(), "demo-"));
     writeFileSync(join(skill, "SKILL.md"), "# demo");
     writeFileSync(join(home, ".agents"), "blocking file\n"); // ENOTDIR under .agents/skills
-    grantAt(home, [skill]);
-    const hub = createHubTools({ home, projectRoot });
+    const hub = createHubTools({ home, projectRoot, approveOs: allowAll });
     const failed = await hub.call("hub_install", { path: skill, target: "codex" });
     expect(failed.ok).toBe(false);
     expect(failed.data).toHaveProperty("error");
@@ -165,9 +238,7 @@ describe("mcp stdio server", () => {
     const projectSkill = mkdtempSync(join(tmpdir(), "demo-proj-"));
     writeFileSync(join(userSkill, "SKILL.md"), "# user");
     writeFileSync(join(projectSkill, "SKILL.md"), "# project");
-    grantAt(home, [userSkill]);
-    projectGrantAt(home, projectRoot, [projectSkill]);
-    const server = createMcpServer({ home, projectRoot });
+    const server = createMcpServer({ home, projectRoot, approveOs: allowAll });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -194,7 +265,7 @@ describe("mcp stdio server", () => {
   it("rejects undeclared arguments instead of silently stripping them", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
-    const server = createMcpServer({ home, projectRoot });
+    const server = createMcpServer({ home, projectRoot, approveOs: allowAll });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport);
     const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -204,6 +275,40 @@ describe("mcp stdio server", () => {
       expect(result.isError).toBe(true);
       const text = (result.content as { type: string; text: string }[])[0]!.text;
       expect(text).toMatch(/Unrecognized key|unrecognized|bogus|force/i);
+    }
+    await client.close();
+  });
+});
+
+describe("Stage 4 MCP update schema", () => {
+  it("declares required name and optional non-empty targets, and rejects malformed update arguments", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const server = createMcpServer({ home, projectRoot, approveOs: allowAll });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    const listed = await client.listTools();
+    const update = listed.tools.find((t) => t.name === "hub_update")!;
+    const schema = update.inputSchema as { required?: string[]; properties?: Record<string, unknown>; additionalProperties?: boolean };
+    expect(schema.required).toEqual(["name"]);
+    expect(schema.properties?.targets).toBeDefined();
+    expect(schema.additionalProperties).toBe(false);
+    const install = listed.tools.find((t) => t.name === "hub_install")!;
+    expect((install.inputSchema as { required?: string[] }).required).toEqual(["path", "target"]);
+    for (const args of [
+      { name: "x", targets: [] },
+      { name: "x", targets: [""] },
+      { name: "x", targets: ["   "] },
+      { name: "x", targets: "codex" },
+      { name: "x", targets: [1] },
+      { name: "x", force: true },
+      { targets: ["codex"] },
+      {},
+    ]) {
+      const result = await client.callTool({ name: "hub_update", arguments: args as Record<string, unknown> });
+      expect(result.isError, JSON.stringify(args)).toBe(true);
     }
     await client.close();
   });
@@ -228,7 +333,7 @@ describe("mcp stdio protocol errors", () => {
       }
     });
     const transport = new StdioServerTransport(input, output);
-    return { input, transport, replies, ready: runStdio({ home, projectRoot }, transport) };
+    return { input, transport, replies, ready: runStdio({ home, projectRoot, approveOs: allowAll }, transport) };
   }
 
   async function settle(predicate: () => boolean): Promise<void> {

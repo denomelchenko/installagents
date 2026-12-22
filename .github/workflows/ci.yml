@@ -2,20 +2,33 @@ name: ci
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   gate:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     strategy:
-      matrix: { node: [22, 24] }
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       # No `version` input: `package.json` pins pnpm through `packageManager`, and giving the
       # action both makes it refuse the run with "Multiple versions of pnpm specified" (measured
       # 2026-12-01 on the first CI run this repository ever had, run 46725883187).
+      # That pin is pnpm 9.12.0 and it is required: pnpm 11 warns that it ignores pnpm.overrides
+      # and no longer installs this lockfile offline. Do not upgrade it or regenerate the
+      # lockfile unpinned; `pnpm check:package` refuses any pnpm other than the pinned version.
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with: { node-version: "${{ matrix.node }}", cache: pnpm }
+        with:
+          node-version: "${{ matrix.node }}"
+          cache: pnpm
       # Frozen, not --no-frozen-lockfile: pnpm freezes the lockfile by default when
       # CI is set, and the opt-out silently rewrote pnpm-lock.yaml instead of failing
       # when it disagreed with package.json, so the job ran against a dependency graph
@@ -25,9 +38,6 @@ jobs:
       # --ignore-scripts: no dependency lifecycle script runs in CI, the same rule the
       # package path applies with npm ci (AGENTS.md, Constraints).
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # Production dependencies only; a known advisory in the shipped graph fails the job
-      # here, before anything is built, instead of leaving the suite green behind it.
-      - run: pnpm audit --prod
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
@@ -43,8 +53,33 @@ jobs:
       # outside this repository, so a checkout cannot see them. It runs from the
       # workspace root, as `node tools/check-workspace.mjs`, and checks this table
       # against the workspace's tools/verification-commands.json.
-      # The steps above all pass on a package whose bin entries point at files
-      # that do not exist, so the built artifact is checked separately.
+      # Builds the tarball and installs it offline with the reviewed lockfile and pinned
+      # pnpm into a temp directory; both bins run from there and none may resolve under
+      # the checkout. A copied checkout node_modules would hide a missing runtime dependency.
       - run: pnpm check:package
-      # Drives the built MCP server as an agent would, against a throwaway HOME.
+      # Drives the packed bins and built modules against a throwaway HOME, injecting the
+      # approveOs seam for approval flows. It does not click a native OS dialog; the argv
+      # command specs and timeout/failure handling are unit-tested, and a desktop dialog
+      # still needs a manual OS smoke test before release.
       - run: pnpm test:e2e
+      # The same agent-driven run against the packed tarball installed offline in temp.
+      - run: pnpm test:e2e
+        env:
+          INSTALLAGENTS_E2E_CLEAN: "1"
+  audit:
+    # Advisory only: a newly published advisory is reported without blocking unrelated
+    # changes, and this job never gates the build. It runs separately from the gate.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm audit --prod

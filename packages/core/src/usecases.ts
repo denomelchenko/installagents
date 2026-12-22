@@ -1,18 +1,17 @@
-import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, type Stats } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertNoLink, canReplaceWithoutForce, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
-import { UnreadableBlobError, readMetadata, readStoredServer, type McpServer } from "./manifest.js";
-import { ConfigError, readConfigEntries, removeConfigEntry, sameJson, writeConfigEntry } from "./config.js";
-import { askDoor, grantedLineFor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
-import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, readLock, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
-import { GrantError, canonical, type Grant } from "./grant.js";
-import { appendEvent, openJournal, settleJournal } from "./journal.js";
+import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { ManifestError, UnreadableBlobError, UnreplayableManifestError, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
+import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
+import { askDoor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
+import { canonical } from "./approval.js";
+import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, readScopeGrant, readState, recordIntent, statePath, stateRoot, writeState, type Surface, type UserState } from "./state.js";
-
+import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, commitIntent, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
  * MCP server assembling argv for the CLI (`D-9`, 2026-12-09: a core API at this file, no new tree).
@@ -23,6 +22,11 @@ import { RecordError, commitIntent, forgetTarget, grantPath, lockPath, readScope
  * The reading verbs live here now — `verify`, `diagnose` — and the rest move the same way, until
  * `packages/mcp/src/tools.ts` builds no argv at all.
  */
+/** Pass the scope so dead-owner guidance names the exact manual unlock command (D4). */
+function withScopeWriterLock<T>(lockFile: string, scope: Scope, body: () => Promise<T>): Promise<T> {
+  return withWriterLock(lockFile, body, { scope });
+}
+
 export type Roots = {
   locks: { user: Lockfile | null; project: Lockfile | null };
   states: { user: UserState | null; project: UserState | null };
@@ -39,6 +43,28 @@ function makeRemovable(path: string): void {
   if (!info?.isDirectory()) return;
   chmodSync(path, 0o700);
   for (const name of readdirSync(path)) makeRemovable(join(path, name));
+}
+
+/** Rename an existing destination aside; POSIX also needs write on a directory to move it. */
+function moveAside(dest: string, backup: string): number | null {
+  const info = lstatSync(dest);
+  const mode = info.isDirectory() ? info.mode & 0o777 : null;
+  try { renameSync(dest, backup); return mode; } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!info.isDirectory() || (code !== "EACCES" && code !== "EPERM")) throw error;
+    try {
+      chmodSync(dest, (mode ?? 0o700) | 0o700);
+      renameSync(dest, backup);
+      return mode;
+    } catch (retry) { try { chmodSync(dest, mode ?? 0o700); } catch { /* the rename already failed */ } throw retry; }
+  }
+}
+
+/** Put a moved-aside original back with its exact permission bits. */
+function restoreBackup(backup: string, dest: string, mode: number | null): void {
+  if (mode !== null) chmodSync(backup, mode | 0o700);
+  renameSync(backup, dest);
+  if (mode !== null) chmodSync(dest, mode);
 }
 
 function removeStalePath(path: string, force: boolean): void {
@@ -98,11 +124,22 @@ export function matrixRows(
   roots: Roots,
   scope: Scope | "all",
 ): MatrixRow[] {
+  const states = { user: roots.states.user, project: roots.states.project };
+  const authenticated = { user: false, project: false };
+  for (const which of ["user", "project"] as const) {
+    try {
+      states[which] = readTrustedState(surface, which).state;
+      authenticated[which] = true;
+    } catch {
+      states[which] = null;
+    }
+  }
   const rows = buildMatrix(adapterList, {
     home: surface.home,
     projectRoot: surface.projectRoot,
     locks: roots.locks,
-    states: roots.states,
+    states,
+    authenticated,
   });
   return scope === "all" ? rows : rows.filter((r) => r.scope === scope);
 }
@@ -111,10 +148,6 @@ export function matrixRows(
  * A3.1: `list` as a use case, with the rows both surfaces print. The CLI prints `lines` for a person
  * and the rows for `--json`; the tool returns them too, so the two cannot disagree about what is
  * installed — which they did while the tool rebuilt the matrix on its own.
- *
- * The grant is not here. A read verb that does not write does not read it, and echoing it from the
- * caller made the two doors disagree about the same request and made a damaged `grant.json` cost a
- * human their rows.
  */
 export function list(
   adapterList: readonly Adapter[],
@@ -137,8 +170,9 @@ export function verify(
   surface: Surface,
   roots: Roots,
   scope: Scope | "all",
+  onlyName?: string,
 ): { code: number; lines: string[] } {
-  const rows = matrixRows(adapterList, surface, roots, scope);
+  const rows = matrixRows(adapterList, surface, roots, scope).filter((r) => onlyName === undefined || r.name === onlyName);
   const drift = rows.filter((r) => r.state === "drift");
   const missing = rows.filter((r) => r.state === "missing");
   const unreadable = rows.filter((r) => r.state === "unreadable");
@@ -163,16 +197,6 @@ function commandFound(command: string): boolean {
   return (process.env.PATH ?? "").split(delimiter).some((dir) => dir !== "" && executable(join(dir, command)));
 }
 
-/** How a grant is named in one line: its root, and for a project grant the checkout it speaks for. */
-function grantWords(value: Grant | null, which: Scope): string {
-  if (!value) return `grant (${which}): none; every write needs --confirm`;
-  const tag = value.projectRoot ? `project ${value.projectRoot}` : which;
-  const until = value.expiresAt === null
-    ? "until revoked"
-    : Date.parse(value.expiresAt) <= Date.now() ? `expired at ${value.expiresAt}` : `until ${value.expiresAt}`;
-  return `grant (${tag}): ${value.operations.join(",")} from ${value.sources.join(", ")} to ${value.targets.join(",")}, ${until}`;
-}
-
 /**
  * A3.1: `doctor`'s findings as a use case, so `hub_doctor` reads them instead of building argv.
  * Touches nothing — a read verb that released a live writer lock, chmodded a wider file or deleted a
@@ -185,6 +209,15 @@ export function diagnose(
   scope: Scope | "all",
 ): { code: number; lines: string[] } {
   const rows = matrixRows(adapterList, surface, roots, scope);
+  // Ownership findings use only whole-state verified records; unsigned project metadata is inert.
+  const trustedStates: Record<Scope, UserState | null> = { user: null, project: null };
+  const stateErrors: Record<Scope, string | null> = { user: null, project: null };
+  for (const which of ["user", "project"] as const) {
+    try { trustedStates[which] = readTrustedState(surface, which).state; } catch (error) {
+      trustedStates[which] = null;
+      stateErrors[which] = error instanceof Error ? error.message : String(error);
+    }
+  }
   const lines: string[] = [];
   // Two classes of line. A drift-class finding (a stale writer lock, a temp a killed writer left,
   // a server command the harness cannot launch, a foreign destination) counts and drives the exit.
@@ -196,28 +229,68 @@ export function diagnose(
   const modeNote = (line: string): void => { modeNotes += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
   const unreplayable = new Set<string>();   // D-153/D-175: `<scope>:<name>` of entries the store cannot replay (server manifest, skill tree)
+  let writerSeen = false;
   for (const which of scopes) {
-    try { lines.push(grantWords(readScopeGrant(surface, which), which)); } catch (error) {
-      // A grant that breaks a rule is one sentence, and the lines before it already said something.
-      lines.push(error instanceof Error ? error.message : String(error));
-      return { code: EXIT.needsHuman, lines };
+    const path = WRITER(lockPath(surface, which));
+    const breakPath = unlockBreakPath(lockPath(surface, which));
+    if (existsSync(breakPath)) note(`unlock break: ${breakPath} - an unlock may be running or was interrupted; if no unlock is running, inspect and remove it by hand, then retry`);
+    const state = inspectWriterLock(path);
+    if (state.kind === "missing") continue;
+    writerSeen = true;
+    if (state.kind === "unknown") {
+      note(`writer lock: ${path} unknown owner - ${state.reason}; inspect it by hand, it was not removed`);
+      continue;
+    }
+    const pid = state.kind === "legacy" ? state.pid : state.owner.pid;
+    if (state.liveness === "live") {
+      lines.push(`writer lock: ${path} pid ${pid} live - ${state.kind === "legacy" ? "a legacy writer holds it" : "an install holds it"}`);
+    } else if (state.liveness === "dead") {
+      note(`writer lock: ${path} pid ${pid} stale - a killed writer left it; run ${unlockCommand(which)} to clear it; no install clears it automatically`);
+    } else {
+      note(`writer lock: ${path} pid ${pid} unknown - cannot confirm the holder is dead; it was not removed; inspect it by hand`);
     }
   }
-  const writers = scopes.map((which) => WRITER(lockPath(surface, which))).filter((path) => existsSync(path));
-  if (!writers.length) lines.push("writer lock: none");
-  for (const path of writers) {
-    let pid = 0;
-    try { pid = Number(readFileSync(path, "utf8").trim()); } catch { /* released between the two reads */ }
-    const who = Number.isInteger(pid) && pid > 0 ? `pid ${pid}` : "no pid";
-    if (holderAlive(path)) lines.push(`writer lock: ${path} ${who} live - an install holds it`);
-    else note(`writer lock: ${path} ${who} stale - a killed writer left it; the next install in this base clears it`);
-  }
+  if (!writerSeen) lines.push("writer lock: none");
   for (const which of scopes) {
     const dir = stateRoot(surface, which);
     let names: string[];
     try { names = readdirSync(dir); } catch { continue; }
     const temps = names.filter((name) => name.endsWith(".tmp"));
     if (temps.length) note(`temp files: ${temps.length} in ${dir} - a killed writer left them; the next install in this base clears them`);
+    const orphans = names.filter((name) => name.startsWith(".installagents-tmp-"));
+    if (orphans.length) note(`orphan temp files: ${orphans.length} in ${dir} - ${orphans.join(", ")}; a killed writer or unlock left them; inspect and delete by hand when no writer is running`);
+  }
+  // A pending transaction is authenticated state; its tracked slots are not orphans until it is gone.
+  const trackedSlots = new Set<string>();
+  for (const which of scopes) {
+    if (stateErrors[which]) note(`state (${which}): ${stateErrors[which]}`);
+    const pending = trustedStates[which]?.pending;
+    if (!pending) continue;
+    for (const entry of pending.entries) for (const slot of [entry.stageSlot, entry.backupSlot, entry.restoreSlot, entry.trashSlot]) if (slot) trackedSlots.add(canonicalPath(slot));
+    const slots = pending.entries.flatMap((entry) => [entry.stageSlot, entry.backupSlot, entry.restoreSlot, entry.trashSlot]).filter((slot): slot is string => !!slot);
+    const phase = pending.committedAt ? "committed" : "uncommitted";
+    note(`pending (${which}): tx ${pending.id} phase ${phase} ${pending.verb} ${pending.artifact.name} - slots: ${slots.join(", ") || "none"}; ${pending.committedAt ? "the next writing command finishes recovery" : "the next writing command rolls it back"}`);
+    if (pending.committedAt && pending.journalEvent) {
+      let journaled = false;
+      try { journaled = journalTxIds(surface, which).has(pending.id); } catch { journaled = false; }
+      if (!journaled) note(`pending journal: tx ${pending.id} committed but its journal event is not yet recorded; recovery republishes it once`);
+    }
+  }
+  const slotDirs = new Set<string>();
+  for (const adapter of adapterList) for (const which of scopes) {
+    for (const target of adapter.targets(which, { home: surface.home, projectRoot: surface.projectRoot })) slotDirs.add(target.base);
+    const config = adapter.config?.(which, { home: surface.home, projectRoot: surface.projectRoot });
+    if (config) slotDirs.add(dirname(config.file));
+  }
+  for (const dir of slotDirs) {
+    let names: string[];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const name of names) {
+      if (!isTxSlotName(name)) continue;
+      const full = join(dir, name);
+      if (trackedSlots.has(canonicalPath(full))) continue;
+      note(`orphan tx slot: ${full} - a transaction slot no authenticated pending names; inspect and delete by hand when no writer is running`);
+    }
   }
   // D-157: a mode limit describes a file or a directory, not whatever happens to sit at the path.
   const wider = (label: string, path: string, limit: number, kind: "file" | "dir"): void => {
@@ -229,7 +302,7 @@ export function diagnose(
     modeNote(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
   };
   for (const which of scopes) {
-    for (const [label, path] of [["grant", grantPath(surface, which)], ["lock", lockPath(surface, which)], ["state", statePath(surface, which)]] as const) {
+    for (const [label, path] of [["lock", lockPath(surface, which)], ["state", statePath(surface, which)]] as const) {
       wider(`${label} (${which})`, path, 0o600, "file");
     }
     const root = stateRoot(surface, which);
@@ -280,25 +353,96 @@ export function diagnose(
         // D-152: an unreadable blob is one named finding, not an abort of every doctor line; a
         // damaged tree record is not a blob and still answers with its own sentence and exit 5.
         if (!(error instanceof UnreadableBlobError)) throw error;
-        note(`server ${entry.name} (${which}): ${error.message}; the store cannot replay its manifest; reinstall it from a source`);
+        note(`server ${entry.name} (${which}): ${error.message}; ${replayGuidance(adapterList, entry, which, surface)}`);
         unreplayable.add(`${which}:${entry.name}`);
         continue;
       }
-      if (!server) { note(`server ${entry.name} (${which}): the store cannot replay its manifest; reinstall it from a source`); unreplayable.add(`${which}:${entry.name}`); continue; }  // D-149: never silent-skip a corrupt stored server
+      if (!server) { note(`server ${entry.name} (${which}): ${replayGuidance(adapterList, entry, which, surface)}`); unreplayable.add(`${which}:${entry.name}`); continue; }  // D-149: never silent-skip a corrupt stored server
       if (!commandFound(server.command)) note(`server ${entry.name} (${which}): command ${server.command} not found - the harness cannot launch it`);
     }
   }
+  // P2-05: report what the store holds and what prune could free, read-only and never a finding.
+  // Reachability mirrors prune: records named by either lock/trusted state, their blobs; a missing
+  // record keeps every blob because the store cannot tell which ones it uses.
+  {
+    const namedDigests = new Set<string>();
+    for (const which of ["user", "project"] as const) {
+      for (const entry of roots.locks[which]?.entries ?? []) namedDigests.add(entry.digest);
+      for (const record of trustedStates[which]?.records ?? []) namedDigests.add(record.digest);
+      for (const claim of trustedStates[which]?.serverClaims ?? []) namedDigests.add(claim.artifactDigest);
+    }
+    const seenStores = new Set<string>();
+    for (const which of scopes) {
+      const root = stateRoot(surface, which);
+      const key = canonicalPath(root);
+      if (seenStores.has(key)) continue;
+      seenStores.add(key);
+      const store = join(root, "store");
+      if (!existsSync(store)) { lines.push(`store (${which}): 0 bytes, 0 pruneable files (0 bytes)`); continue; }
+      try {
+        const held = listStore(store);
+        let size = 0;
+        for (const [sub, names] of [["meta", held.meta.map((d) => `${d}.json`)], ["trees", held.trees], ["blobs", held.blobs]] as const) {
+          for (const name of names) {
+            try { size += statSync(join(store, sub, name)).size; } catch { /* raced or vanished while measuring */ }
+          }
+        }
+        const readable = new Set<string>();
+        const reachable = new Set<string>();
+        for (const digest of namedDigests) {
+          let record: TreeRecord | null = null;
+          try { record = readTreeRecordAt(store, digest); } catch { record = null; }
+          if (!record) continue;
+          readable.add(digest);
+          for (const file of record) if (file.digest) reachable.add(file.digest);
+        }
+        const unreadable = (roots.locks[which]?.entries ?? []).some((entry) => !readable.has(entry.digest));
+        const records = [
+          ...held.meta.filter((digest) => !namedDigests.has(digest)).map((digest) => join(store, "meta", `${digest}.json`)),
+          ...held.trees.filter((digest) => !namedDigests.has(digest)).map((digest) => join(store, "trees", digest)),
+        ];
+        const blobs = held.blobs.filter((digest) => !reachable.has(digest)).map((digest) => join(store, "blobs", digest));
+        const doomed = unreadable ? records : [...records, ...blobs];
+        let pruneableBytes = 0;
+        for (const path of doomed) {
+          try { pruneableBytes += statSync(path).size; } catch { /* vanished while measuring */ }
+        }
+        lines.push(`store (${which}): ${size} bytes, ${doomed.length} pruneable files (${pruneableBytes} bytes)`);
+      } catch { /* unreadable store: the existing findings already say why */ }
+    }
+  }
   for (const state of ROW_STATES) lines.push(`${state} ${rows.filter((r) => r.state === state).length}`);
-  for (const path of new Set(rows.filter((row) => row.origin === "foreign").map((row) => row.path))) {
+  // Unrelated servers in a shared config file are the person's entries, not foreign artifacts (D9).
+  const configFiles = new Set(adapterList.flatMap((adapter) => scopes.map((which) => adapter.config?.(which, { home: surface.home, projectRoot: surface.projectRoot })?.file)).filter((f): f is string => f !== undefined));
+  for (const path of new Set(rows.filter((row) => row.origin === "foreign" && !configFiles.has(row.path)).map((row) => row.path))) {
     note(`foreign: ${path} - the hub did not install this; the lock names nothing here, so no verb will touch it`);
+  }
+  if (scopes.includes("project")) {
+    for (const row of rows) {
+      if (row.scope !== "project" || row.origin !== "foreign" || row.kind === "mcp_server") continue;
+      const adapter = adapterList.find((a) => a.id === row.harness);
+      const site = adapter?.config?.("project", { home: surface.home, projectRoot: surface.projectRoot });
+      if (!site || canonicalPath(site.file) !== canonicalPath(row.path)) continue;
+      const entry = roots.locks.project?.entries.find((e) => e.name === row.name && e.kind === "mcp_server" && e.targets.includes(row.harness));
+      if (!entry || projectServerProven(adapterList, surface, "project", entry, row.harness)) continue;
+      note(`unclaimed: ${row.name} @ ${row.harness} - ${unclaimedGuidance(adapterList, entry, "project", surface)}`);
+    }
   }
   const seen = new Set(rows.map((r) => r.path));
   const stale: { name: string; target: string; force: boolean; scope: Scope }[] = [];
   const staleSeen = new Set<string>();
+  const reportedOutside = new Set<string>();
   for (const which of scopes) {
     const lock = roots.locks[which];
-    for (const record of roots.states[which]?.records ?? []) {
-      if (record.state !== "committed" || seen.has(record.target) || staleSeen.has(record.target)) continue;
+    for (const record of trustedStates[which]?.records ?? []) {
+      if (seen.has(record.target) || staleSeen.has(record.target) || reportedOutside.has(record.target)) continue;
+      const registered = isRegisteredSkillTarget(adapterList, surface, which, record.target);
+      if (record.state === "intent") {
+        if (!registered) { reportedOutside.add(record.target); note(`untrusted intent: ${record.target} - outside the registered adapter roots; left untouched`); }
+        continue;
+      }
+      if (record.state !== "committed") continue;
+      if (!registered) { reportedOutside.add(record.target); note(`untrusted record: ${record.target} - outside the registered adapter roots; left untouched`); continue; }
       const name = basename(record.target);
       const entry = lock?.entries.find((e) => e.kind === "skill" && e.name === name && e.digest === record.digest);
       if (!entry) continue;
@@ -341,17 +485,40 @@ export function diagnose(
   // ponytail: one destination read per bad row, here only; a shared helper if a third surface needs it.
   const committedDigest = (target: string): string | null => {
     for (const which of scopes) {
-      const record = roots.states[which]?.records.find((x) => x.target === target && x.state === "committed");
+      const record = trustedStates[which]?.records.find((x) => x.target === target && x.state === "committed");
       if (record) return record.digest;
     }
     return null;
   };
   const provable = (r: MatrixRow): boolean => {
     if (r.origin !== "hub" || r.state === "unreadable") return false;
-    if (r.kind === "mcp_server" || !r.path) return true;
     const scope = r.scope ?? "user";
+    if (r.kind === "mcp_server") {
+      const entry = roots.locks[scope]?.entries.find((e) => e.name === r.name && e.kind === "mcp_server");
+      if (!entry) return false;
+      if (!r.path) return scope === "user" ? true : projectServerProven(adapterList, surface, scope, entry, r.harness);
+      if (!projectServerProven(adapterList, surface, scope, entry, r.harness)) return false;
+      let expected: ReturnType<typeof expectedEntries>;
+      try { expected = expectedEntries(adapterList, entry, scope, surface); } catch { return false; }
+      const site = expected?.find(({ site: s }) => s.file === r.path);
+      if (!expected || !site) return false;
+      try {
+        const entries = readConfigEntries(site.site);
+        return !Object.hasOwn(entries, r.name) || sameJson(entries[r.name], site.value);
+      } catch { return false; }
+    }
+    if (!r.path) return true;
     const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
     if (!digest) return true;
+    if (scope === "project") {
+      // D8: project no-force repair requires a signed committed record and disk == record digest.
+      const record = trustedStates.project?.records.find((x) => x.state === "committed" && canonicalPath(x.target) === canonicalPath(r.path));
+      if (!record || record.digest !== digest) return false;
+      try {
+        if (lstatSync(r.path).isSymbolicLink()) return false;
+        return treeDigest(readTree(r.path, TREE_CEILING)) === record.digest;
+      } catch { return false; }
+    }
     let record: TreeRecord | null;
     try { record = readTreeRecordAt(join(stateRoot(surface, scope), "store"), digest); } catch { return true; }
     if (!record) return true;
@@ -362,15 +529,30 @@ export function diagnose(
     }
   };
   for (const r of bad) {
+    const entry = roots.locks[r.scope ?? "user"]?.entries.find((e) => e.name === r.name && e.kind === "mcp_server");
+    if (r.kind === "mcp_server" && r.scope === "project" && (!entry || !projectServerProven(adapterList, surface, "project", entry, r.harness))) {
+      const guide = entry ? unclaimedGuidance(adapterList, entry, "project", surface) : `the entry is unclaimed; reinstall ${r.name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${r.name} from the config file`;
+      lines.push(`${r.state}: ${r.name} @ ${r.harness} - ${guide}`);
+      continue;
+    }
     // D-153: repair refuses a stored manifest the store cannot replay even with --confirm, so
     // advising it would send the person to a dead end; reinstall is the way back.
     if (unreplayable.has(`${r.scope ?? "user"}:${r.name}`)) {
-      const what = r.kind === "mcp_server" ? "manifest" : "tree";
-      lines.push(`${r.state}: ${r.name} @ ${r.harness} - the store cannot replay its ${what}; reinstall it from a source`);
+      if (r.kind === "mcp_server") {
+        const entry = roots.locks[r.scope ?? "user"]?.entries.find((e) => e.name === r.name && e.kind === "mcp_server");
+        const guide = entry ? replayGuidance(adapterList, entry, r.scope ?? "user", surface) : `the store cannot replay its manifest; reinstall ${r.name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${r.name} from the config file`;
+        lines.push(`${r.state}: ${r.name} @ ${r.harness} - ${guide}`);
+      } else {
+        lines.push(`${r.state}: ${r.name} @ ${r.harness} - the store cannot replay its tree; reinstall it from a source`);
+      }
       continue;
     }
     const proven = provable(r);
-    lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`);
+    if (r.kind === "mcp_server" && !proven) {
+      lines.push(`${r.state}: ${r.name} @ ${r.harness} - run ${forceRepairCommand(r.name, r.scope ?? "user")}`);
+    } else {
+      lines.push(`${r.state}: ${r.name} @ ${r.harness} - run repair ${r.name} --confirm${proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`);
+    }
     if (!proven) lines.push(`cannot prove ${r.path || r.name} is ours - the hub cannot prove the destination is its own; --force replaces it anyway`);
   }
   // D-103: a pass whose only finding is a temp file answered 1 (`missing`), and nothing was missing.
@@ -416,6 +598,7 @@ export function findBlockingDest(
   newDigest: string,
   force: boolean,
   owned: ReadonlySet<string>,
+  trustLock = true,
 ): { dest: string; id: string; verdict?: string[] } | null {
   for (const { dest, id } of dests) {
     if (!pathPresent(dest)) continue;
@@ -423,10 +606,16 @@ export function findBlockingDest(
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
     // installs and a swapped destination still refuses. A destination in the state or vouched for
     // by the lock carries the predicate verdict so install prints fingerprint wording.
-    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+    const committed = state?.records.find((r) => canonicalPath(r.target) === canonicalPath(dest) && r.state === "committed");
     if (!committed) {
-      const previous = lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest);
-      if (!previous) return { dest, id };
+      const previous = trustLock ? lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest) : undefined;
+      if (!previous) {
+        if (!force) return { dest, id };
+        // A4: force may replace an unrecorded destination's shape (dir/file/symlink), never a special file.
+        const verdict = canReplaceWithoutForce(null, dest, newDigest, true);
+        if (!verdict.ok) return { dest, id, verdict: verdict.lines };
+        continue;
+      }
       let vouched = false;
       try { vouched = treeDigest(readTree(dest, TREE_CEILING)) === newDigest; } catch { vouched = false; }
       if (vouched) continue;
@@ -479,12 +668,17 @@ export function sweepTemps(surface: Surface, scopes: readonly Scope[]): number {
 // transaction now settles it: the intent's bytes are the bytes the intent names, so it is committed;
 // a destination that is gone, or that holds something else, has its record dropped rather than left
 // as a claim with nothing behind it. Runs beside `sweepTemps`, under the same writer lock.
-export function settleIntents(surface: Surface, scope: Scope, store: Store): number {
-  const state = readState(statePath(surface, scope));
-  if (!state) return 0;
+export function settleIntents(surface: Surface, scope: Scope, _store?: Store, adapterList?: readonly Adapter[]): number {
+  const trusted = readTrustedState(surface, scope);
+  if (!trusted.exists) return 0;
+  const state: UserState = { ...trusted.state, records: [...trusted.state.records] };
+  let changed = false;
   let settled = 0;
+  const recovered: { record: StateRecord; at: string }[] = [];
   for (const record of [...state.records]) {
     if (record.state !== "intent") continue;
+    // Untrusted legacy intents outside the registered adapter roots stay untouched (D8).
+    if (adapterList && !isRegisteredSkillTarget(adapterList, surface, scope, record.target)) continue;
     let matches = false;
     try {
       matches = existsSync(record.target) && treeDigest(readTree(record.target, TREE_CEILING)) === record.digest;
@@ -494,19 +688,30 @@ export function settleIntents(surface: Surface, scope: Scope, store: Store): num
     // A server's intent names a config file, not a tree, so the digest check does not apply to it.
     const present = existsSync(record.target);
     if (matches) {
-      if (commitIntent(statePath(surface, scope), record.target, record.digest)) {
+      if (record.digest === record.digest) {
+        const at = new Date().toISOString();
+        state.records = state.records.map((r) => r === record ? { ...r, state: "committed" as const, at } : r);
+        recovered.push({ record, at });
+        changed = true;
         settled++;
-        // §3.3: a write that committed and never told the journal gets its line here, with the
-        // transaction's own instant — so the trail is whole even though no verb ran to complete it.
-        const entry = readLock(lockPath(surface, scope))?.entries.find((e) => record.target.endsWith(`/${e.name}`));
-        appendEvent(surface, scope, {
-          verb: "recovered", name: entry?.name ?? basename(record.target), digest: record.digest,
-          targets: entry?.targets ?? [], at: record.at, source: entry?.source,
-        });
       }
       continue;
     }
-    if (!present) { forgetTarget(statePath(surface, scope), record.target); settled++; }
+    if (!present) {
+      state.records = state.records.filter((r) => r !== record);
+      changed = true;
+      settled++;
+    }
+  }
+  if (changed) writeTrustedState(surface, scope, state, { identity: trusted.identity });
+  for (const { record, at } of recovered) {
+    // §3.3: a write that committed and never told the journal gets its line here, with the
+    // transaction's own instant — so the trail is whole even though no verb ran to complete it.
+    const entry = readLock(lockPath(surface, scope))?.entries.find((e) => record.target.endsWith(`/${e.name}`));
+    appendEvent(surface, scope, {
+      verb: "recovered", name: entry?.name ?? basename(record.target), digest: record.digest,
+      targets: entry?.targets ?? [], at: record.at ?? at, source: entry?.source,
+    });
   }
   // §3.3's other half, after the intents above have their lines: a committed write whose append never
   // landed gets one `recovered` line, and the digest it names is what makes the next pass append none.
@@ -548,17 +753,787 @@ export function interruptedTemps(adapterList: readonly Adapter[], surface: Surfa
   return [...new Set(found)];
 }
 
+
+class DecisionError extends Error {
+  constructor(readonly decision: Decision) { super(decision.lines.join("\n")); }
+}
+
+interface TxEntryInput extends Omit<PendingEntry, "stageSlot" | "backupSlot" | "restoreSlot" | "trashSlot"> {
+  files?: TreeFile[];
+  bytes?: string;
+}
+
+interface TxPlan {
+  artifactKind: "skill" | "mcp_server";
+  /** D3: whether the caller asked to replace bytes the hub cannot prove it wrote. */
+  force?: boolean;
+  lockAfter: Lockfile;
+  recordsAfter: StateRecord[];
+  claimsAfter: ServerClaim[];
+  entries: TxEntryInput[];
+  journal: { verb: "install" | "remove" | "repair" | "update"; name: string; targets: readonly string[]; digest?: string; source?: string };
+  /** Re-hash captured input bytes before anything is staged; a source changed mid-install refuses. */
+  verifySource?: () => void;
+  /** Store writes happen only after the signed pending record is durable. */
+  writeStore?: () => void;
+}
+
+/** The serializable preview a person confirms before a transaction executes. */
+export interface TransactionReplacement {
+  target: string;
+  adapterId: string;
+  targetKind: "skill" | "config";
+  before: string;
+  after: string;
+  beforeDigest: string | null;
+  afterDigest: string | null;
+  summary: string;
+}
+
+export interface TransactionPlanInfo {
+  verb: "install" | "remove" | "repair" | "update";
+  kind: "skill" | "mcp_server";
+  name: string;
+  scope: Scope;
+  targets: string[];
+  destinations: string[];
+  source?: string;
+  digest?: string;
+  force: boolean;
+  replacements: TransactionReplacement[];
+}
+
+/** D3: sha256 over canonical JSON of the complete preview. */
+export function planDigest(plan: TransactionPlanInfo | unknown): string {
+  return sha256Hex(stable(plan));
+}
+
+export const RECOVERED_NOTE = "note: recovered previously interrupted work before this plan; the recovered state is already on disk";
+
+export type PlanInfo = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
+
+function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
+  const beforeName = (entry: TxEntryInput): string => entry.before.kind;
+  const info: TransactionPlanInfo = {
+    verb: plan.journal.verb,
+    kind: plan.artifactKind,
+    name: plan.journal.name,
+    scope,
+    targets: [...new Set(plan.journal.targets)],
+    destinations: plan.entries.map((entry) => entry.target),
+    ...(plan.journal.source !== undefined ? { source: plan.journal.source } : {}),
+    ...(plan.journal.digest !== undefined ? { digest: plan.journal.digest } : {}),
+    force: plan.force ?? false,
+    replacements: plan.entries.map((entry) => ({
+      target: entry.target,
+      adapterId: entry.adapterId,
+      targetKind: entry.targetKind,
+      before: beforeName(entry),
+      after: entry.after.kind,
+      beforeDigest: entry.before.kind === "absent" ? null : entry.before.digest,
+      afterDigest: entry.after.kind === "absent" ? null : entry.after.digest,
+      summary: `${beforeName(entry)} -> ${entry.after.kind}`,
+    })),
+  };
+  return { ...info, planDigest: planDigest(info) };
+}
+
+function planPreviewLines(plan: PlanInfo): string[] {
+  return [
+    ...(plan.recovered ? [RECOVERED_NOTE] : []),
+    `plan: ${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope} (${plan.destinations.join(", ") || "no destinations"})`,
+    ...plan.replacements.map((r) => `  ${r.target}: ${r.summary} (${r.beforeDigest ?? "unhashed"} -> ${r.afterDigest ?? "absent"})`),
+    `  plan digest ${plan.planDigest}`,
+  ];
+}
+
+export interface PlannedTransaction {
+  info: PlanInfo;
+  plan: TxPlan;
+}
+
+/**
+ * D3 plan-only step. An absent scope root is never created, locked or opened; an existing root is
+ * locked and an authenticated pending transaction is recovered before the plan is computed fresh.
+ */
+export async function planTransaction(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  prepare: (state: UserState, lock: Lockfile | null, identity: AuthIdentity, key: Buffer) => Promise<TxPlan> | TxPlan,
+): Promise<PlannedTransaction> {
+  const identity = resolveAuthIdentity(surface, scope);
+  const root = identity.stateRoot;
+  // Refuse untrusted metadata before a preview even publishes its writer lock.
+  readTrustedState(surface, scope);
+  const planFrom = async (state: UserState, lock: Lockfile | null, key: Buffer): Promise<PlannedTransaction> => {
+    const plan = await prepare(state, lock, identity, key);
+    return { info: transactionPlanInfo(plan, scope), plan };
+  };
+  if (!existsSync(root)) {
+    const trusted = readTrustedState(surface, scope);
+    return planFrom(trusted.state, readLock(lockPath(surface, scope)), Buffer.alloc(0));
+  }
+  return withScopeWriterLock(lockPath(surface, scope), scope, async () => {
+    let trusted = readTrustedState(surface, scope);
+    if (!trusted.state.pending) return planFrom(trusted.state, readLock(lockPath(surface, scope)), Buffer.alloc(0));
+    const key = ensureAuthKey(trusted.identity);
+    const recovered = await recoverPending(adapterList, surface, scope, trusted.identity, key, trusted.state);
+    trusted = { ...trusted, state: recovered, exists: true };
+    if (trusted.state.pending) throw new StoreError("the pending transaction could not be cleared; inspect installagents doctor before retrying");
+    const planned = await planFrom(trusted.state, readLock(lockPath(surface, scope)), key);
+    return { plan: planned.plan, info: { ...planned.info, recovered: true } };
+  });
+}
+
+/**
+ * D11/D13: recover an interrupted transaction while the caller already holds this scope's writer lock.
+ * Never locks, never creates a root without a pending transaction, and leaves an unclearable pending in
+ * place for `doctor` instead of pretending the scope is ready for a new write.
+ */
+export async function recoverPendingUnderLock(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+): Promise<boolean> {
+  const identity = resolveAuthIdentity(surface, scope);
+  if (!existsSync(identity.stateRoot)) return false;
+  const trusted = readTrustedState(surface, scope);
+  if (!trusted.state.pending) return false;
+  const key = ensureAuthKey(trusted.identity);
+  const recovered = await recoverPending(adapterList, surface, scope, trusted.identity, key, trusted.state);
+  if (recovered.pending) throw new StoreError("the pending transaction could not be cleared; inspect installagents doctor before retrying");
+  return true;
+}
+
+function sha256Hex(data: string | Uint8Array): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+/** Read a regular file without following a symlink swapped in at the last moment. */
+function readFileNoFollow(path: string): Buffer {
+  const fd = openSync(path, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(fd).isFile()) throw new StoreError("not a regular file: " + path);
+    return readFileSync(fd);
+  } finally { closeSync(fd); }
+}
+
+type PathKind = "dir" | "file" | "symlink" | "other";
+type PathInfo = { present: false } | { present: true; kind: PathKind; digest?: string };
+
+function kindOf(path: string): { present: false } | { present: true; kind: PathKind } {
+  let info;
+  try { info = lstatSync(path); } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { present: false };
+    throw error;
+  }
+  if (info.isSymbolicLink()) return { present: true, kind: "symlink" };
+  if (info.isDirectory()) return { present: true, kind: "dir" };
+  if (info.isFile()) return { present: true, kind: "file" };
+  return { present: true, kind: "other" };
+}
+
+function hashPath(path: string): PathInfo {
+  const k = kindOf(path);
+  if (!k.present) return k;
+  if (k.kind === "symlink") return { present: true, kind: "symlink", digest: sha256Hex(readlinkSync(path)) };
+  if (k.kind === "dir") return { present: true, kind: "dir", digest: treeDigest(readTree(path, TREE_CEILING)) };
+  if (k.kind === "file") return { present: true, kind: "file", digest: sha256Hex(readFileNoFollow(path)) };
+  return { present: true, kind: "other" };
+}
+
+function pathMatchesBefore(path: string, before: PendingEntry["before"]): boolean {
+  if (before.kind === "absent") return !kindOf(path).present;
+  if (before.digest === null) {
+    const k = kindOf(path);
+    return k.present && k.kind === before.kind;
+  }
+  const info = hashPath(path);
+  return info.present && info.kind === before.kind && info.digest === before.digest;
+}
+
+function skillBeforeAt(dest: string, force: boolean): PendingEntry["before"] {
+  const k = kindOf(dest);
+  if (!k.present) return { kind: "absent" };
+  const info = lstatSync(dest);
+  const mode = info.mode & 0o777;
+  if (k.kind === "symlink") {
+    const linkTarget = readlinkSync(dest);
+    return { kind: "symlink", digest: sha256Hex(linkTarget), mode, linkTarget };
+  }
+  if (k.kind === "dir") {
+    try { return { kind: "dir", digest: treeDigest(readTree(dest, TREE_CEILING)), mode }; }
+    catch (error) { if (!force) throw error; return { kind: "dir", digest: null, mode }; }
+  }
+  if (k.kind === "file") {
+    try { return { kind: "file", digest: sha256Hex(readFileSync(dest)), mode }; }
+    catch (error) { if (!force) throw error; return { kind: "file", digest: null, mode }; }
+  }
+  throw new StoreError("refused: " + dest + " is a special file this hub cannot replace");
+}
+
+function configBeforeInput(rendered: { before: string | null; mode: number; beforeDigest: string | null }): PendingEntry["before"] {
+  if (rendered.before === null) return { kind: "absent" };
+  return { kind: "file", digest: rendered.beforeDigest!, mode: rendered.mode };
+}
+
+function insideRoot(path: string, root: string): boolean {
+  return path === root || (root === "/" ? path.startsWith("/") : path.startsWith(root + "/"));
+}
+
+/** Flush one directory's entries after a rename, unlink or mkdir. */
+function syncDir(dir: string): void {
+  const fd = openSync(dir, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
+function syncParent(path: string): void { syncDir(dirname(path)); }
+
+/** Materialized files are written by adapters without fsync; stage and backups must be whole before cutover. */
+function syncTree(path: string): void {
+  const info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info || info.isSymbolicLink()) return;
+  if (info.isDirectory()) {
+    for (const name of readdirSync(path)) syncTree(join(path, name));
+    syncDir(path);
+  } else if (info.isFile()) {
+    const fd = openSync(path, "r");
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+}
+
+/** A destination keeps its leaf name; aliases of its parent resolve to one canonical shared path. */
+function canonicalTarget(path: string): string {
+  return join(canonicalPath(dirname(path)), basename(path));
+}
+
+function missingParentDirs(targets: readonly string[], surface: Surface, scope: Scope): { path: string; created: boolean }[] {
+  const roots = scope === "user" ? [...new Set([resolve(surface.home), canonicalPath(surface.home)])] : [canonicalPath(resolve(surface.projectRoot))];
+  const missing = new Set<string>();
+  for (const target of targets) {
+    let dir = dirname(target);
+    // Shared roots carry canonical targets; user-private roots keep the spelling the person configured.
+    const root = roots.find((r) => insideRoot(dir, r));
+    if (root === undefined) throw new StoreError("refused: destination parent " + dir + " is outside the " + scope + " root " + roots[0]);
+    while (dir !== root) {
+      const present = kindOf(dir).present;
+      if (present) {
+        let info;
+        try { info = statSync(dir); } catch { throw new StoreError("refused: " + dir + " is a dangling link or not a directory"); }
+        // A user dot-directory may be a symlink to dotfiles outside the lexical home (e.g. ~/.claude).
+        const resolved = canonicalPath(dir);
+        if (!info.isDirectory() || (scope === "project" && !insideRoot(resolved, root))) throw new StoreError("refused: " + dir + " is not a directory inside " + root);
+        if (scope === "project" && !insideRoot(dir, root)) throw new StoreError("refused: destination parent " + dir + " is outside the project root " + root);
+        break;
+      }
+      missing.add(dir);
+      const parent = dirname(dir);
+      if (parent === dir || !insideRoot(parent, root)) throw new StoreError("refused: cannot create parents outside " + root);
+      dir = parent;
+    }
+    const rootInfo = statSync(root, { throwIfNoEntry: false });
+    if (scope !== "user" && !rootInfo?.isDirectory()) throw new StoreError("refused: the " + scope + " root " + root + " is not an existing directory");
+  }
+  return [...missing].sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b)).map((path) => ({ path, created: false }));
+}
+
+function slotPathFor(target: string, tx: string, kind: "s" | "b" | "r" | "t", index: number): string {
+  return join(dirname(target), ".installagents-tx-" + tx + "-" + kind + String(index + 1));
+}
+
+function validatePendingForEngine(pending: StatePending, adapterList: readonly Adapter[], surface: Surface, scope: Scope): void {
+  const bad = (why: string): Error => new UntrustedPendingError("the pending transaction is untrusted (" + why + "); inspect installagents doctor and recover manually");
+  const seenTargets = new Set<string>();
+  if (pending.entries.length) {
+    try {
+      validateParentDirs(pending.parentDirs, { surface, scope, targets: pending.entries.map((e) => e.target) });
+    } catch (error) { throw bad((error as Error).message); }
+  } else if (pending.parentDirs.length) throw bad("parentDirs without entries");
+  const seenSlots = new Set<string>();
+  pending.entries.forEach((entry, i) => {
+    if (entry.artifact.name !== pending.artifact.name || entry.artifact.kind !== pending.artifact.kind) throw bad("entry artifact differs from the transaction artifact");
+    const expectedKind = entry.artifact.kind === "skill" ? "skill" : "config";
+    if (entry.targetKind !== expectedKind) throw bad("entry targetKind does not match its artifact");
+    if (!trustedDestination(entry, { adapters: adapterList, surface, scope, lockBefore: pending.lockBefore, lockAfter: pending.lockAfter })) throw bad("entry destination is not a trusted " + entry.artifact.kind + " target");
+    if (seenTargets.has(entry.target)) throw bad("duplicate entry target");
+    seenTargets.add(entry.target);
+    const expected: Record<"stageSlot" | "backupSlot" | "restoreSlot" | "trashSlot", string> = {
+      stageSlot: slotPathFor(entry.target, pending.id, "s", i),
+      backupSlot: slotPathFor(entry.target, pending.id, "b", i),
+      restoreSlot: slotPathFor(entry.target, pending.id, "r", i),
+      trashSlot: slotPathFor(entry.target, pending.id, "t", i),
+    };
+    for (const key of ["stageSlot", "backupSlot", "restoreSlot", "trashSlot"] as const) {
+      const value = entry[key];
+      if (value === null) continue;
+      if (value !== expected[key]) throw bad(key + " is not the transaction's sibling slot");
+      if (seenSlots.has(value)) throw bad("slot repeated");
+      seenSlots.add(value);
+    }
+    if (entry.after.kind !== "absent" && entry.stageSlot !== expected.stageSlot) throw bad("missing stage slot");
+    if (entry.before.kind !== "absent" && entry.backupSlot !== expected.backupSlot) throw bad("missing backup slot");
+    if (entry.after.kind === "dir" && entry.trashSlot !== expected.trashSlot) throw bad("missing trash slot");
+    if (entry.targetKind === "config" && entry.before.kind !== "absent" && entry.restoreSlot !== expected.restoreSlot) throw bad("missing restore slot");
+  });
+}
+
+/** Write a transaction slot in place so a crash before cutover leaves the partial only in the tracked slot. */
+function writeSlotFile(path: string, data: string | Buffer, mode: number): void {
+  const fd = openSync(path, fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_NOFOLLOW | fsConstants.O_WRONLY, 0o600);
+  try {
+    writeFileSync(fd, data);
+    fchmodSync(fd, mode);
+    fsyncSync(fd);
+  } finally { closeSync(fd); }
+}
+
+function deleteSlot(path: string | null): void {
+  if (!path || !kindOf(path).present) return;
+  try { rmSync(path, { recursive: true, force: true }); }
+  catch { makeRemovable(path); rmSync(path, { recursive: true, force: true }); }
+}
+
+function cleanupSlots(pending: StatePending): void {
+  const slots = new Set<string>();
+  const parents = new Set<string>();
+  for (const entry of pending.entries) {
+    for (const key of ["stageSlot", "backupSlot", "restoreSlot", "trashSlot"] as const) {
+      const slot = entry[key];
+      if (!slot) continue;
+      if (slots.has(slot)) continue;
+      slots.add(slot);
+      parents.add(dirname(slot));
+      deleteSlot(slot);
+    }
+  }
+  for (const dir of parents) { try { syncDir(dir); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; } }
+}
+
+function removeCreatedParentDirs(pending: StatePending): void {
+  for (const dir of parentDirsToRemove(pending.parentDirs)) {
+    try { rmdirSync(dir); syncParent(dir); }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    }
+  }
+}
+
+function clearPendingState(state: UserState): UserState {
+  const next: UserState = { ...state, version: 1 };
+  if (state.serverClaims === undefined) delete next.serverClaims;
+  delete next.pending;
+  return next;
+}
+
+function pathMatchesAfter(entry: PendingEntry, info: PathInfo): boolean {
+  const after = entry.after;
+  if (!info.present || after.kind === "absent") return false;
+  return info.kind === after.kind && info.digest === after.digest;
+}
+
+async function settleEntry(entry: PendingEntry): Promise<void> {
+  try { return await settleEntryUnsafe(entry); }
+  catch (error) {
+    if (error instanceof StoreError && error.message.startsWith("cannot recover ")) throw error;
+    throw new StoreError("cannot recover " + entry.target + ": " + (error instanceof Error ? error.message : String(error)));
+  }
+}
+async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
+  const conflict = (why: string): never => { throw new StoreError("cannot recover " + entry.target + ": " + why); };
+  const beforeAbsent = entry.before.kind === "absent";
+  const afterAbsent = entry.after.kind === "absent";
+  const removeAfter = (): boolean => {
+    const info = hashPath(entry.target);
+    if (!info.present) return true;
+    if (!pathMatchesAfter(entry, info)) conflict("destination holds uncommitted bytes");
+    if (entry.after.kind === "dir") {
+      if (!entry.trashSlot) conflict("no trash slot for directory rollback");
+      if (kindOf(entry.trashSlot!).present) conflict("trash slot is already occupied");
+      renameSync(entry.target, entry.trashSlot!);
+      syncParent(entry.target);
+      return true;
+    }
+    if (entry.targetKind === "config" && !beforeAbsent) {
+      // RestoreBelow replaces a config file atomically with the restore copy; never unlink first.
+      return false;
+    } else {
+      unlinkSync(entry.target);
+      syncParent(entry.target);
+      return true;
+    }
+  };
+  const restoreBefore = (): void => {
+    if (beforeAbsent) { if (kindOf(entry.target).present) conflict("destination is occupied"); return; }
+    const backup = entry.backupSlot;
+    if (!backup) conflict("no backup slot");
+    const backupInfo = kindOf(backup!);
+    if (!backupInfo.present || backupInfo.kind !== entry.before.kind) conflict("backup is missing or has the wrong kind");
+    if (entry.before.kind !== "absent" && entry.before.digest !== null) {
+      const hashed = hashPath(backup!);
+      if (!hashed.present || hashed.digest !== entry.before.digest) conflict("backup bytes do not match the recorded original");
+    }
+    if (entry.targetKind === "skill") {
+      if (kindOf(entry.target).present) conflict("destination is occupied before restore");
+      // chmod follows a symlink; a symlink is restored by rename alone and its referent is never touched.
+      restoreBackup(backup!, entry.target, entry.before.kind === "dir" || entry.before.kind === "file" ? (entry.before.mode ?? null) : null);
+      syncParent(entry.target);
+      return;
+    }
+    if (entry.before.kind === "absent" || entry.before.digest === null) conflict("config backup is not authenticated");
+    if (!entry.restoreSlot) conflict("no restore slot for config rollback");
+    // A crash may leave this transaction's own private restore copy; replace it, never reuse it.
+    deleteSlot(entry.restoreSlot);
+    const bytes = readFileNoFollow(backup!);
+    writeSlotFile(entry.restoreSlot!, bytes, (entry.before as { mode?: number }).mode ?? 0o600);
+    syncDir(dirname(entry.restoreSlot!));
+    renameSync(entry.restoreSlot!, entry.target);
+    syncParent(entry.target);
+  };
+
+  if (beforeAbsent) {
+    const info = hashPath(entry.target);
+    if (!info.present) return;
+    if (afterAbsent) conflict("destination appeared during rollback");
+    if (!pathMatchesAfter(entry, info)) conflict("destination is not the transaction's output");
+    removeAfter();
+    return;
+  }
+  if (entry.before.kind !== "absent" && entry.before.digest === null) {
+    const backupPresent = entry.backupSlot ? kindOf(entry.backupSlot).present : false;
+    if (!backupPresent) {
+      if (pathMatchesBefore(entry.target, entry.before)) return;
+      conflict("forced original is missing and has no backup");
+    }
+    let targetPresent = kindOf(entry.target).present;
+    if (targetPresent) {
+      const info = hashPath(entry.target);
+      if (!pathMatchesAfter(entry, info)) conflict("destination is neither the backup nor the transaction output");
+      targetPresent = !removeAfter();
+    }
+    if (entry.targetKind === "skill" && targetPresent) conflict("destination is occupied before restore");
+    restoreBefore();
+    return;
+  }
+  if (pathMatchesBefore(entry.target, entry.before)) return;
+  let targetPresent = false;
+  if (kindOf(entry.target).present) {
+    const info = hashPath(entry.target);
+    if (!pathMatchesAfter(entry, info)) conflict("destination is neither the original nor the transaction output");
+    targetPresent = !removeAfter();
+  }
+  if (entry.targetKind === "skill" && targetPresent) conflict("destination is occupied before restore");
+  restoreBefore();
+}
+
+function rollbackJournalEvent(surface: Surface, scope: Scope, pending: StatePending): { verb: "refusal"; name: string; targets: string[]; at: string; tx: string } {
+  const targets = [...new Set(pending.entries.map((e) => e.adapterId))];
+  return { verb: "refusal", name: pending.artifact.name, targets, at: pending.at, tx: pending.id };
+}
+
+async function recoverPending(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  identity: AuthIdentity,
+  key: Buffer,
+  state: UserState,
+): Promise<UserState> {
+  const pending = state.pending;
+  if (!pending) return state;
+  validatePendingForEngine(pending, adapterList, surface, scope);
+  const eventScope = pending.journalEvent?.event.scope;
+  if (eventScope !== undefined && eventScope !== scope && !(identity.shared && (eventScope === "user" || eventScope === "project"))) throw new UntrustedPendingError("the pending transaction journal scope does not match the transaction; inspect installagents doctor and recover manually");
+  const lockFile = lockPath(surface, scope);
+  if (pending.committedAt !== undefined) {
+    const recordsMatch = stable(state.records) === stable(pending.recordsAfter);
+    const claimsMatch = stable(state.serverClaims ?? []) === stable(pending.claimsAfter);
+    if (!recordsMatch || !claimsMatch) {
+      state = writeTrustedState(surface, scope, { ...state, version: 1, records: pending.recordsAfter, serverClaims: pending.claimsAfter }, { identity, key });
+    }
+    writeLock(lockFile, pending.lockAfter);
+    if (pending.journalEvent) {
+      const ids = journalTxIds(surface, scope);
+      if (!ids.has(pending.id)) {
+        const event = pending.journalEvent.event;
+        if (event.scope !== "user" && event.scope !== "project") throw new UntrustedPendingError("the pending transaction journal scope is invalid; inspect installagents doctor and recover manually");
+        if (event.by !== "cli" && event.by !== "mcp") throw new UntrustedPendingError("the pending transaction journal writer is invalid; inspect installagents doctor and recover manually");
+        appendEvent({ ...surface, by: event.by }, event.scope, {
+          verb: event.verb as "install" | "remove" | "repair" | "update",
+          name: event.name as string,
+          targets: event.targets as string[],
+          digest: event.digest as string | undefined,
+          source: event.source as string | undefined,
+          at: event.at as string,
+          tx: pending.id,
+        });
+      }
+    }
+    try { cleanupSlots(pending); } catch (error) {
+      throw new StoreError(`cannot recover the committed transaction ${pending.id}: cleanup failed (${error instanceof Error ? error.message : String(error)}); the pending transaction is kept for retry`);
+    }
+    const cleared: UserState = { ...state, version: 1, records: pending.recordsAfter, serverClaims: pending.claimsAfter };
+    delete cleared.pending;
+    return writeTrustedState(surface, scope, cleared, { identity, key });
+  }
+  const currentLock = readLock(lockFile);
+  if (stable(currentLock) !== stable(pending.lockBefore)) {
+    throw new StoreError("cannot recover the pending transaction " + pending.id + ": the lock is not the one the transaction started with; inspect installagents doctor before retrying");
+  }
+  const conflicts: string[] = [];
+  for (const entry of pending.entries) {
+    try { await settleEntry(entry); }
+    catch (error) { conflicts.push((error as Error).message); }
+  }
+  if (conflicts.length) throw new StoreError("cannot roll back transaction " + pending.id + ": " + conflicts.join("; ") + "; the pending transaction is kept for manual recovery");
+  try {
+    cleanupSlots(pending);
+    removeCreatedParentDirs(pending);
+  } catch (error) {
+    throw new StoreError(`cannot recover the pending transaction ${pending.id}: cleanup failed (${error instanceof Error ? error.message : String(error)}); the pending transaction is kept for retry`);
+  }
+  try {
+    if (!journalTxIds(surface, scope).has(pending.id)) appendEvent(surface, scope, rollbackJournalEvent(surface, scope, pending));
+  }
+  catch (error) {
+    // The targets are already settled; a failed refusal-journal append is reported, never a reason to keep pending.
+    process.stderr.write("warning: transaction " + pending.id + " rolled back but its refusal journal entry failed: " + (error instanceof Error ? error.message : String(error)) + "\n");
+  }
+  const cleared = clearPendingState(state);
+  return writeTrustedState(surface, scope, cleared, { identity, key });
+}
+
+function transactionJournalEvent(surface: Surface, scope: Scope, journal: TxPlan["journal"], at: string, tx: string) {
+  return {
+    v: 1 as const, at, verb: journal.verb, name: journal.name, scope,
+    by: surface.by ?? "cli", result: "ok" as const,
+    ...(journal.digest ? { digest: journal.digest } : {}),
+    ...(journal.source ? { source: journal.source } : {}),
+    targets: [...journal.targets], tx,
+  };
+}
+
+async function transact(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  prepare: (state: UserState, lock: Lockfile | null, identity: AuthIdentity, key: Buffer) => Promise<TxPlan> | TxPlan,
+  options: { planOnly?: boolean; expectedPlanDigest?: string } = {},
+): Promise<{ state: UserState; plan: TxPlan; info: PlanInfo }> {
+  if (options.planOnly) {
+    const planned = await planTransaction(adapterList, surface, scope, prepare);
+    return { state: readTrustedState(surface, scope).state, plan: planned.plan, info: planned.info };
+  }
+  const lockFile = lockPath(surface, scope);
+  // Untrusted or malformed metadata is refused before creating the writer lock or key file.
+  readTrustedState(surface, scope);
+  // A read-only HOME must fail with AuthKeyUnavailableError before a project writer lock or any project write.
+  assertAuthKeyAccessible(resolveAuthIdentity(surface, scope));
+  return withScopeWriterLock(lockFile, scope, async () => {
+    let trusted = readTrustedState(surface, scope);
+    let key: Buffer;
+    try { key = ensureAuthKey(trusted.identity); }
+    catch (error) { if (error instanceof AuthKeyUnavailableError || error instanceof InvalidAuthKeyError) throw error; throw new AuthKeyUnavailableError((error as Error).message); }
+    if (trusted.state.pending) {
+      const recoveredState = await recoverPending(adapterList, surface, scope, trusted.identity, key, trusted.state);
+      trusted = { ...trusted, state: recoveredState, exists: true };
+    }
+    sweepTemps(surface, [scope]);
+    openJournal(surface, scope);
+    settleIntents(surface, scope, undefined, adapterList);
+    trusted = readTrustedState(surface, scope);
+    if (trusted.state.pending) throw new StoreError("the pending transaction could not be cleared; inspect installagents doctor before retrying");
+    assertNoLink(lockFile, "the lock file");
+    const lockBefore = readLock(lockFile);
+    const plan = await prepare(trusted.state, lockBefore, trusted.identity, key);
+    const info = transactionPlanInfo(plan, scope);
+    if (options.expectedPlanDigest !== undefined && options.expectedPlanDigest !== info.planDigest) {
+      throw new DecisionError({ code: EXIT.needsHuman, lines: ["the plan changed since it was previewed; rerun the command to preview the current plan"] });
+    }
+    const at = new Date().toISOString();
+    const tx = randomUUID();
+    // Ordinary user-private paths keep the spelling the person gave; shared/project roots are canonical.
+    const txPath = (path: string): string => trusted.identity.authScope === "project" || trusted.identity.requested === "project" || trusted.identity.shared ? canonicalTarget(path) : path;
+    const pendingEntries: PendingEntry[] = plan.entries.map((input, i) => {
+      const { files: _files, bytes: _bytes, ...rest } = input;
+      const target = txPath(input.target);
+      return {
+        ...rest,
+        target,
+        stageSlot: input.after.kind === "absent" ? null : slotPathFor(target, tx, "s", i),
+        backupSlot: input.before.kind === "absent" ? null : slotPathFor(target, tx, "b", i),
+        restoreSlot: input.targetKind === "config" && input.before.kind !== "absent" ? slotPathFor(target, tx, "r", i) : null,
+        trashSlot: input.after.kind === "dir" ? slotPathFor(target, tx, "t", i) : null,
+      };
+    });
+    const parentDirs = missingParentDirs(pendingEntries.map((e) => e.target), surface, scope);
+    const recordsAfter = plan.recordsAfter.map((record) => ({ ...record, target: txPath(record.target) }));
+    const claimsAfter = plan.claimsAfter.map((claim) => ({ ...claim, siteFile: trusted.identity.authScope === "project" || trusted.identity.shared ? canonicalTarget(claim.siteFile) : claim.siteFile }));
+    const baseState: UserState = { ...trusted.state, version: 1 };
+    const pending: StatePending = {
+      version: 1, id: tx, verb: plan.journal.verb, at, artifact: { name: plan.journal.name, kind: plan.artifactKind },
+      lockBefore, lockAfter: plan.lockAfter, recordsAfter, claimsAfter,
+      parentDirs, entries: pendingEntries,
+    };
+    // The pending record is signed and durable before any filesystem mutation.
+    let pendingState: StatePending = { ...pending, artifact: planArtifact(pending, plan) };
+    let committed = false;
+    const assertOriginal = (entry: PendingEntry): void => {
+      if (entry.before.kind === "absent") {
+        if (kindOf(entry.target).present) throw new StoreError("destination appeared during transaction: " + entry.target);
+      } else if (!pathMatchesBefore(entry.target, entry.before)) {
+        throw new StoreError("destination changed during transaction: " + entry.target);
+      }
+    };
+    try {
+      plan.verifySource?.();
+      for (const entry of pendingState.entries) assertOriginal(entry);
+      writeTrustedState(surface, scope, { ...baseState, pending: pendingState }, { identity: trusted.identity, key });
+      plan.writeStore?.();
+      for (let i = 0; i < pendingState.parentDirs.length; i++) {
+        const dir = pendingState.parentDirs[i]!.path;
+        mkdirSync(dir, { mode: 0o700 });
+        chmodSync(dir, 0o700);
+        syncDir(dir);
+        syncParent(dir);
+        pendingState = { ...pendingState, parentDirs: pendingState.parentDirs.map((d, j) => j === i ? { ...d, created: true } : d) };
+        writeTrustedState(surface, scope, { ...baseState, pending: pendingState }, { identity: trusted.identity, key });
+      }
+      for (let i = 0; i < pendingState.entries.length; i++) {
+        const entry = pendingState.entries[i]!;
+        const input = plan.entries[i]!;
+        assertOriginal(entry);
+        if (entry.after.kind !== "absent") {
+          if (!entry.stageSlot) throw new StoreError("missing stage slot for " + entry.target);
+          if (kindOf(entry.stageSlot).present) throw new StoreError("stage slot already exists: " + entry.stageSlot);
+          if (entry.after.kind === "dir") {
+            const adapter = adapterList.find((a) => a.id === entry.adapterId);
+            if (!adapter) throw new StoreError("unknown adapter for transaction entry: " + entry.adapterId);
+            const target = adapter.targets(scope, { home: surface.home, projectRoot: surface.projectRoot }).find((t) => canonicalPath(dirname(entry.target)) === canonicalPath(resolve(t.base)));
+            if (!target) throw new StoreError("untrusted skill target during transaction: " + entry.target);
+            try { await adapter.materialize({ name: basename(entry.stageSlot), files: input.files ?? [], digest: entry.after.digest }, target); }
+            catch (error) {
+              const code = (error as NodeJS.ErrnoException).code ?? "EIO";
+              throw new StoreError("cannot " + plan.journal.verb + " " + entry.artifact.name + " at " + entry.target + " (" + code + ")");
+            }
+            if (treeDigest(readTree(entry.stageSlot, TREE_CEILING)) !== entry.after.digest) throw new StoreError("staged bytes do not match the transaction digest: " + entry.target);
+            syncTree(entry.stageSlot);
+          } else {
+            try { writeSlotFile(entry.stageSlot, input.bytes ?? "", entry.after.mode ?? 0o600); }
+            catch (error) {
+              const code = (error as NodeJS.ErrnoException).code ?? "EIO";
+              throw new StoreError("cannot write the config for " + entry.artifact.name + " at " + input.target + " (" + code + ")");
+            }
+            if (sha256Hex(readFileSync(entry.stageSlot)) !== entry.after.digest) throw new StoreError("staged config does not match the transaction digest: " + entry.target);
+          }
+          syncParent(entry.stageSlot);
+        }
+      }
+      // Every entry is staged and verified before the first destination is touched.
+      for (let i = 0; i < pendingState.entries.length; i++) {
+        const entry = pendingState.entries[i]!;
+        assertOriginal(entry);
+        if (entry.before.kind !== "absent") {
+          if (!entry.backupSlot) throw new StoreError("missing backup slot for " + entry.target);
+          if (kindOf(entry.backupSlot).present) throw new StoreError("backup slot already exists: " + entry.backupSlot);
+          assertOriginal(entry);
+          if (entry.targetKind === "skill") {
+            try { moveAside(entry.target, entry.backupSlot); }
+            catch (error) {
+              const code = (error as NodeJS.ErrnoException).code ?? "EIO";
+              throw new StoreError("cannot " + plan.journal.verb + " " + entry.artifact.name + " at " + entry.target + " (" + code + ")");
+            }
+            syncParent(entry.target);
+            const backupInfo = kindOf(entry.backupSlot);
+            if (!backupInfo.present || backupInfo.kind !== entry.before.kind) throw new StoreError("backup has the wrong kind: " + entry.target);
+            if (entry.before.digest !== null) {
+              const hashed = hashPath(entry.backupSlot);
+              if (!hashed.present || hashed.kind !== entry.before.kind || hashed.digest !== entry.before.digest) throw new StoreError("backup bytes do not match the recorded original: " + entry.target);
+            }
+          } else {
+            if (entry.before.digest === null) throw new StoreError("unhashed config cannot be backed up: " + entry.target);
+            const bytes = readFileNoFollow(entry.target);
+            if (sha256Hex(bytes) !== entry.before.digest) throw new StoreError("config changed during transaction: " + entry.target);
+            writeSlotFile(entry.backupSlot, bytes, 0o600);
+            syncParent(entry.backupSlot);
+          }
+        }
+        // Recheck the live original after staging and backup, immediately before it is replaced.
+        if (entry.targetKind === "config" || entry.before.kind === "absent") assertOriginal(entry);
+        else if (kindOf(entry.target).present) throw new StoreError("destination changed during transaction: " + entry.target);
+        if (entry.after.kind !== "absent") {
+          renameSync(entry.stageSlot!, entry.target);
+          syncParent(entry.target);
+        }
+        const afterInfo = hashPath(entry.target);
+        if (entry.after.kind === "absent") {
+          if (afterInfo.present) throw new StoreError("destination still exists after removal: " + entry.target);
+        } else if (!afterInfo.present || afterInfo.kind !== entry.after.kind || afterInfo.digest !== entry.after.digest) {
+          throw new StoreError("written bytes do not match the transaction digest: " + entry.target);
+        }
+      }
+      const fullEvent = transactionJournalEvent(surface, scope, plan.journal, at, tx);
+      const committedPending: StatePending = { ...pendingState, committedAt: at, journalEvent: { event: fullEvent, tx } };
+      const committedState: UserState = { ...baseState, version: 1, records: recordsAfter, serverClaims: claimsAfter, pending: committedPending };
+      writeTrustedState(surface, scope, committedState, { identity: trusted.identity, key });
+      committed = true;
+      writeLock(lockFile, plan.lockAfter);
+      if (!journalTxIds(surface, scope).has(tx)) {
+        appendEvent(surface, scope, { ...plan.journal, at, tx });
+      }
+      cleanupSlots(committedPending);
+      const cleared: UserState = { ...committedState, version: 1, records: committedPending.recordsAfter, serverClaims: committedPending.claimsAfter };
+      delete cleared.pending;
+      const signed = writeTrustedState(surface, scope, cleared, { identity: trusted.identity, key });
+      return { state: signed, plan, info };
+    } catch (error) {
+      if (!committed) {
+        try {
+          const current = readTrustedState(surface, scope);
+          if (current.state.pending) await recoverPending(adapterList, surface, scope, trusted.identity, key, current.state);
+        } catch (recoveryError) {
+          if (recoveryError instanceof StoreError || exitFor(recoveryError) !== null) throw recoveryError;
+          throw new StoreError("cannot roll back the transaction: " + (recoveryError as Error).message);
+        }
+      }
+      if (error instanceof DecisionError || exitFor(error) !== null) throw error;
+      throw error instanceof Error ? error : new StoreError(String(error));
+    }
+  });
+}
+
+function planArtifact(pending: StatePending, plan: TxPlan): { name: string; kind: "skill" | "mcp_server" } {
+  return { name: plan.journal.name, kind: plan.artifactKind };
+}
+
 /** A verb's answer: the code the caller exits with, and the lines a person reads. */
 export interface Decision {
   code: number;
   lines: string[];
   /** D-153: the refusal came from the confirmation door - confirming can change the answer. */
   needsConfirmation?: boolean;
+  /** D3: present on a plan-only answer; execution takes its planDigest as expectedPlanDigest. */
+  plan?: PlanInfo;
+  /** D13: present on an update answer, including a read-only unchanged rerun. */
+  update?: UpdateOutcome;
+  /** Present on an mcp_server answer: the launch parsed from the same tree snapshot the plan or write used. */
+  server?: McpServer;
+}
+
+export interface UpdateOutcome {
+  name: string;
+  from: string;
+  to: string;
+  unchanged: boolean;
 }
 
 export interface RemoveRequest {
   name: string;
-  confirmed: boolean;
+  approved: boolean;
+  planOnly?: boolean;
+  expectedPlanDigest?: string;
   targets?: string[];
   /** `--force` is the way past a destination holding files the hub never wrote. */
   force: boolean;
@@ -580,7 +1555,8 @@ export async function remove(
   request: RemoveRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { name, confirmed, force, targets } = request;
+  const { name, approved, force, targets } = request;
+  const planOnly = request.planOnly === true;
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
 
@@ -606,7 +1582,7 @@ export async function remove(
   // A config destination is the file itself, not a child of a skills root, so the directory branch
   // does not apply and the dated state never records it.
   if (entry.kind === "mcp_server") {
-    try { return await removeServer(adapterList, surface, scope, name, entry, confirmed, targets); }
+    try { return await removeServer(adapterList, surface, scope, name, entry, approved, targets, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
     catch (error) {
       // A held writer lock, a config the person cannot parse, a record that will not read: all named,
       // all sentences a person can act on, none of them a stack (S1.9, S1.14).
@@ -618,103 +1594,71 @@ export async function remove(
 
   // D-174: the skill preflight (state, destination ownership, replacement warnings and stale
   // destinations) lives in resolveRemoveTargets, so the MCP preview and CLI refusal are one sentence.
-  const plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets, force);
+  let plan: RemoveResolution;
+  try { plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets, force); }
+  catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [...lines, (error as Error).message] };
+  }
   if (!plan.ok) return { code: EXIT.needsHuman, lines: plan.lines };
   const { effective, skill } = plan;
   const { destinations, stale } = skill!;
   lines.push(...plan.lines);
 
-  let grant: Grant | null | undefined;
-  try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    return { code: EXIT.needsHuman, lines: [...lines, error.message] };
-  }
   const lockFile = lockPath(surface, scope);
-  // Same floor as install: the destinations are named, nothing is deleted until the call says so.
-  const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: effective }, { confirmed, grant });
+  const answer = askDoor({ verb: "remove", name, scope, destinations: [...destinations.map((d) => d.dest), ...stale], targets: effective }, { approved: approved || planOnly });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets: effective });
     return {
       code: EXIT.needsHuman,
       lines: [...lines,
         `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
-        ...refusalLinesFor(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, surface.projectRoot, { source: canonical(entry.ref) })],
+        ...refusalLinesFor(answer, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`)],
     };
   }
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
   try {
-    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      const sp = statePath(surface, scope);
-      const stateBefore = existsSync(sp) ? readFileSync(sp, "utf8") : null;
-      // D-98: each destination is restored before the refusal is answered, the same shape the
-      // mcp_server branch (removeServer) has always had. The store record rebuilds the bytes
-      // (dematerialize is an rm, so the bytes are gone the moment it returns). D-184: the state
-      // file is restored from its exact pre-removal bytes after the undo, so a failure never
-      // resurrects an absent destination or rewrites a record timestamp.
-      const undone: Array<() => Promise<void>> = [];
-      const lost: string[] = [];
-      let failedDest = "";
-      try {
-        for (const { adapter, target, dest } of destinations) {
-          if (pathPresent(dest)) {
-            // Registered before the delete: a dematerialize that throws partway may already
-            // have taken some files, and this destination then needs its restore too.
-            undone.push(async () => {
-              const store = new Store(join(stateRoot(surface, scope), "store"));
-              const files = replay(store, entry.digest);
-              if (!files) { lost.push(dest); return; }
-              try { rmSync(dest, { recursive: true, force: true }); } catch { /* a read-only parent leaves the directory; the files are rewritten in place below */ }
-              await adapter.materialize({ name, files, digest: entry.digest }, target);
-            });
-            failedDest = dest;
-            await adapter.dematerialize({ target, dest, mode: "copy", digest: entry.digest });
-          }
-          forgetTarget(sp, dest);
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, (state, currentLock) => {
+      const current = currentLock ?? { version: 1, entries: [] };
+      const fresh = current.entries.find((e) => e.name === name);
+      if (!fresh || fresh.kind !== "skill" || fresh.digest !== entry.digest) throw new StoreError(`not ours: ${name} changed before removal; rerun the command`);
+      const managedProject = scope === "project" && requiresClaims(surface, scope);
+      const all: { id: string; dest: string }[] = [
+        ...destinations.map((d) => ({ id: d.adapter.id, dest: d.dest })),
+        ...stale.map((path) => {
+          const adapter = adapterList.find((a) => a.targets(scope, opts).some((t) => canonicalTarget(join(t.base, name)) === canonicalTarget(path)));
+          return { id: adapter?.id ?? "", dest: path };
+        }),
+      ].filter((d) => d.id !== "");
+      const entries: TxEntryInput[] = [];
+      const removedTargets = new Set<string>();
+      for (const { id, dest } of all) {
+        const targetKey = canonicalTarget(dest);
+        removedTargets.add(targetKey);
+        if (!pathPresent(dest)) continue;
+        const before = skillBeforeAt(dest, force);
+        if (managedProject) {
+          const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
+          if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
+          if (!force && (before.kind === "absent" || before.digest !== committed.digest)) throw new StoreError(`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`);
         }
-        for (const path of stale) {
-          failedDest = path;
-          const snap = snapshotStale(path);
-          if (snap) undone.push(async () => { restoreStale(path, snap); });
-          removeStalePath(path, force);
-          forgetTarget(sp, path);
-        }
-      } catch (error) {
-        for (const undo of undone.reverse()) { try { await undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-        if (stateBefore !== null) {
-          try {
-            assertNoLink(sp);
-            writeAtomic(sp, stateBefore);
-            privateFile(sp);
-          } catch { /* the undo already failed; the original error is the one to report */ }
-        }
-        // A raw fs error (EACCES from rm) is not a named refusal, so the catch below would rethrow
-        // it as a defect stack; the removal already failed and the undo already ran, so phrase it.
-        // D-117: error.message embeds the path twice, so name the destination from lost (or the one
-        // that failed) + code; with neither, today's message stands.
-        if (exitFor(error) === null && error instanceof Error) {
-          const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-          throw new StoreError(lost.length ? `cannot undo the removal (${code}): could not restore: ${lost.join(", ")}` : failedDest ? `cannot undo the removal (${code}): ${failedDest}` : error.message);
-        }
-        throw error;
+        entries.push({
+          artifact: { name, kind: "skill" }, adapterId: id, target: dest, targetKind: "skill",
+          before, after: { kind: "absent" },
+        });
       }
-      // C2.2: the entries are read again under the lock.
-      const current = readLock(lockFile) ?? { version: 1, entries: [] };
-      // D-100: a partial removal keeps the entry with the harnesses that still hold a copy. The
-      // remaining set is read from the entries under the lock, not from the narrowing above, so a
-      // writer that landed an install in between is not narrowed away by this removal.
-      writeLock(lockFile, { version: 1, entries: current.entries.flatMap((e) => {
+      const recordsAfter = state.records.filter((rec) => !removedTargets.has(canonicalTarget(rec.target)));
+      const lockAfter: Lockfile = { version: 1, entries: current.entries.flatMap((e) => {
         if (e.name !== name) return [e];
         const remaining = e.targets.filter((id) => !effective.includes(id) && (byId(id)?.targets(scope, opts).length ?? 0) > 0);
         return remaining.length ? [{ ...e, targets: remaining }] : [];
-      }) });
-      // A3.3 §3: the append is the verb's last durable act, at the end of this body and after the last
-      // commit — nothing below it can undo the removal, and a journal failure leaves state committed.
-      appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective });
-    }));
+      }) };
+      return {
+        artifactKind: "skill", force, lockAfter, recordsAfter, claimsAfter: state.serverClaims ?? [], entries,
+        journal: { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective },
+      };
+    }, { planOnly, expectedPlanDigest: request.expectedPlanDigest }));
+    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
   } catch (error) {
     const code = exitFor(error);
     if (code === null) throw error;
@@ -727,14 +1671,12 @@ export interface InstallRequest {
   dir: string;
   name: string;
   targets: readonly string[];
-  confirmed: boolean;
+  approved: boolean;
+  planOnly?: boolean;
+  expectedPlanDigest?: string;
   /** `--force` is the way past a destination holding files the hub never wrote. */
   force: boolean;
-  /**
-   * Which granted operation this write is. `hub_update` is the one caller that is not an install, so
-   * the door has to ask the verb the person granted (D-109): asking `install` while the tool asked
-   * `update` sent the person to grant the other name, and back again.
-   */
+  /** Which write verb this call performs: `install`, or `update` when called by update. */
   verb?: "install" | "update";}
 
 /**
@@ -750,7 +1692,10 @@ export async function installArtifact(
   request: InstallRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { dir, name, confirmed, force, verb = "install" } = request;
+  const { dir, name, approved, force, verb = "install" } = request;
+  let previousDigest: string | null = null;
+  let effectiveTargets: string[] = [];
+  const planOnly = request.planOnly === true;
   const targets = [...new Set(request.targets)];  // D-142: a duplicate id installs once, never twice into one dest
   // A3.6: this is the surface a second caller reaches without argv, so the guards the CLI case
   // carried live here now — `remove` validates itself for the same reason. A name the CLI would
@@ -818,157 +1763,83 @@ export async function installArtifact(
     }
   }
   const source = canonical(resolve(dir));
-  let grant: Grant | null | undefined;
-  try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    return { code: EXIT.needsHuman, lines: [error.message] };
-  }
   // Refusal is the floor, decided in one place: the door answers, this verb renders the answer.
-  const answer = askDoor({ verb, name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { confirmed, grant });
+  const answer = askDoor({ verb, name, scope, destinations, source, targets, tree: previewTree(files, digest) }, { approved: approved || planOnly });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets });
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets });
     for (const line of [
       ...previewLines(answer.preview),
-      ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
+      ...refusalLinesFor(answer, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
     ]) lines.push(line);
     return { code: EXIT.needsHuman, lines };
   }
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
   try {
-    return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      // §4: a damaged journal refuses this verb before it touches a destination, because a line appended
-      // past damage could not show that its own is intact. First thing under the lock, as in every writer.
-      openJournal(surface, scope);
-      // Re-read behind the lock: the copy read at the top of the verb may predate a writer that
-      // has finished since, and a merge built on it would drop that writer's entry.
-      const current = readLock(lockFile) ?? { version: 1, entries: [] };
-      // One name is one artifact: a name the lock holds as another kind owns the other copy,
-      // and two kinds must never share one lock entry.
-      const previousEntry = current.entries.find((e) => e.name === name);
-      if (previousEntry && previousEntry.kind !== "skill") {
-        lines.push(`conflict: ${name} is already installed as a ${previousEntry.kind}`);
-        return { code: EXIT.conflict, lines };
-      }
-      const state = readState(statePath(surface, scope));
-      const installing = new Set(files.map((f) => f.path));
-      // Decide before writing anything: one conflicting destination means none of them move.
-      const blocked = findBlockingDest(
-        writes.map((w) => ({ dest: w.dest, id: w.id })),
-        current,
-        state,
-        digest,
-        force,
-        installing,
-      );
-      if (blocked) {
-        // A recorded destination that drifted keeps the fingerprint verdict; only an unrecorded
-        // one is called unrecorded.
-        if (blocked.verdict) lines.push(...blocked.verdict);
-        else lines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
-        lines.push(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
-        return { code: EXIT.conflict, lines };
-      }
-      // C2.1: a recorded destination is not a permission to overwrite its contents.
-      for (const { dest } of writes) {
-        const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
-        const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, installing);
-        lines.push(...verdict.lines);
-        if (!verdict.ok) return { code: EXIT.conflict, lines };
-      }
-      // The sweep waits until here on purpose: a refused or previewed install must not delete a
-      // temp that is the only evidence of what a killed install left, and the writer lock is
-      // what makes a temp older than the window nobody's work in progress. A temp's mtime does
-      // not advance while bytes go into an existing file, so a slow install looks killed — the
-      // lock, not the timestamp, is the guarantee.
-      for (const path of interruptedTemps(adapterList, surface, [scope], 0)) rmSync(path, { recursive: true, force: true });
-      sweepTemps(surface, [scope]);
-      settleIntents(surface, scope, new Store(join(stateRoot(surface, scope), "store")));
-      // Bytes are written from here on: the store is built on the first write, not by
-      // construction, so a read-only verb — or an install this guard just refused — leaves the
-      // caller's home untouched (the `Store` constructor creates `blobs/` and `trees/`).
-      const store = new Store(join(stateRoot(surface, scope), "store"));
-      store.putTree(files);
-      // What the tree declares about itself, read once at install: the axes never re-parse.
-      const meta = readMetadata(files);
-      store.putMeta(digest, meta);
-      // The copy these bytes replace, so a failure can put it back: the store already holds its
-      // blobs, and a lock-only install has none.
-      const previousDigest = current.entries.find((e) => e.name === name)?.digest;
-      const previousFiles = previousDigest === undefined ? null : replay(store, previousDigest);
-      const lockBefore = existsSync(lockFile) ? readFileSync(lockFile, "utf8") : null;
-      let lockWritten = false;
-      const applied: { adapter: Adapter; target: InstallTarget; dest: string; tmp: string; restorePrevious: boolean }[] = [];
+    return await writeAllowed(answer, async () => {
       try {
-        for (const { adapter, target, dest } of writes) {
-          const tmp = join(target.base, `.hub-${randomUUID()}`);
-          recordIntent(statePath(surface, scope), dest, digest);
-          // D-176: only a destination that existed before this transaction gets the old version back.
-          applied.push({ adapter, target, dest, tmp, restorePrevious: existsSync(dest) });
-          await adapter.materialize({ name: basename(tmp), files, digest }, target);
-          // The adapter filled the temporary sibling; rename is what makes it visible.
-          // rename() cannot replace a non-empty directory, so a reinstall clears the old
-          // copy here — after the new one is complete.
-          rmSync(dest, { recursive: true, force: true });
-          renameSync(tmp, dest);
-        }
-      // Merged, never replaced: an install for one harness keeps the destinations an earlier
-      // one recorded, so `remove` still reaches every copy the hub put down.
-      const previous = current.entries.find((e) => e.name === name);
-      const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1 };
-      // The lock is the claim, and the state commits only after it: a claim whose lock failed
-      // would name bytes nothing can remove.
-      writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-      lockWritten = true;
-      // C2.6: the intent commits only when the destination still hashes to what was written. The
-      // store's answer was dropped, and nothing hashed the bytes, so an install whose destination
-      // changed under it printed `installed` with no ownership ever recorded.
-      for (const { dest } of applied) {
-        if (!commitApplied(statePath(surface, scope), dest, digest)) {
-          throw new StoreError(`the bytes at ${dest} changed while they were being written; nothing was recorded for it`);
-        }
-      }
-      lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-      } catch (error) {
-        // Either the copy is restored or nothing is left: a failed write never costs the working
-        // install, and its own temporary sibling and intent records go with it. Recovery is best
-        // effort per destination, because the one that failed may be the one that cannot be written.
-        for (const { adapter, target, dest, tmp, restorePrevious } of applied) {
-          try {
-            rmSync(tmp, { recursive: true, force: true });
-            rmSync(dest, { recursive: true, force: true });
-            if (previousFiles && restorePrevious) await adapter.materialize({ name, files: previousFiles, digest: previousDigest! }, target);
-          } catch {
-            // this destination cannot be recovered; the others still are
+        const result = await transact(adapterList, surface, scope, (state, lock) => {
+          const current = lock ?? { version: 1, entries: [] };
+          const previous = current.entries.find((e) => e.name === name);
+          previousDigest = previous?.digest ?? null;
+          if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
+          if (previous && previous.kind !== "skill") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
+          const installing = new Set(files.map((f) => f.path));
+          const managedProject = scope === "project" && requiresClaims(surface, scope);
+          const blocked = findBlockingDest(writes.map((w) => ({ dest: w.dest, id: w.id })), current, state, digest, force, installing, !managedProject);
+          if (blocked) {
+            const conflictLines = [...lines];
+            if (blocked.verdict) conflictLines.push(...blocked.verdict);
+            else conflictLines.push(`conflict: ${blocked.dest} is not a destination the hub recorded`);
+            conflictLines.push(`conflict: refusing to install ${name} over ${blocked.id}; move it aside or remove it yourself`);
+            throw new DecisionError({ code: EXIT.conflict, lines: conflictLines });
           }
-        }
-        if (state) writeState(statePath(surface, scope), state);
-        else rmSync(statePath(surface, scope), { force: true });
-        if (lockWritten) {
-          try {
-            if (lockBefore !== null) { assertNoLink(lockFile); writeAtomic(lockFile, lockBefore); privateFile(lockFile); }
-            else rmSync(lockFile, { force: true });
-          } catch { /* the lock restore is best effort, like the destination restore above */ }
-        }
-        // The verb met this one at its own copy — a directory that refuses the write, a rename it
-        // cannot do — so it phrases it here: a named error goes up to the catch that answers the
-        // same way, and an unnamed one would otherwise reach `main` as a stack (S1.14).
-        if (exitFor(error) !== null) throw error;
-        lines.push(error instanceof Error ? error.message : String(error));
-        return { code: EXIT.needsHuman, lines };
+          for (const { dest, id } of writes) {
+            const committed = state.records.find((r) => canonicalPath(r.target) === canonicalPath(dest) && r.state === "committed");
+            const recorded = committed || (!managedProject && current.entries.some((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === digest));
+            const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, recorded ? installing : undefined);
+            lines.push(...verdict.lines);
+            if (!verdict.ok) throw new DecisionError({ code: EXIT.conflict, lines });
+          }
+          const meta = readMetadata(files);
+          effectiveTargets = [...new Set([...(previous?.targets ?? []), ...targets])];
+          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: effectiveTargets, renderVersion: 1 };
+          const at = new Date().toISOString();
+          const dests = new Set(writes.map((w) => canonicalPath(w.dest)));
+          const recordsAfter: StateRecord[] = [
+            ...state.records.filter((r) => !(dests.has(canonicalPath(r.target)) && r.state === "committed")),
+            ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const })),
+          ];
+          return {
+            artifactKind: "skill" as const,
+            force,
+            lockAfter: { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] },
+            recordsAfter,
+            claimsAfter: state.serverClaims ?? [],
+            entries: writes.map((w) => ({
+              artifact: { name, kind: "skill" as const }, adapterId: w.id, target: w.dest, targetKind: "skill" as const,
+              before: skillBeforeAt(w.dest, force), after: { kind: "dir" as const, digest },
+              files,
+            })),
+            journal: { verb: verb === "update" ? "update" as const : "install" as const, name, digest, source: "local", targets: effectiveTargets },
+            verifySource: () => {
+              if (treeDigest(readTree(dir, TREE_CEILING)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
+            },
+            writeStore: () => { const store = new Store(join(stateRoot(surface, scope), "store")); store.putTree(files); store.putMeta(digest, meta); },
+          };
+        }, { planOnly, expectedPlanDigest: request.expectedPlanDigest });
+        const update: UpdateOutcome | undefined = verb === "update" ? { name, from: previousDigest ?? "", to: digest, unchanged: false } : undefined;
+        if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info, ...(update ? { update } : {}) };
+        lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${effectiveTargets.join(",")} (${digest.slice(0, 12)})`);
+        return { code: EXIT.clean, lines, ...(update ? { update } : {}) };
+      } catch (error) {
+        if (error instanceof DecisionError) return error.decision;
+        const code = exitFor(error);
+        if (code !== null) return { code, lines: [...lines, (error as Error).message] };
+        throw error;
       }
-      // A3.3 §3: a write that fails or conflicts appends nothing (§3.1) because the append is below
-      // that catch, and it is outside the undo `try` above: a journal failure must never un-write bytes
-      // that are already committed (§3.2). It is the verb's last durable act inside this lock. A door
-      // refusal is the other case and it appended above, by design (§6.12).
-      appendEvent(surface, scope, { verb: "install", name, digest, source: "local", targets });
-      return { code: EXIT.clean, lines };
-    }));
+    });
   } catch (error) {
     const code = exitFor(error);
-    if (code === null) throw error;   // a store that is not a directory, a bug: `main` exits 1
+    if (code === null) throw error;
     return { code, lines: [...lines, (error as Error).message] };
   }
 }
@@ -978,7 +1849,11 @@ export interface InstallServerRequest {
   dir: string;
   server: McpServer;
   targets: readonly string[];
-  confirmed: boolean;
+  approved: boolean;
+  planOnly?: boolean;
+  expectedPlanDigest?: string;
+  /** Replace a drifted entry this target already owns; foreign entries still conflict (A7). */
+  force?: boolean;
   /** The CLI's `--show-env`: an env value reaches the terminal that asked, never a tool surface (S1.5). */
   showEnv?: boolean;
   /** See `InstallRequest.verb`: `hub_update` is the caller whose door has to ask `update` (D-109). */
@@ -992,6 +1867,22 @@ export interface InstallServerRequest {
  * verb's own — the `--target` validation's harness list, the name check, the manifest read and the
  * dispatch — and prints the lines this decides.
  */
+type SiteRef = { id: string; site: ConfigTarget };
+function requiresClaims(surface: Surface, scope: Scope): boolean {
+  const identity = resolveAuthIdentity(surface, scope);
+  return identity.authScope === "project" || identity.shared || resolveAuthIdentity(surface, "project").shared;
+}
+function siteKey(site: ConfigTarget): string { return canonicalPath(site.file); }
+function valueDigest(value: unknown): string { return sha256Hex(stable(value)); }
+function coveredClaim(adapterList: readonly Adapter[], surface: Surface, scope: Scope, targets: readonly string[], claim: ServerClaim): boolean {
+  if (!targets.includes(claim.adapterId)) return false;
+  const adapter = adapterList.find((a) => a.id === claim.adapterId);
+  const site = adapter?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
+  return !!site && siteKey(site) === claim.siteFile;
+}
+function makeClaim(name: string, digest: string, id: string, site: ConfigTarget, value: unknown, at: string): ServerClaim {
+  return { kind: "mcp_server", name, artifactDigest: digest, adapterId: id, siteFile: siteKey(site), expectedFragmentDigest: valueDigest(value), state: "committed", at };
+}
 export async function installServer(
   adapterList: readonly Adapter[],
   surface: Surface,
@@ -999,7 +1890,10 @@ export async function installServer(
   request: InstallServerRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { name, dir, server, confirmed, verb = "install" } = request;
+  const { name, dir, server, approved, force = false, verb = "install" } = request;
+  let previousDigest: string | null = null;
+  let effectiveTargets: string[] = [];
+  const planOnly = request.planOnly === true;
   const targets = [...new Set(request.targets)];  // D-142: dedupe like installArtifact
   // A3.6a: this is the surface a second caller reaches without argv, so the three guards the CLI's
   // `install` case carries live here too — `installArtifact` takes the same ones for the same reason.
@@ -1027,88 +1921,239 @@ export async function installServer(
   }
   const destinations = sites.map((s) => s.site.file);
   const source = canonical(resolve(dir));
-  // A grant that will not parse is a sentence, not a stack: the same rule `installArtifact` keeps.
-  let grant: Grant | null | undefined;
-  try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    lines.push(error.message);
-    return { code: EXIT.needsHuman, lines };
-  }
   const lockFile = lockPath(surface, scope);
-  const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(server) }, { confirmed, grant });
+  let previewServer = server;
+  const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(previewServer) }, { approved: approved || planOnly });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets });
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets });
     for (const line of [
-      ...previewLines(answer.preview, request.showEnv ? server.env : undefined),
-      ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`, surface.projectRoot),
+      ...previewLines(answer.preview, request.showEnv ? previewServer.env : undefined),
+      ...refusalLinesFor(answer, `nothing was written; the lock is ${lockFile}. rerun with --confirm to write`),
     ]) lines.push(line);
     return { code: EXIT.needsHuman, lines };
   }
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
   try {
-    return await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      const current = readLock(lockFile) ?? { version: 1, entries: [] };
-      const previous = current.entries.find((e) => e.name === name);
-      if (previous && previous.kind !== "mcp_server") {
-        lines.push(`conflict: ${name} is already installed as a ${previous.kind}`);
-        return { code: EXIT.conflict, lines };
-      }
-      const existing = sites.map(({ id, site }) => ({ id, site, entries: readConfigEntries(site) }));
-      for (const { id, site, entries } of existing) {
-        if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
-          lines.push(`conflict: ${site.file} already holds a server named ${name} that the hub did not write`);
-          lines.push(`conflict: refusing to install ${name} over it; move it aside or remove it yourself`);
-          return { code: EXIT.conflict, lines };
+    try {
+      return await writeAllowed(answer, async () => {
+        try {
+          let digest = "";
+          let snapshotServer: McpServer | undefined;
+          const result = await transact(adapterList, surface, scope, (state, lock, identity) => {
+            const current = lock ?? { version: 1, entries: [] };
+            const previous = current.entries.find((e) => e.name === name);
+            previousDigest = previous?.digest ?? null;
+            if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
+            if (previous && previous.kind !== "mcp_server") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
+            const existing = sites.map(({ id, site }) => {
+              const entries = readConfigEntries(site);
+              const expectation = Object.hasOwn(entries, name) ? { expected: entries[name] } : { absent: true as const };
+              return { id, site, entries, expectation };
+            });
+            const files = readTree(dir, TREE_CEILING);
+            digest = treeDigest(files);
+            const meta = readMetadata(files);
+            // One snapshot supplies the tree digest, stored bytes, rendered config and claims.
+            const snapshot = readArtifact(files);
+            if (snapshot.kind !== "mcp_server" || !snapshot.server) {
+              throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} no longer declares an mcp_server in ${dir}`] });
+            }
+            const freshServer = snapshot.server;
+            snapshotServer = freshServer;
+            const claims = state.serverClaims ?? [];
+            const managed = requiresClaims(surface, scope);
+            const covered = claims.filter((c) => c.name === name && coveredClaim(adapterList, surface, scope, targets, c));
+            const uncovered = claims.filter((c) => c.name === name && !covered.includes(c));
+            if (managed && uncovered.some((c) => c.artifactDigest !== digest)) {
+              throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} is still claimed at ${uncovered.map((c) => c.siteFile).join(", ")} with another digest; remove it from the scope that owns it or install the same artifact`);
+            }
+            const recorded = previous ? expectedEntries(adapterList, previous, scope, surface) : null;
+            for (const { id, site, entries } of existing) {
+              if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
+                throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${site.file} already holds a server named ${name} that the hub did not write`, `conflict: refusing to install ${name} over it; move it aside or remove it yourself`] });
+              }
+              if (Object.hasOwn(entries, name) && previous?.targets.includes(id)) {
+                const expected = recorded?.find(({ site: recordedSite }) => siteKey(recordedSite) === siteKey(site));
+                if (managed && previous && (!expected || !covered.some((c) => c.adapterId === id && c.siteFile === siteKey(site) && c.artifactDigest === previous.digest && c.expectedFragmentDigest === valueDigest(expected.value)))) {
+                  throw new SharedRootClaimConflictError(`shared root claim conflict: ${site.file} holds ${name} without a matching signed claim for the recorded artifact; repair is refused`);
+                }
+                if ((!recorded || !expected) && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, replayGuidance(adapterList, previous, scope, surface)] });
+                if (expected && !sameJson(entries[name], expected.value) && !force) {
+                  throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `config drift: ${site.file} holds a ${name} that differs from the recorded entry`, `run ${forceRepairCommand(name, scope)} to put it back, or rerun install with --force`] });
+                }
+              }
+            }
+            effectiveTargets = [...new Set([...(previous?.targets ?? []), ...targets])];
+            const entry: LockEntry = {
+              name, kind: "mcp_server", source: "local", ref: dir, digest,
+              license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
+              targets: effectiveTargets, renderVersion: 1,
+            };
+            const at = new Date().toISOString();
+            const claimsAfter: ServerClaim[] = managed
+              ? [...claims.filter((c) => c.name !== name), ...uncovered, ...existing.map(({ id, site }) => makeClaim(name, digest, id, site, site.entry(freshServer), at))]
+              : claims;
+            return {
+              artifactKind: "mcp_server" as const,
+              force,
+              lockAfter: { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] },
+              recordsAfter: state.records,
+              claimsAfter,
+              entries: existing.map(({ id, site, expectation }) => {
+                const rendered = renderConfigWrite(site, name, site.entry(freshServer), expectation);
+                return {
+                  artifact: { name, kind: "mcp_server" as const }, adapterId: id, target: site.file, targetKind: "config" as const,
+                  before: configBeforeInput(rendered), after: { kind: "file" as const, digest: rendered.afterDigest, mode: rendered.mode },
+                  bytes: rendered.next,
+                };
+              }),
+              journal: { verb: verb === "update" ? "update" as const : "install" as const, name, source: "local", targets: effectiveTargets },
+              verifySource: () => {
+                if (treeDigest(readTree(dir, TREE_CEILING)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
+              },
+              writeStore: () => { const store = new Store(join(stateRoot(surface, scope), "store")); store.putTree(files); store.putMeta(digest, meta); },
+            };
+          }, { planOnly, expectedPlanDigest: request.expectedPlanDigest });
+          const update: UpdateOutcome | undefined = verb === "update" ? { name, from: previousDigest ?? "", to: digest, unchanged: false } : undefined;
+          if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info, ...(update ? { update } : {}), server: snapshotServer };
+          lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${effectiveTargets.join(",")} (${digest.slice(0, 12)})`);
+          return { code: EXIT.clean, lines, ...(update ? { update } : {}), server: snapshotServer };
+        } catch (error) {
+          if (error instanceof DecisionError) return error.decision;
+          const code = exitFor(error);
+          if (code !== null) return { code, lines: [...lines, (error as Error).message] };
+          throw error;
         }
-      }
-      // The door has answered, so the tree is read now and not before: this is the memory the refusal
-      // above no longer spends.
-      const files = readTree(dir, TREE_CEILING);
-      const digest = treeDigest(files);
-      const store = new Store(join(stateRoot(surface, scope), "store"));
-      store.putTree(files);
-      const meta = readMetadata(files);
-      store.putMeta(digest, meta);
-      const applied: Array<() => void> = [];
-      let currentFile = "";
-      try {
-        const entry: LockEntry = {
-          name, kind: "mcp_server", source: "local", ref: dir, digest,
-          license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
-          targets: [...new Set([...(previous?.targets ?? []), ...targets])], renderVersion: 1,
-        };
-        // D-94: the lock write is what makes the config entries the hub's, so it belongs inside the
-        // try. It sat after it, and a refused lock left the entry in the harness config. D-110 then
-        // puts it *first*: the entry is the file intent this transaction has, so a kill between it and
-        // the config bytes leaves an install `verify` calls missing and `repair` rebuilds, instead of
-        // config bytes nothing names.
-        writeLock(lockFile, { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] });
-        applied.push(() => writeLock(lockFile, current));
-        for (const { site } of existing) { currentFile = site.file; applied.push(writeConfigEntry(site, name, site.entry(server))); }
-      } catch (error) {
-        for (const undo of applied.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-        if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? "cannot write the config for " + name + " at " + currentFile + " (" + ((error as NodeJS.ErrnoException).code ?? "unknown") + ")" : "cannot write the config for " + name + ": " + error.message);
-        throw error;
-      }
-      lines.push(`${verb === "update" ? "updated" : "installed"} ${name} → ${targets.join(",")} (${digest.slice(0, 12)})`);
-      // §3.5: a registration's line is the same `install`, with no digest — the config entry, not a
-      // tree, is what this commit wrote. §3: it sits after the config loop and outside its undo `try`.
-      appendEvent(surface, scope, { verb: "install", name, source: "local", targets });
-      return { code: EXIT.clean, lines };
-    }));
+      });
+    } catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      lines.push((error as Error).message);
+      return { code, lines };
+    }
   } catch (error) {
     const code = exitFor(error);
-    if (code === null) throw error;   // the six the hub phrases; a defect belongs to `main` (S1.14)
+    if (code === null) throw error;
     lines.push((error as Error).message);
     return { code, lines };
   }
 }
 
-/** The config files the lock entry's harnesses declare in this scope. Never `adapter.targets()`. */
+export interface UpdateRequest {
+  name: string;
+  /** Harnesses to add; the recorded targets are always kept (D13: additive only). */
+  targets?: readonly string[];
+  approved: boolean;
+  force?: boolean;
+  planOnly?: boolean;
+  expectedPlanDigest?: string;
+}
+
+export async function planUpdate(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: Omit<UpdateRequest, "planOnly" | "expectedPlanDigest">,
+): Promise<Decision> {
+  return updateArtifact(adapterList, surface, scope, { ...request, planOnly: true });
+}
+
+function markRecoveredAnswer(answer: Decision, recovered: boolean): Decision {
+  if (!recovered) return answer;
+  const plan = answer.plan ? (answer.plan.recovered ? answer.plan : { ...answer.plan, recovered: true }) : undefined;
+  if (answer.lines.includes(RECOVERED_NOTE) && (!answer.plan || answer.plan.recovered)) return answer;
+  const lines = [...answer.lines];
+  if (!lines.includes(RECOVERED_NOTE)) {
+    const at = lines.findIndex((line) => line.startsWith("plan: "));
+    if (at >= 0) lines.splice(at, 0, RECOVERED_NOTE);
+    else lines.unshift(RECOVERED_NOTE);
+  }
+  return { ...answer, lines, ...(plan ? { plan } : {}) };
+}
+
+/**
+ * D13: update a recorded skill or mcp_server from its recorded source in every root that holds it.
+ * Requested harnesses are additive; every recorded destination materializes the new bytes, and an
+ * unchanged source with no new harness is a read-only no-op after recovery-first runs.
+ */
+export async function updateArtifact(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: UpdateRequest,
+): Promise<Decision> {
+  const { name, approved, force = false, planOnly = false, expectedPlanDigest } = request;
+  try {
+    assertArtifactName(name, "update");
+  } catch (error) {
+    if (!(error instanceof LockError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  const requested: string[] = [];
+  for (const id of request.targets ?? []) {
+    if (requested.includes(id)) return { code: EXIT.needsHuman, lines: [`duplicate target: ${id}`] };
+    if (!adapterList.some((a) => a.id === id)) return { code: EXIT.needsHuman, lines: [`unknown harness: ${id}`] };
+    requested.push(id);
+  }
+  if (request.targets !== undefined && requested.length === 0) return { code: EXIT.needsHuman, lines: ["update needs at least one harness target"] };
+  const identity = resolveAuthIdentity(surface, scope);
+  let recovered = false;
+  if (existsSync(identity.stateRoot)) {
+    try {
+      const trusted = readTrustedState(surface, scope);
+      if (trusted.state.pending) {
+        await withScopeWriterLock(lockPath(surface, scope), scope, () => recoverPendingUnderLock(adapterList, surface, scope));
+        recovered = true;
+      }
+    } catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { code, lines: [(error as Error).message] };
+    }
+  }
+  const lock = readLock(lockPath(surface, scope));
+  const entry = lock?.entries.find((e) => e.name === name);
+  if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
+  if (entry.targets.length === 0) {
+    return { code: EXIT.needsHuman, lines: [`update needs the harnesses ${name} was installed for, and the lock names none; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  }
+  const union = [...new Set([...entry.targets, ...requested.filter((id) => !entry.targets.includes(id))])];
+  let files: TreeFile[];
+  try {
+    files = readTree(entry.ref, TREE_CEILING);
+  } catch (error) {
+    if (!(error instanceof StoreError)) throw error;
+    const cause = error.message.match(/: ([A-Z][A-Z0-9_]*)$/)?.[1] ?? error.message;
+    return { code: EXIT.needsHuman, lines: [`cannot update ${name}: the source at ${entry.ref} cannot be read (${cause})`] };
+  }
+  let kind: string;
+  let server: McpServer | null;
+  try {
+    const manifestInfo = lstatSync(join(entry.ref, "manifest.json"), { throwIfNoEntry: false });
+    if (manifestInfo?.isSymbolicLink()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${entry.ref}: it is a link, and a link is never followed`] };
+    if (manifestInfo && !manifestInfo.isFile()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${entry.ref}: it is not a regular file`] };
+    const artifact = readArtifact(files);
+    kind = artifact.kind;
+    server = artifact.server;
+  } catch (error) {
+    if (!(error instanceof ManifestError)) throw error;
+    return { code: EXIT.needsHuman, lines: [error.message] };
+  }
+  if (kind !== "skill" && kind !== "mcp_server") return { code: EXIT.needsHuman, lines: [`cannot update ${name}: manifest kind ${kind} is not supported`] };
+  const digest = treeDigest(files);
+  const added = union.some((id) => !entry.targets.includes(id));
+  if (digest === entry.digest && !added) {
+    return markRecoveredAnswer({ code: EXIT.clean, update: { name, from: entry.digest, to: entry.digest, unchanged: true }, lines: [`unchanged ${name} (${digest.slice(0, 12)})`] }, recovered);
+  }
+  if (kind === "mcp_server") {
+    return markRecoveredAnswer(await installServer(adapterList, surface, scope, {
+      name, dir: entry.ref, server: server!, targets: union, approved, force, verb: "update", planOnly, expectedPlanDigest,
+    }), recovered);
+  }
+  return markRecoveredAnswer(await installArtifact(adapterList, surface, scope, {
+    dir: entry.ref, name, targets: union, approved, force, verb: "update", planOnly, expectedPlanDigest,
+  }), recovered);
+}
+
 export function configSites(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): ConfigTarget[] {
   return entry.targets.flatMap((id) => {
     const site = adapterList.find((a) => a.id === id)?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
@@ -1127,6 +2172,39 @@ export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntr
   return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server) }));
 }
 
+/** The one executable invitation to replace a drifted config entry in this scope (A7/D9). */
+function forceRepairCommand(name: string, scope: Scope): string {
+  return `installagents repair ${name} --force --confirm${scope === "project" ? " --project" : ""}`;
+}
+
+/** No expected fragment can be derived, so neither force-repair nor adopting current config is offered. */
+function replayGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
+  const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
+  return `the store cannot replay ${entry.name}; reinstall it from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
+}
+
+/** A project config entry without a matching signed claim is never adopted or force-repaired. */
+function unclaimedGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
+  const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
+  return `the entry is unclaimed or its signed claim does not match; reinstall ${entry.name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
+}
+
+/** Recompute D9 ownership for one project server target from trusted state and the replayed manifest. */
+function projectServerProven(adapterList: readonly Adapter[], surface: Surface, scope: Scope, entry: LockEntry, adapterId: string): boolean {
+  if (scope !== "project" || entry.kind !== "mcp_server") return true;
+  const adapter = adapterList.find((a) => a.id === adapterId);
+  const site = adapter?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
+  if (!site) return false;
+  let state: ReturnType<typeof readTrustedState>;
+  try { state = readTrustedState(surface, scope); } catch { return false; }
+  const claim = state.state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === adapterId && c.artifactDigest === entry.digest && c.siteFile === canonicalPath(site.file));
+  if (!claim) return false;
+  try {
+    const server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);
+    return !!server && claim.expectedFragmentDigest === valueDigest(site.entry(server));
+  } catch { return false; }
+}
+
 /** `remove` for an `mcp_server`: one config entry per harness, and the lock entry that named them. */
 /** D-171: resolve what a removal would really touch before either surface opens its door. */
 export type RemoveResolution =
@@ -1138,7 +2216,11 @@ export type RemoveResolution =
       destinations: string[];
       /** Warning lines a person reads before the would-remove/remove line (D-174). */
       lines: string[];
-      scoped?: { site: ConfigTarget; value: Record<string, unknown> }[];
+      managed?: boolean;
+      remainingTargets?: string[];
+      scoped?: { id?: string; site: ConfigTarget; value: Record<string, unknown> }[];
+      claimedSites?: string[];
+      coveredClaims?: { adapterId: string; siteFile: string }[];
       skill?: {
         destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[];
         stale: string[];
@@ -1163,38 +2245,76 @@ export function resolveRemoveTargets(
     : "not ours: " + name + " is not installed for " + wanted.join(", ") + "; the lock names " + entry.targets.join(", ")];
   if (wanted.some((id) => !entry.targets.includes(id))) return { ok: false, lines: missing };
   if (entry.kind === "mcp_server") {
+    const identity = resolveAuthIdentity(surface, scope);
+    const managed = requiresClaims(surface, scope);
     const expected = expectedEntries(adapterList, entry, scope, surface);
-    if (!expected) return { ok: false, lines: ["the store cannot replay " + name + "; reinstall it from a source before removing"] };
-    const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
-    const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
-    if (drifted.length) {
-      return { ok: false, lines: [
-        "not ours: " + drifted[0]!.site.file + " holds a " + name + " that differs from the recorded entry",
-        "run repair " + name + " --confirm to put the recorded entry back, then remove",
-      ] };
-    }
+    if (!expected) return { ok: false, lines: [replayGuidance(adapterList, entry, scope, surface)] };
     if (!narrowed.length) return { ok: false, lines: missing };
     const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, opts));
-    const effective = [...new Set(narrowed.filter(hasConfig))];
+    let effective = [...new Set(narrowed.filter(hasConfig))];
     if (!effective.length) {
       return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses declares an MCP config file in this scope"] };
     }
-    const siteId = (file: string): string | undefined => entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, opts)?.file === file);
-    const scoped = present.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); });
-    if (!scoped.length) {
-      const files = expected.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site }) => site.file);
-      const at = files.length ? files : expected.map(({ site }) => site.file);
-      return { ok: false, lines: ["not ours: " + name + " is not in " + at.join(", ")] };
+    let coveredClaims: ServerClaim[] | null = null;
+    let remainingTargets: string[] = effective;
+    let scopedSites: { id: string; site: ConfigTarget; value: Record<string, unknown> }[];
+    if (managed) {
+      const trusted = readTrustedState(surface, scope);
+      const claims = (trusted.state.serverClaims ?? []).filter((cl) => cl.name === name);
+      coveredClaims = claims.filter((cl) => coveredClaim(adapterList, surface, scope, effective, cl));
+      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force`);
+      if (!coveredClaims.length) throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} has no covered claim for the requested targets ${effective.join(", ")} in ${scope}; signed claims are at ${claims.map((cl) => cl.siteFile).join(", ")}`);
+      remainingTargets = [...new Set(claims.filter((cl) => !coveredClaims!.includes(cl)).map((cl) => cl.adapterId))];
+      scopedSites = [];
+      for (const claim of coveredClaims) {
+        const match = expected.find(({ site }) => siteKey(site) === claim.siteFile);
+        if (!match || claim.artifactDigest !== entry.digest || claim.expectedFragmentDigest !== valueDigest(match.value) || claim.state !== "committed") {
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${claim.siteFile} does not match the recorded artifact; refusing to remove`);
+        }
+        const fileExists = lstatSync(match.site.file, { throwIfNoEntry: false }) !== undefined;
+        const entries = readConfigEntries(match.site);
+        if (!Object.hasOwn(entries, name)) {
+          if (!fileExists) continue; // an absent covered file drops only that site's claim
+          return { ok: false, lines: [`not ours: ${name} is not in ${match.site.file}`] };
+        }
+        if (!sameJson(entries[name], match.value)) {
+          return { ok: false, lines: [
+            "not ours: " + match.site.file + " holds a " + name + " that differs from the recorded entry",
+            "run " + forceRepairCommand(name, scope) + " to put the recorded entry back, then remove",
+          ] };
+        }
+        scopedSites.push({ id: claim.adapterId, site: match.site, value: match.value });
+      }
+      effective = scopedSites.length ? [...new Set(scopedSites.map(({ id }) => id))] : [...new Set(coveredClaims.map((cl) => cl.adapterId))];
+    } else {
+      const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
+      const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
+      if (drifted.length) {
+        return { ok: false, lines: [
+          "not ours: " + drifted[0]!.site.file + " holds a " + name + " that differs from the recorded entry",
+          "run " + forceRepairCommand(name, scope) + " to put the recorded entry back, then remove",
+        ] };
+      }
+      const siteId = (file: string): string | undefined => entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, opts)?.file === file);
+      scopedSites = present.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site, value }) => ({ id: siteId(site.file)!, site, value }));
+      if (!scopedSites.length) {
+        const files = expected.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site }) => site.file);
+        const at = files.length ? files : expected.map(({ site }) => site.file);
+        return { ok: false, lines: ["not ours: " + name + " is not in " + at.join(", ")] };
+      }
     }
-    return { ok: true, wanted, effective, destinations: scoped.map(({ site }) => site.file), lines: [], scoped };
+    const scoped = scopedSites.map(({ id, site, value }) => ({ id, site, value }));
+    const claimedSites = managed ? coveredClaims!.map((cl) => cl.siteFile) : scoped.map(({ site }) => site.file);
+    const covered = managed ? coveredClaims!.map((cl) => ({ adapterId: cl.adapterId, siteFile: cl.siteFile })) : undefined;
+    return { ok: true, wanted, effective, destinations: [...new Set(scoped.map(({ site }) => site.file))], lines: [], scoped, managed, remainingTargets, claimedSites, coveredClaims: covered };
   }
   // D-174: the skill preflight lives here so both surfaces refuse before either door opens.
   let state: UserState | null;
   try {
-    state = readState(statePath(surface, scope));
+    state = readTrustedState(surface, scope).state;
   } catch (error) {
-    if (!(error instanceof RecordError)) throw error;
-    return { ok: false, lines: [error.message] };
+    if (error instanceof RecordError || exitFor(error) !== null) return { ok: false, lines: [(error as Error).message] };
+    throw error;
   }
   if (!narrowed.length) return { ok: false, lines: missing };
   // Every destination is validated before the first delete, so a refused name cannot leave a
@@ -1215,15 +2335,29 @@ export function resolveRemoveTargets(
       // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
       // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
       // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
-      const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+      if (scope === "project" && !entry.targets.includes(id)) {
+        if (pathPresent(dest)) return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+        continue;
+      }
+      const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
       let recordDigest = committed?.digest ?? null;
       let unreadableCause: string | null = null;
       if (!committed && pathPresent(dest)) {
+        // D8: an unsigned project lock is never skill ownership evidence; rule 25 is user-private only.
+        if (scope === "project") return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
         try {
           recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
         } catch (error) {
           if (!(error instanceof StoreError)) throw error;
           unreadableCause = error.message;
+        }
+      }
+      if (scope === "project" && committed && pathPresent(dest)) {
+        if (committed.digest !== entry.digest) return { ok: false, lines: [`not ours: ${dest} is not the version the lock names`] };
+        if (!force) {
+          let diskDigest: string | null = null;
+          try { diskDigest = treeDigest(readTree(dest, TREE_CEILING)); } catch { diskDigest = null; }
+          if (diskDigest !== committed.digest) return { ok: false, lines: [`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`] };
         }
       }
       if (pathPresent(dest) && recordDigest === null) {
@@ -1234,7 +2368,7 @@ export function resolveRemoveTargets(
     }
   }
   // D-169: the lock can name harnesses that never resolved to a destination (removed adapter, typo,
-  // config-less server harness). Only what this removal actually takes back reaches the door, grant
+  // config-less server harness). Only what this removal actually takes back reaches the door,
   // lines, journal and lock write; a request resolving to nothing refuses before any of them.
   // A shared destination belongs to every harness that resolves it: removing the copy for one
   // takes it from the others too, so the lock must not keep an id whose copy just went away.
@@ -1254,7 +2388,10 @@ export function resolveRemoveTargets(
   // named is the person's now, and deleting it would take their work with no undo.
   const removingByDigest = (() => {
     try {
-      return new Set((new Store(join(stateRoot(surface, scope), "store")).readTreeRecord(entry.digest) ?? []).map((f) => f.path));
+      const root = join(stateRoot(surface, scope), "store");
+      assertNoLink(join(root, "blobs"));
+      assertNoLink(join(root, "trees"));
+      return new Set((readTreeRecordAt(root, entry.digest) ?? []).map((f) => f.path));
     } catch {
       return new Set<string>();
     }
@@ -1269,9 +2406,18 @@ export function resolveRemoveTargets(
   // and this remove must not take it back - the lock entry keeps that harness.
   const listed = new Set(destinations.map((d) => d.dest));
   const kept = new Set(entry.targets.filter((id) => !effective.includes(id)).flatMap((id) => { const ad = byId(id); return ad ? ad.targets(scope, opts).map((t) => join(t.base, name)) : []; }));
+  const listedCanonical = new Set([...listed].map(canonicalTarget));
+  const keptCanonical = new Set([...kept].map(canonicalTarget));
   const stale: string[] = [];
+  const excluded: string[] = [];
   const staleRecords = (state?.records ?? [])
-    .filter((r) => r.state === "committed" && basename(r.target) === name && r.digest === entry.digest && !listed.has(r.target) && !kept.has(r.target));
+    .filter((r) => {
+      const targetKey = canonicalTarget(r.target);
+      if (!(r.state === "committed" && basename(targetKey) === name && r.digest === entry.digest && !listedCanonical.has(targetKey) && !keptCanonical.has(targetKey))) return false;
+      if (isRegisteredSkillTarget(adapterList, surface, scope, r.target)) return true;
+      if (!excluded.includes(r.target)) excluded.push(r.target);
+      return false;
+    });
   for (const record of staleRecords) {
     if (stale.includes(record.target)) continue;
     const verdict = canReplaceWithoutForce(record.digest, record.target, entry.digest, force, removingByDigest);
@@ -1284,74 +2430,72 @@ export function resolveRemoveTargets(
     wanted,
     effective,
     destinations: [...new Set(destinations.map((d) => d.dest)), ...stale],
-    lines,
+    lines: [...lines, ...excluded.map((target) => `left untouched: ${target} is outside the registered adapter roots`)],
     skill: { destinations, stale },
   };
 }
 
-async function removeServer(
+export async function removeServer(
   adapterList: readonly Adapter[],
   surface: Surface,
   scope: Scope,
   name: string,
   entry: LockEntry,
-  confirmed: boolean,
+  approved: boolean,
   targets?: string[],
+  force = false,
+  options: { planOnly?: boolean; expectedPlanDigest?: string } = {},
 ): Promise<Decision> {
   const lines: string[] = [];
-  const plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets);
+  const planOnly = options.planOnly === true;
+  let plan: RemoveResolution;
+  try { plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets, force); }
+  catch (error) { const code = exitFor(error); if (code === null) throw error; return { code, lines: [...lines, (error as Error).message] }; }
   if (!plan.ok) return { code: EXIT.needsHuman, lines: plan.lines };
   const { effective, destinations } = plan;
   const scoped = plan.scoped!;
   const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }));
-  let grant: Grant | null | undefined;
-  try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    return { code: EXIT.needsHuman, lines: [error.message] };
-  }
   const lockFile = lockPath(surface, scope);
-  const answer = askDoor({ verb: "remove", name, scope, destinations, targets: effective }, { confirmed, grant });
+  const answer = askDoor({ verb: "remove", name, scope, destinations, targets: effective }, { approved: approved || planOnly });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: effective });
-    return {
-      code: EXIT.needsHuman,
-      lines: [
-        `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
-        ...refusalLinesFor(answer, grant, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`, surface.projectRoot, { source: canonical(entry.ref) }),
-      ],
-    };
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets: effective });
+    return { code: EXIT.needsHuman, lines: [
+      `would remove ${name} from ${answer.preview.destinations.join(", ")}`,
+      ...refusalLinesFor(answer, `nothing was deleted; the lock is ${lockFile}. rerun with --confirm to remove`),
+    ] };
   }
-  // The lock is what `list` and `verify` read, so a config entry deleted while the lock still names it
-  // is a state that disagrees with itself. Each removal hands back its undo.
-  const undone: Array<() => void> = [];
-  let currentFile = "";
-  await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-    openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-    try {
-      for (const { site } of scoped) { currentFile = site.file; undone.push(removeConfigEntry(site, name).undo); }
-      const current = readLock(lockFile) ?? { version: 1, entries: [] };   // C2.2: re-read under the lock
-      // D-170: a partial removal keeps the entry with the config sites that remain, never the target
-      // just removed; a full removal of every real target deletes the entry even if phantoms were listed.
-      writeLock(lockFile, { version: 1, entries: current.entries.flatMap((e) => {
+  try {
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, async (state) => {
+      const current = readLock(lockFile) ?? { version: 1, entries: [] };
+      const claims = state.serverClaims ?? [];
+      const removedClaim = (cl: ServerClaim): boolean => cl.name === name && (plan.coveredClaims ?? []).some((cc) => cc.adapterId === cl.adapterId && cc.siteFile === cl.siteFile);
+      const claimsAfter = plan.managed ? claims.filter((cl) => !removedClaim(cl)) : claims;
+      const stillClaimed = claimsAfter.some((cl) => cl.name === name);
+      const lockAfter = { version: 1 as const, entries: current.entries.flatMap((e) => {
         if (e.name !== name) return [e];
+        if (plan.managed) return stillClaimed ? [{ ...e, targets: [...new Set(claimsAfter.filter((cl) => cl.name === name).map((cl) => cl.adapterId))] }] : [];
         const remaining = e.targets.filter((id) => !effective.includes(id) && hasConfig(id));
         return remaining.length ? [{ ...e, targets: remaining }] : [];
-      }) });
-    } catch (error) {
-      for (const undo of undone.reverse()) { try { undo(); } catch { /* the one that failed may be the one that cannot be written */ } }
-      // A raw fs failure (EACCES on a read-only config directory) is not a named refusal, so it would
-      // climb as a stack; the undo has run, so the sentence is one a person can act on (D-99).
-      // D-117: error.message embeds the file path twice, so name the failed file once, with the code.
-      if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? `cannot write the config for ${name} at ${currentFile} (${(error as NodeJS.ErrnoException).code ?? "unknown"})` : `cannot write the config for ${name}: ${error.message}`);
-      throw error;
-    }
-    appendEvent(surface, scope, { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective });
-  }));
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
-  return { code: EXIT.clean, lines: [...lines, `removed ${name} from: ${scoped.map(({ site }) => site.file).join(", ")}`] };
+      }) };
+      const entries = scoped.filter((row, index) => scoped.findIndex((other) => siteKey(other.site) === siteKey(row.site)) === index).map(({ id, site, value }) => {
+        const rendered = renderConfigRemoval(site, name, { expected: value });
+        if (!rendered.removed || rendered.next === null) throw new ConfigError(`${site.file} does not hold a ${name} entry`);
+        return { artifact: { name, kind: "mcp_server" as const }, adapterId: id!, target: site.file, targetKind: "config" as const,
+          before: configBeforeInput(rendered)!,
+          after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
+      });
+      return { artifactKind: "mcp_server", force, lockAfter, recordsAfter: state.records, claimsAfter, entries,
+        journal: { verb: "remove", name, targets: effective, digest: entry.digest, source: entry.source } };
+    }, { planOnly, expectedPlanDigest: options.expectedPlanDigest }));
+    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
+  } catch (error) {
+    if (error instanceof DecisionError) return error.decision;
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [...lines, (error as Error).message] };
+  }
+  const sites = scoped.length ? [...new Set(scoped.map(({ site }) => site.file))] : [...new Set(plan.claimedSites ?? [])];
+  return { code: EXIT.clean, lines: [...lines, `removed ${name} from: ${sites.join(", ")}`] };
 }
 
 /** `repair` for an `mcp_server`: put the recorded entry back into every config file the lock names. */
@@ -1361,69 +2505,109 @@ async function repairServer(
   scope: Scope,
   name: string,
   entry: LockEntry,
-  confirmed: boolean,
+  approved: boolean,
+  force = false,
+  options: { planOnly?: boolean; expectedPlanDigest?: string } = {},
 ): Promise<Decision> {
   const lines: string[] = [];
-  const expected = expectedEntries(adapterList, entry, scope, surface);
-  if (!expected) return { code: EXIT.needsHuman, lines: [`the store cannot replay ${name}; reinstall from a source`] };
-  if (!expected.length) {
-    return { code: EXIT.needsHuman, lines: [`repair cannot write ${name}: the lock names ${entry.targets.join(", ")}, and none of those harnesses declares an MCP config file in this scope`] };
-  }
-  let grant: Grant | null | undefined;
+  const planOnly = options.planOnly === true;
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  let identity: AuthIdentity;
+  let managedExpected: Array<{ site: ConfigTarget; value: Record<string, unknown> }> | null = null;
+  let managedCovered: ServerClaim[] | null = null;
   try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    return { code: EXIT.needsHuman, lines: [error.message] };
-  }
-  const lockFile = lockPath(surface, scope);
-  const resolved = [...new Set(entry.targets.filter((id) => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }))))];
-  const answer = askDoor({ verb: "repair", name, scope, destinations: expected.map(({ site }) => site.file), targets: resolved }, { confirmed, grant });
-  if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: resolved });
-    return {
-      code: EXIT.needsHuman,
-      needsConfirmation: true,
-      lines: [
-        `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
-        ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) }),
-      ],
-    };
-  }
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
-  // A repair touches one site per harness, and each write hands back its undo. Without this, a
-  // failure on the second site left the first written - a config that half agrees with the lock,
-  // which is the same disagreement `removeServer` guards against from the other direction.
-  const undone: Array<() => void> = [];
-  // D-90: the writer lock is what makes "no other verb is mid-write in this scope" true, and this
-  // branch wrote a harness config without it while `remove` and the directory branch took it.
-  try {
-    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      let currentFile = "";
-      try {
-        for (const { site, value } of expected) { currentFile = site.file; undone.push(writeConfigEntry(site, name, value)); }
-      } catch (error) {
-        for (const undo of undone.reverse()) { try { undo(); } catch { /* the site that failed may be the one that cannot be written */ } }
-        if (error instanceof Error && exitFor(error) === null) throw new ConfigError(currentFile ? "cannot write the config for " + name + " at " + currentFile + " (" + ((error as NodeJS.ErrnoException).code ?? "unknown") + ")" : "cannot write the config for " + name + ": " + error.message);
-        throw error;
-      }
-      // A3.3 §3: the append is outside that undo `try` and inside the lock, so a repaired site that was
-      // rolled back appends nothing and a journal failure leaves the configs committed.
-      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved });
-    }));
+    identity = resolveAuthIdentity(surface, scope);
+    const expected = expectedEntries(adapterList, entry, scope, surface);
+    if (!expected) throw new UnreplayableManifestError(replayGuidance(adapterList, entry, scope, surface));
+    if (!expected.length) return { code: EXIT.needsHuman, lines: [`repair cannot write ${name}: the lock names ${entry.targets.join(", ")}, and none of those harnesses declares an MCP config file in this scope`] };
+    if (requiresClaims(surface, scope)) {
+      const state = readTrustedState(surface, scope).state;
+      const claims = (state.serverClaims ?? []).filter((cl) => cl.name === name);
+      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force`);
+      const covered = claims.filter((cl) => coveredClaim(adapterList, surface, scope, entry.targets, cl));
+      if (!covered.length) throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} is claimed only outside this repair; refusing to touch it`);
+      managedCovered = covered;
+      managedExpected = covered.map((cl) => {
+        const match = expected.find(({ site }) => siteKey(site) === cl.siteFile && adapterList.find((a) => a.id === cl.adapterId)?.config?.(scope, opts)?.file === site.file);
+        if (!match || cl.artifactDigest !== entry.digest || cl.expectedFragmentDigest !== valueDigest(match.value) || cl.state !== "committed") {
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${cl.siteFile} does not match the recorded artifact; repair is refused`);
+        }
+        return match;
+      });
+    }
   } catch (error) {
     const code = exitFor(error);
-    if (code === null) throw error;   // a held writer lock is a sentence, not a stack
+    if (code === null) throw error;
+    return { code, lines: [...lines, (error as Error).message] };
+  }
+  const expected = managedExpected ?? expectedEntries(adapterList, entry, scope, surface)!;
+  const plans = expected.map(({ site, value }) => {
+    const entries = readConfigEntries(site);
+    if (!Object.hasOwn(entries, name)) return { site, value, state: "missing" as const, expectation: { absent: true as const } };
+    if (sameJson(entries[name], value)) return { site, value, state: "equal" as const, expectation: { expected: entries[name] } };
+    return { site, value, state: "drift" as const, expectation: { expected: entries[name] } };
+  });
+  const drifted = plans.filter((p) => p.state === "drift");
+  if (drifted.length && !force) {
+    return { code: EXIT.needsHuman, lines: [
+      ...drifted.map((p) => `config drift: ${p.site.file} holds a ${name} that differs from the recorded entry`),
+      `run ${forceRepairCommand(name, scope)} to put the recorded entry back`,
+    ] };
+  }
+  const todo = plans.filter((p) => p.state !== "equal");
+  const lockFile = lockPath(surface, scope);
+  const resolved = [...new Set(entry.targets.filter((id) => adapterList.some((a) => a.id === id && a.config?.(scope, opts))))];
+  const scopedPlans = plans.filter((p) => { const id = entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === p.site.file); return managedExpected ? doorClaimTargets(adapterList, surface, scope, entry.targets, name, p.site).includes(id ?? "") : id !== undefined; });
+  const doorTargets = [...new Set(scopedPlans.map((p) => entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === p.site.file)).filter((id): id is string => !!id))];
+  const answer = askDoor({ verb: "repair", name, scope, destinations: (todo.length ? todo : plans).map(({ site }) => site.file), targets: doorTargets }, { approved: approved || planOnly });
+  if (!answer.allowed) {
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets: doorTargets });
+    return { code: EXIT.needsHuman, needsConfirmation: true, lines: [
+      `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
+      ...refusalLinesFor(answer, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`),
+    ] };
+  }
+  try {
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, async (state) => {
+      const current = readLock(lockFile) ?? { version: 1 as const, entries: [] };
+      const at = new Date().toISOString();
+      const claims = state.serverClaims ?? [];
+      let claimsAfter = claims;
+      if (managedCovered) {
+        claimsAfter = claims.map((cl) => {
+          if (!managedCovered!.some((c) => c.name === cl.name && c.adapterId === cl.adapterId && c.siteFile === cl.siteFile)) return cl;
+          const match = plans.find(({ site }) => siteKey(site) === cl.siteFile);
+          return match ? { ...cl, artifactDigest: entry.digest, expectedFragmentDigest: valueDigest(match.value), state: "committed" as const, at } : cl;
+        });
+      }
+      const entries = todo.map(({ site, value, expectation }) => {
+        const rendered = renderConfigWrite(site, name, value, expectation);
+        const adapterId = entry.targets.find((id) => adapterList.find((a) => a.id === id)?.config?.(scope, opts)?.file === site.file) ?? "";
+        if (!adapterId) throw new ConfigError(`no harness in the lock owns the config file ${site.file}`);
+        return { artifact: { name, kind: "mcp_server" as const }, adapterId, target: site.file, targetKind: "config" as const,
+          before: configBeforeInput(rendered)!, after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
+      });
+      return { artifactKind: "mcp_server", force, lockAfter: current, recordsAfter: state.records, claimsAfter, entries,
+        journal: { verb: "repair", name, targets: doorTargets, digest: entry.digest, source: entry.source } };
+    }, { planOnly, expectedPlanDigest: options.expectedPlanDigest }));
+    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
     return { code, lines: [...lines, (error as Error).message] };
   }
   return { code: EXIT.clean, lines: [...lines, `repaired ${name}`] };
 }
 
+function doorClaimTargets(adapterList: readonly Adapter[], surface: Surface, scope: Scope, targets: readonly string[], name: string, site: ConfigTarget): string[] {
+  return targets.filter((id) => coveredClaim(adapterList, surface, scope, [id], { kind: "mcp_server", name, artifactDigest: "", adapterId: id, siteFile: siteKey(site), expectedFragmentDigest: "", state: "committed", at: "" }));
+}
+
 export interface RepairRequest {
   name: string;
-  confirmed: boolean;
+  approved: boolean;
+  planOnly?: boolean;
+  expectedPlanDigest?: string;
   /** `--force` is the way past a destination holding files the hub never wrote. */
   force: boolean;
 }
@@ -1443,7 +2627,8 @@ export async function repair(
   request: RepairRequest,
 ): Promise<Decision> {
   const lines: string[] = [];
-  const { name, confirmed, force } = request;
+  const { name, approved, force } = request;
+  const planOnly = request.planOnly === true;
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const byId = (id: string): Adapter | undefined => adapterList.find((a) => a.id === id);
 
@@ -1465,7 +2650,7 @@ export async function repair(
   }
 
   if (entry.kind === "mcp_server") {
-    try { return await repairServer(adapterList, surface, scope, name, entry, confirmed); }
+    try { return await repairServer(adapterList, surface, scope, name, entry, approved, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
     catch (error) {
       const code = exitFor(error);
       if (code === null) throw error;
@@ -1474,11 +2659,12 @@ export async function repair(
   }
   // The store is opened only once the name and the entry are known: a refused verb still leaves
   // no directory behind (D-10).
-  let store: Store;
   let record: ReturnType<Store["readTreeRecord"]>;
   try {
-    store = new Store(join(stateRoot(surface, scope), "store"));
-    record = store.readTreeRecord(entry.digest);
+    const storeRoot = join(stateRoot(surface, scope), "store");
+    assertNoLink(join(storeRoot, "blobs"));
+    assertNoLink(join(storeRoot, "trees"));
+    record = readTreeRecordAt(storeRoot, entry.digest);
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
     return { code: EXIT.needsHuman, lines: [error.message] };
@@ -1491,7 +2677,7 @@ export async function repair(
     files = [];
     for (const f of record) {
       if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
-      const content = store.get(f.digest!);
+      const content = readBlobAt(join(stateRoot(surface, scope), "store"), f.digest!);
       if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
       files.push({ path: f.path, mode: "file", content });
     }
@@ -1528,88 +2714,72 @@ export async function repair(
   const repairing = new Set(record.map((f) => f.path));
   let state: UserState | null;
   try {
-    state = readState(statePath(surface, scope));
+    state = readTrustedState(surface, scope).state;
   } catch (error) {
-    if (!(error instanceof RecordError)) throw error;   // a record the store cannot read is a sentence, not a defect
-    return { code: EXIT.needsHuman, lines: [error.message] };
+    if (error instanceof RecordError || exitFor(error) !== null) return { code: EXIT.needsHuman, lines: [(error as Error).message] };
+    throw error;
   }
+  const managedProject = scope === "project" && requiresClaims(surface, scope);
   for (const { dest } of destinations) {
-    const committed = state?.records.find((r) => r.target === dest && r.state === "committed");
+    const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
+    if (managedProject) {
+      if (!committed || committed.digest !== entry.digest) return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+      if (!force) {
+        let diskDigest: string | null = null;
+        try { diskDigest = pathPresent(dest) ? treeDigest(readTree(dest, TREE_CEILING)) : committed.digest; } catch { diskDigest = null; }
+        if (diskDigest !== committed.digest) return { code: EXIT.needsHuman, lines: [`config drift: ${dest} has changed since it was recorded`, `run ${forceRepairCommand(name, scope)} to put the recorded copy back`] };
+      }
+    }
     const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, entry.digest, force, repairing);
     lines.push(...verdict.lines);
     if (!verdict.ok) return { code: EXIT.needsHuman, lines };
   }
-  let grant: Grant | null | undefined;
-  try {
-    grant = readScopeGrant(surface, scope);
-  } catch (error) {
-    if (!(error instanceof GrantError)) throw error;
-    return { code: EXIT.needsHuman, lines: [...lines, error.message] };
-  }
   const lockFile = lockPath(surface, scope);
   const resolved = [...new Set(destinations.map((d) => d.adapter.id))];
   // Same floor as install: the destinations are named, nothing is replaced until the call says so.
-  const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: resolved }, { confirmed, grant });
+  const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: resolved }, { approved: approved || planOnly });
   if (!answer.allowed) {
-    appendEvent(surface, scope, { verb: "refusal", name, targets: resolved });
+    await appendEventLocked(surface, scope, { verb: "refusal", name, targets: resolved });
     return {
       code: EXIT.needsHuman,
       needsConfirmation: true,
       lines: [...lines,
         `would repair ${name} into ${answer.preview.destinations.join(", ")}`,
-        ...refusalLinesFor(answer, grant, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`, surface.projectRoot, { source: canonical(entry.ref) })],
+        ...refusalLinesFor(answer, `nothing was written; the lock is ${lockFile}. rerun with --confirm to repair`)],
     };
   }
-  const granted = grantedLineFor(answer, grant);
-  if (granted) lines.push(granted);
   try {
-    await writeAllowed(answer, () => withWriterLock(lockFile, async () => {
-      openJournal(surface, scope);   // §4: a damaged trail refuses the verb, and a gap the crash left is closed
-      const applied: { dest: string; backup: string | null }[] = [];
-      let currentDest = "";
-      let currentTmp = "";
-      let currentBackup: string | null = null;
-      try {
-        for (const { adapter, target, dest } of destinations) {
-          // The adapter fills the temporary sibling; rename() cannot replace a non-empty directory,
-          // so the previous destination is moved aside after the new copy is complete and restored on
-          // failure (D-179). A backup shares the base's .hub- prefix so a killed repair is swept.
-          currentDest = dest;
-          currentTmp = join(target.base, `.hub-${randomUUID()}`);
-          currentBackup = null;
-          await adapter.materialize({ name: basename(currentTmp), files, digest: entry.digest }, target);
-          if (pathPresent(dest)) {
-            const backup = join(target.base, `.hub-${randomUUID()}`);
-            renameSync(dest, backup);
-            currentBackup = backup;
-          }
-          renameSync(currentTmp, dest);
-          applied.push({ dest, backup: currentBackup });
-          currentTmp = "";
-          currentBackup = null;
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, (state, currentLock) => {
+      const current = currentLock ?? { version: 1 as const, entries: [] };
+      const fresh = current.entries.find((e) => e.name === name);
+      if (!fresh || fresh.kind !== "skill" || fresh.digest !== entry.digest) throw new StoreError(`not ours: ${name} changed before repair; rerun the command`);
+      const entries: TxEntryInput[] = [];
+      for (const { adapter, dest } of destinations) {
+        const targetKey = canonicalTarget(dest);
+        const before = skillBeforeAt(dest, force);
+        if (managedProject) {
+          const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
+          if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
+          if (!force && (before.kind === "absent" || before.digest !== committed.digest)) throw new StoreError(`config drift: ${dest} has changed since it was recorded`);
         }
-      } catch (error) {
-        for (const { dest, backup } of applied.reverse()) {
-          try { rmSync(dest, { recursive: true, force: true }); } catch { /* the failed copy may be the one that cannot be written */ }
-          if (backup) { try { renameSync(backup, dest); } catch { /* best effort per destination */ } }
-        }
-        if (currentBackup) {
-          try { if (pathPresent(currentDest)) rmSync(currentDest, { recursive: true, force: true }); } catch { /* nothing more to restore */ }
-          try { renameSync(currentBackup, currentDest); } catch { /* best effort */ }
-        }
-        if (currentTmp) { try { rmSync(currentTmp, { recursive: true, force: true }); } catch { /* nothing to clean */ } }
-        if (exitFor(error) === null && error instanceof Error) {
-          const code = (error as NodeJS.ErrnoException).code ?? "unknown";
-          throw new StoreError(`cannot repair ${name} at ${currentDest} (${code})`);
-        }
-        throw error;
+        entries.push({
+          artifact: { name, kind: "skill" }, adapterId: adapter.id, target: dest, targetKind: "skill",
+          before, after: { kind: "dir", digest: entry.digest }, files,
+        });
       }
-      for (const { backup } of applied) {
-        if (backup) { try { rmSync(backup, { recursive: true, force: true }); } catch { /* a leftover backup is swept next install */ } }
-      }
-      // A3.3 §3: after the last destination rewrite, inside the lock it ran under.
-      appendEvent(surface, scope, { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved });
-    }));
+      const destKeys = new Set(destinations.map((d) => canonicalTarget(d.dest)));
+      const at = new Date().toISOString();
+      const recordsAfter: StateRecord[] = [
+        ...state.records.filter((rec) => !(destKeys.has(canonicalTarget(rec.target)) && rec.state === "committed")),
+        ...destinations.map((d) => ({ target: d.dest, digest: entry.digest, state: "committed" as const, at, kind: "skill" as const })),
+      ];
+      return {
+        artifactKind: "skill", force, lockAfter: { version: 1, entries: current.entries },
+        recordsAfter, claimsAfter: state.serverClaims ?? [], entries,
+        journal: { verb: "repair", name, digest: entry.digest, source: entry.source, targets: resolved },
+      };
+    }, { planOnly, expectedPlanDigest: request.expectedPlanDigest }));
+    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
   } catch (error) {
     const code = exitFor(error);
     if (code === null) throw error;   // a held writer lock is a sentence, not a stack
