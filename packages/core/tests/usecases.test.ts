@@ -2504,3 +2504,29 @@ describe("legacy grant files", () => {
     expect(names.filter((name) => /(^|\/)projects(\/|$)/.test(name))).toEqual([]);
   });
 });
+
+describe("2026-12-22 audit regressions", () => {
+  it("repairs a damaged skill shared by codex and openhands", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const first = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["codex", "openhands"], approved: true, force: false,
+    });
+    expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", "demo");
+    writeFileSync(join(dest, "SKILL.md"), "# damaged");
+    const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    expect(repaired.lines.join("\n")).toContain("repaired demo");
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    const other = join(w.home, "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const next = await installArtifact(adapters, surface, "user", {
+      dir: other, name: "other", targets: ["claude-code"], approved: true, force: false,
+    });
+    expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+  });
+});

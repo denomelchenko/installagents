@@ -269,7 +269,7 @@ export function diagnose(
     for (const entry of pending.entries) for (const slot of [entry.stageSlot, entry.backupSlot, entry.restoreSlot, entry.trashSlot]) if (slot) trackedSlots.add(canonicalPath(slot));
     const slots = pending.entries.flatMap((entry) => [entry.stageSlot, entry.backupSlot, entry.restoreSlot, entry.trashSlot]).filter((slot): slot is string => !!slot);
     const phase = pending.committedAt ? "committed" : "uncommitted";
-    note(`pending (${which}): tx ${pending.id} phase ${phase} ${pending.verb} ${pending.artifact.name} - slots: ${slots.join(", ") || "none"}; ${pending.committedAt ? "the next writing command finishes recovery" : "the next writing command rolls it back"}`);
+    note(`pending (${which}): tx ${pending.id} phase ${phase} ${pending.verb} ${pending.artifact.name} - slots: ${slots.join(", ") || "none"}; ${pending.committedAt ? "the next writing command finishes recovery" : "the next writing command attempts to roll it back"}`);
     if (pending.committedAt && pending.journalEvent) {
       let journaled = false;
       try { journaled = journalTxIds(surface, which).has(pending.id); } catch { journaled = false; }
@@ -2692,6 +2692,8 @@ export async function repair(
   // Every destination is validated before the first write, so a refused one cannot leave a
   // half-repair behind.
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];
+  const seenDest = new Set<string>();
+  const resolved: string[] = [];
   for (const id of entry.targets) {
     const adapter = byId(id);
     if (!adapter) continue;
@@ -2703,6 +2705,10 @@ export async function repair(
         if (!(error instanceof LockError)) throw error;
         return { code: EXIT.needsHuman, lines: [error.message] };
       }
+      if (!resolved.includes(adapter.id)) resolved.push(adapter.id);
+      const key = canonicalTarget(dest);
+      if (seenDest.has(key)) continue;
+      seenDest.add(key);
       destinations.push({ adapter, target, dest });
     }
   }
@@ -2735,7 +2741,6 @@ export async function repair(
     if (!verdict.ok) return { code: EXIT.needsHuman, lines };
   }
   const lockFile = lockPath(surface, scope);
-  const resolved = [...new Set(destinations.map((d) => d.adapter.id))];
   // Same floor as install: the destinations are named, nothing is replaced until the call says so.
   const answer = askDoor({ verb: "repair", name, scope, destinations: destinations.map((d) => d.dest), targets: resolved }, { approved: approved || planOnly });
   if (!answer.allowed) {
