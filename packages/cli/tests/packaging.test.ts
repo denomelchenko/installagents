@@ -181,10 +181,10 @@ describe("CI workflow", () => {
     expect(workflowActive).not.toContain("INSTALLAGENTS_E2E_SKIP_PTY");
   });
 
-  it("keeps pnpm audit in a separate advisory job that cannot fail the gate", () => {
+  it("runs pnpm audit as a required job separate from the gate", () => {
     expect(auditIndex).toBeGreaterThan(0);
     expect(gatePart).not.toContain("pnpm audit");
-    expect(auditPart).toContain("continue-on-error: true");
+    expect(auditPart).not.toContain("continue-on-error");
     expect(auditPart).toContain("- run: pnpm audit --prod");
     expect(auditPart).toContain("runs-on: ubuntu-latest");
   });
