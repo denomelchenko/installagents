@@ -688,13 +688,11 @@ export function settleIntents(surface: Surface, scope: Scope, _store?: Store, ad
     // A server's intent names a config file, not a tree, so the digest check does not apply to it.
     const present = existsSync(record.target);
     if (matches) {
-      if (record.digest === record.digest) {
-        const at = new Date().toISOString();
-        state.records = state.records.map((r) => r === record ? { ...r, state: "committed" as const, at } : r);
-        recovered.push({ record, at });
-        changed = true;
-        settled++;
-      }
+      const at = new Date().toISOString();
+      state.records = state.records.map((r) => r === record ? { ...r, state: "committed" as const, at } : r);
+      recovered.push({ record, at });
+      changed = true;
+      settled++;
       continue;
     }
     if (!present) {
