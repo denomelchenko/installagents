@@ -758,6 +758,27 @@ class DecisionError extends Error {
   constructor(readonly decision: Decision) { super(decision.lines.join("\n")); }
 }
 
+function refusePartialInstallContentChange(
+  verb: "install" | "update",
+  scope: Scope,
+  name: string,
+  previous: LockEntry | undefined,
+  targets: readonly string[],
+  digest: string,
+): void {
+  if (verb !== "install" || !previous || previous.digest === digest) return;
+  const missing = previous.targets.filter((id) => !targets.includes(id));
+  if (missing.length === 0) return;
+  const all = previous.targets.join(",");
+  throw new DecisionError({
+    code: EXIT.needsHuman,
+    lines: [
+      `${name} is already installed for ${previous.targets.join(", ")}; install cannot replace its content for only ${targets.join(", ")}`,
+      `name every recorded harness (--target ${all}) to replace the content from this directory, or run installagents update ${name}${scope === "project" ? " --project" : ""} --confirm to update from the recorded source`,
+    ],
+  });
+}
+
 interface TxEntryInput extends Omit<PendingEntry, "stageSlot" | "backupSlot" | "restoreSlot" | "trashSlot"> {
   files?: TreeFile[];
   bytes?: string;
@@ -1782,6 +1803,7 @@ export async function installArtifact(
           previousDigest = previous?.digest ?? null;
           if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
           if (previous && previous.kind !== "skill") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
+          refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
           const installing = new Set(files.map((f) => f.path));
           const managedProject = scope === "project" && requiresClaims(surface, scope);
           const blocked = findBlockingDest(writes.map((w) => ({ dest: w.dest, id: w.id })), current, state, digest, force, installing, !managedProject);
@@ -1951,6 +1973,7 @@ export async function installServer(
             });
             const files = readTree(dir, TREE_CEILING);
             digest = treeDigest(files);
+            refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
             const meta = readMetadata(files);
             // One snapshot supplies the tree digest, stored bytes, rendered config and claims.
             const snapshot = readArtifact(files);

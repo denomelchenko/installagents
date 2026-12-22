@@ -1399,7 +1399,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const stateBefore = readFileSync(stateAt(w, "project"), "utf8");
     const lockBefore = readFileSync(lockAt(w, "project"), "utf8");
     const claudeBefore = readFileSync(join(w.root, ".claude.json"), "utf8");
-    const conflict = await installServer(adapters, surface, "project", { name: "srv", dir: dirB, server: { command: "node", args: ["-e", "2"] }, targets: ["codex"], approved: true });
+    const conflict = await installServer(adapters, surface, "project", { name: "srv", dir: dirB, server: { command: "node", args: ["-e", "2"] }, targets: ["claude-code", "codex"], approved: true });
     expect(conflict.code).toBe(EXIT.needsHuman);
     expect(conflict.lines.join("\n")).toContain("shared root claim conflict");
     expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateBefore);
@@ -1749,7 +1749,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(readFileSync(join(codexDemo, "SKILL.md"), "utf8")).toBe("# demo");
     chmodSync(codexDemo, 0o000);
     try {
-      const replaced = await installArtifact(adapters, surface, "user", { ...request, dir: next, targets: ["codex"], force: true });
+      const replaced = await installArtifact(adapters, surface, "user", { ...request, dir: next, targets: ["codex", "claude-code"], force: true });
       expect(replaced.code, replaced.lines.join("\n")).toBe(EXIT.clean);
       expect(readFileSync(join(codexDemo, "SKILL.md"), "utf8")).toBe("# demo v2");
       expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
@@ -2528,5 +2528,66 @@ describe("2026-12-22 audit regressions", () => {
       dir: other, name: "other", targets: ["claude-code"], approved: true, force: false,
     });
     expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("refuses a partial content change on install and leaves every target untouched", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const initial = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false,
+    });
+    expect(initial.code, initial.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const refused = await installArtifact(adapters, surface, "user", {
+      dir: w.skill, name: "demo", targets: ["cursor"], approved: true, force: false,
+    });
+    expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+    const refusal = refused.lines.join("\n");
+    expect(refusal).toContain("already installed for claude-code");
+    expect(refusal).toContain("--target claude-code");
+    expect(refusal).toContain("installagents update demo --confirm");
+    expect(readFileSync(join(w.home, ".claude", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    expect(existsSync(join(w.home, ".cursor", "skills", "demo"))).toBe(false);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    const updated = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["cursor"], approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    expect(updated.lines.join("\n")).toContain("updated demo → claude-code,cursor");
+    for (const dir of [join(w.home, ".claude", "skills", "demo"), join(w.home, ".cursor", "skills", "demo")]) {
+      expect(readFileSync(join(dir, "SKILL.md"), "utf8")).toBe("# demo v2");
+    }
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+
+  it("refuses a partial server content change on install and leaves every config untouched", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const dir = join(w.home, "srvsrc");
+    mkdirSync(dir, { recursive: true });
+    const writeServer = (args: string[]) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: dir },
+      server: { command: "node", args },
+    }));
+    writeServer(["v1"]);
+    const initial = await installServer(adapters, surface, "user", {
+      name: "srv", dir, server: { command: "node", args: ["v1"] }, targets: ["claude-code"], approved: true,
+    });
+    expect(initial.code, initial.lines.join("\n")).toBe(EXIT.clean);
+    const claudeBefore = readFileSync(join(w.home, ".claude.json"), "utf8");
+    writeServer(["v2"]);
+    const refused = await installServer(adapters, surface, "user", {
+      name: "srv", dir, server: { command: "node", args: ["v2"] }, targets: ["cursor"], approved: true,
+    });
+    expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+    const refusal = refused.lines.join("\n");
+    expect(refusal).toContain("already installed for claude-code");
+    expect(refusal).toContain("--target claude-code");
+    expect(refusal).toContain("installagents update srv --confirm");
+    expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toBe(claudeBefore);
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+    const updated = await updateArtifact(adapters, surface, "user", { name: "srv", targets: ["cursor"], approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("\"v2\"");
+    expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toContain("\"v2\"");
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
   });
 });

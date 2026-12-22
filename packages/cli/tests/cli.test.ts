@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical, type OsApprovalDecision, type OsApprovalRequest } from "../../core/src/approval.js";
-import { readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
+import { canonicalPath, readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
 import { readJournal } from "../../core/src/journal.js";
 import { EXIT, main, runCli } from "../src/index.js";
 import { commitApplied } from "../../core/src/usecases.js";
@@ -814,14 +814,34 @@ describe("cli", () => {
   // to the bytes on disk. That proof, not the path subset, lets repair replace it.
   it("repairs a stale copy the committed record still matches, though its path set shrank (disk drifted)", async () => {
     const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
     expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lockDigest = () => (JSON.parse(readFileSync(lockFile, "utf8")) as { entries: { digest: string }[] }).entries[0]!.digest;
+    const oldDigest = lockDigest();
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    const claudeDest = join(w.home, ".claude", "skills", w.name);
+    const savedCodex = join(mkdtempSync(join(tmpdir(), "stale-codex-")), w.name);
+    cpSync(codexDest, savedCodex, { recursive: true });
     const v2parent = mkdtempSync(join(tmpdir(), "demo2-"));
     const v2 = join(v2parent, w.name);
     mkdirSync(v2, { recursive: true });
     writeFileSync(join(v2, "SKILL.md"), "# demo v2");
-    expect(await runCli(["install", v2, "--target", "claude-code", "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
-    const codexDest = join(w.home, ".agents", "skills", w.name);
+    expect(await runCli(["install", v2, "--target", "claude-code,codex", "--confirm", "--force"], deps(w))).toBe(EXIT.clean);
+    expect(lockDigest()).not.toBe(oldDigest);
+    expect(readFileSync(join(claudeDest, "SKILL.md"), "utf8")).toBe("# demo v2");
+    expect(readFileSync(join(codexDest, "SKILL.md"), "utf8")).toBe("# demo v2");
+    // Legacy half-updated state is seeded explicitly because install no longer produces it:
+    // put the old codex tree back and restore only its committed record to the digest of its bytes.
+    rmSync(codexDest, { recursive: true, force: true });
+    cpSync(savedCodex, codexDest, { recursive: true });
+    const trusted = readTrustedState(surface, "user");
+    const records = trusted.state.records.map((record) => canonicalPath(record.target) === canonicalPath(codexDest) ? { ...record, digest: oldDigest } : record);
+    expect(records.filter((record) => record.digest === oldDigest)).toHaveLength(1);
+    expect(records.filter((record) => canonicalPath(record.target) === canonicalPath(claudeDest)).map((record) => record.digest)).toEqual([lockDigest()]);
+    writeTrustedState(surface, "user", { ...trusted.state, records });
     expect(readFileSync(join(codexDest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(readFileSync(join(claudeDest, "SKILL.md"), "utf8")).toBe("# demo v2");
     w.lines = [];
     expect(await runCli(["repair", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain("repaired " + w.name);
@@ -3379,7 +3399,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     const stateBefore = readFileSync(statePathNow, "utf8");
     const lockBefore = readFileSync(lockPathNow, "utf8");
     w.lines = [];
-    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(await runCli(["install", s.dir, "--target", "claude-code,codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("shared root claim conflict");
     expect(readFileSync(statePathNow, "utf8")).toBe(stateBefore);
     expect(readFileSync(lockPathNow, "utf8")).toBe(lockBefore);

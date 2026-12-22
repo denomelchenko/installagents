@@ -90,7 +90,10 @@ back every harness the lock names.
 
 `update <name>` updates exactly one scope: user by default, project with `--project` or
 `--scope project`; `--scope all` is refused. It uses the harness targets recorded in the lock (the
-CLI has no targets flag) and the same shared core as the MCP tool. `--force` is accepted by the
+CLI has no targets flag) and the same shared core as the MCP tool. Re-running `install` under an
+existing name may add a target only while the content digest stays the same; when the content
+changed, every recorded target must be named, and a partial list is refused with a pointer to
+`update`. `--force` is accepted by the
 CLI and forwarded to that core; the MCP tool always passes false. Sources are local directories
 only: install and update record a lock entry with `source: "local"` and the source directory as
 `ref`, and a local artifact's manifest declares `source` as `{ "kind": "local", "ref": … }`; the
