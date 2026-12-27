@@ -8,10 +8,10 @@ import { ManifestError, UnreadableBlobError, UnreplayableManifestError, readArti
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
-import { canonical } from "./approval.js";
+import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, commitIntent, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
+import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
  * MCP server assembling argv for the CLI (`D-9`, 2026-12-09: a core API at this file, no new tree).
@@ -830,6 +830,27 @@ export function planDigest(plan: TransactionPlanInfo | unknown): string {
 export const RECOVERED_NOTE = "note: recovered previously interrupted work before this plan; the recovered state is already on disk";
 
 export type PlanInfo = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
+
+/** The native OS dialog's request for a planned transaction: summary, digest and bounded detail. */
+export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], canonicalSource?: string, server?: McpServer, includeRecoveredNote = false): OsApprovalRequest {
+  return {
+    verb: plan.verb,
+    name: plan.name,
+    scope: plan.scope,
+    digest: plan.planDigest,
+    summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
+    detail: [
+      ...(includeRecoveredNote && plan.recovered ? [RECOVERED_NOTE] : []),
+      `targets: ${plan.targets.join(", ") || "none"}`,
+      `destinations: ${plan.destinations.join(", ") || "none"}`,
+      `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
+      ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
+      `force: ${plan.force}`,
+      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+    ],
+    ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
+  };
+}
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
   const beforeName = (entry: TxEntryInput): string => entry.before.kind;

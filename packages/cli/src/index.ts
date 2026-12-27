@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { StoreError, listStore, readTreeRecordAt, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, readLock, unlockWriterLock, withWriterLock, type Lockfile } from "../../core/src/lock.js";
-import { RECOVERED_NOTE, diagnose, installArtifact, installServer, list, planDigest, planUpdate, recoverPendingUnderLock, remove, repair, updateArtifact, verify, type Decision, type PlanInfo, type TransactionPlanInfo } from "../../core/src/usecases.js";
+import { RECOVERED_NOTE, diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, recoverPendingUnderLock, remove, repair, updateArtifact, verify, type Decision, type PlanInfo, type TransactionPlanInfo } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError } from "../../core/src/config.js";
 import { RecordError, lockPath, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
@@ -72,26 +72,6 @@ function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>
   };
   // An error names its cause, e.g. a launch that does not fit: the person must see why it was refused.
   return decision.reason === "error" && decision.detail ? `${sentences.error}: ${decision.detail}` : sentences[decision.reason];
-}
-
-/** The native OS dialog's request for a planned transaction: summary, digest and bounded detail. */
-function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, server?: McpServer): OsApprovalRequest {
-  return {
-    verb: plan.verb,
-    name: plan.name,
-    scope: plan.scope,
-    digest: plan.planDigest,
-    summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
-    detail: [
-      `targets: ${plan.targets.join(", ") || "none"}`,
-      `destinations: ${plan.destinations.join(", ") || "none"}`,
-      `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
-      ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
-      `force: ${plan.force}`,
-      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
-    ],
-    ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
-  };
 }
 
 /**

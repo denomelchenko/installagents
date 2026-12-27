@@ -11,7 +11,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEventLocked, MAX_TARGET_COUNT } from "../../core/src/journal.js";
 import { previewLaunch } from "../../core/src/authorise.js";
-import { diagnose, installArtifact, installServer, list, planDigest, planUpdate, readRoots, RECOVERED_NOTE, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, readRoots, RECOVERED_NOTE, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -64,27 +64,6 @@ function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>
   };
   // An error names its cause, e.g. a launch that does not fit: the person must see why it was refused.
   return decision.reason === "error" && decision.detail ? `${sentences.error}: ${decision.detail}` : sentences[decision.reason];
-}
-
-/** The native OS dialog's request for one planned transaction: summary, full digest and bounded detail. */
-function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, includeRecoveredNote = true, server?: McpServer): OsApprovalRequest {
-  return {
-    verb: plan.verb,
-    name: plan.name,
-    scope: plan.scope,
-    digest: plan.planDigest,
-    summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
-    detail: [
-      ...(includeRecoveredNote && plan.recovered ? [RECOVERED_NOTE] : []),
-      `targets: ${plan.targets.join(", ") || "none"}`,
-      `destinations: ${plan.destinations.join(", ") || "none"}`,
-      `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
-      ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
-      `force: ${plan.force}`,
-      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
-    ],
-    ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
-  };
 }
 
 export function createHubTools(deps: HubDeps) {
@@ -260,7 +239,7 @@ export function createHubTools(deps: HubDeps) {
         if (planDecision.code !== EXIT.clean || !plan) {
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `install exited ${planDecision.code}` }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir), true, planned.server), signal);
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir), planned.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(scope, name, ids);
           // S1.5: keep the launch in the preview, with env values reduced to byte lengths.
@@ -429,7 +408,7 @@ export function createHubTools(deps: HubDeps) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), true, planDecision.server), signal);
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), planDecision.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
@@ -539,7 +518,7 @@ export function createHubTools(deps: HubDeps) {
             `to: ${to.join(", ") || "absent"}`,
             ...moving.flatMap((m) => [
               `scope ${m.scope}: plan digest ${m.plan.planDigest}`,
-              ...(osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref), false).detail ?? []).map((line) => `scope ${m.scope} ${line}`),
+              ...(osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? []).map((line) => `scope ${m.scope} ${line}`),
             ]),
           ],
         }, signal);
