@@ -213,13 +213,6 @@ it("keeps the mode of the file it replaces", () => {
     expect(s.treeDigest([passwd])).not.toBe(s.treeDigest([hosts]));
     expect(s.treeDigest([passwd])).toBe(s.treeDigest([{ ...passwd }]));
   });
-  it("pins the digest of a tree with no executable file (D-209: existing installs keep it)", () => {
-    const tree = [
-      { path: "SKILL.md", mode: "file" as const, content: bytes("# demo") },
-      { path: "scripts/run.sh", mode: "file" as const, content: bytes("#!/bin/sh\n") },
-    ];
-    expect(mk().treeDigest(tree)).toBe("1cdb297a258ce0a24405eaef39eb76fb5220b4593e51f096da8acc46609e09ad");
-  });
   it("detects an added byte", () => {
     const s = mk();
     const one = [{ path: "a", mode: "file" as const, content: bytes("x") }];

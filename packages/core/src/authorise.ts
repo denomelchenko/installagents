@@ -37,7 +37,6 @@ export interface PreviewFile {
   mode: "file" | "symlink";
   size?: number;
   target?: string;
-  executable?: true;
 }
 
 /** A tree as a preview shows it: every file, and the one digest of the whole. */
@@ -97,7 +96,7 @@ export function previewTree(files: readonly TreeFile[], digest: string): Preview
     digest,
     files: files.map((f) => (f.mode === "symlink"
       ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
-      : { path: f.path, mode: "file" as const, size: f.content?.length ?? 0, ...(f.executable ? { executable: true as const } : {}) })),
+      : { path: f.path, mode: "file" as const, size: f.content?.length ?? 0 })),
   };
 }
 
@@ -112,25 +111,20 @@ export function previewLaunch(server: McpServer): { command: string; args: reado
 
 const PREPOSITION: Record<WriteVerb, string> = { install: "into", remove: "from", repair: "into", update: "into", prune: "from" };
 
-const escapeChar = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
-/** An ESC, newline or bidi mark would forge a preview line or hide text: each becomes a `\uXXXX` escape. */
-export function previewSafe(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, escapeChar);
-}
-
 /**
  * The preview a person reads before saying yes: what lands where, every file with its size, the tree
  * digest, and a server's launch. `reveal` is the CLI's `--show-env`; a tool surface has no such option,
  * so an env value leaves only the terminal that asked for it (S1.5).
  */
 export function previewLines(request: WriteRequest, reveal?: Readonly<Record<string, string>>): string[] {
-  // Paths keep other non-ASCII so they stay readable; the launch is escaped in full, as in the approval
-  // dialog, so homoglyphs show too.
-  const safe = previewSafe;
-  const strict = (value: string): string => value.replace(/[^\x20-\x7e]/g, escapeChar);
+  // An ESC, newline or bidi mark would forge a preview line. Paths keep other non-ASCII so they stay
+  // readable; the launch is escaped in full, as in the approval dialog, so homoglyphs show too.
+  const escape = (c: string): string => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
+  const safe = (value: string): string => value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, escape);
+  const strict = (value: string): string => value.replace(/[^\x20-\x7e]/g, escape);
   const lines = [`would ${request.verb} ${safe(request.name)} ${PREPOSITION[request.verb]} ${request.destinations.map(safe).join(", ")}`];
   for (const file of request.tree?.files ?? []) {
-    lines.push(file.mode === "symlink" ? `  ${safe(file.path)} symlink -> ${safe(file.target ?? "")}` : `  ${safe(file.path)} (${file.size ?? 0} bytes${file.executable ? ", executable" : ""})`);
+    lines.push(file.mode === "symlink" ? `  ${safe(file.path)} symlink -> ${safe(file.target ?? "")}` : `  ${safe(file.path)} (${file.size ?? 0} bytes)`);
   }
   if (request.tree) lines.push(`  tree ${request.tree.digest}`);
   if (request.command !== undefined) {

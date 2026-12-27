@@ -6,7 +6,7 @@ import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
-import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { askDoor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
@@ -740,8 +740,6 @@ export interface TransactionPlanInfo {
   scope: Scope;
   targets: string[];
   destinations: string[];
-  /** Paths of the executable files a skill tree would write; absent when there are none. */
-  executables?: string[];
   source?: string;
   digest?: string;
   force: boolean;
@@ -767,7 +765,6 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
     summary: `${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
     detail: [
       ...(includeRecoveredNote && plan.recovered ? [RECOVERED_NOTE] : []),
-      ...(plan.executables?.length ? [`executable files: ${plan.executables.length}: ${plan.executables.map(previewSafe).join(", ")}`] : []),
       `targets: ${plan.targets.join(", ") || "none"}`,
       `destinations: ${plan.destinations.join(", ") || "none"}`,
       `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
@@ -781,7 +778,6 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
   const beforeName = (entry: TxEntryInput): string => entry.before.kind;
-  const executables = [...new Set(plan.entries.flatMap((entry) => (entry.files ?? []).filter((f) => f.executable).map((f) => f.path)))];
   const info: TransactionPlanInfo = {
     verb: plan.journal.verb,
     kind: plan.artifactKind,
@@ -789,7 +785,6 @@ function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
     scope,
     targets: [...new Set(plan.journal.targets)],
     destinations: plan.entries.map((entry) => entry.target),
-    ...(executables.length ? { executables } : {}),
     ...(plan.journal.source !== undefined ? { source: plan.journal.source } : {}),
     ...(plan.journal.digest !== undefined ? { digest: plan.journal.digest } : {}),
     force: plan.force ?? false,
@@ -2652,7 +2647,7 @@ export async function repair(
       if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
       const content = readBlobAt(join(stateRoot(surface, scope), "store"), f.digest!);
       if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-      files.push({ path: f.path, mode: "file", content, ...(f.executable ? { executable: true as const } : {}) });
+      files.push({ path: f.path, mode: "file", content });
     }
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;

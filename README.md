@@ -264,8 +264,6 @@ entry that is unclaimed or whose signed claim does not match, the hub likewise r
 and tells you to remove the manual config entry and reinstall. Every printed `--confirm` command
 asks the native OS approval dialog when run; a refused dialog exits `5` and applies no new changes.
 
-The owner executable bit of a skill file is kept on install. `update <name>` restores it on an existing install; `repair` writes the stored copy back, so it puts a file you `chmod +x`ed by hand back to 644. The approval dialog and the terminal preview name the executable files.
-
 `update` repairs and advances artifacts through the same core as install, from the local source
 recorded in the lock. It takes one scope, updates all materialised targets recorded for the entry
 (after dedupe), and reports `from`, `to` and `unchanged` lists.

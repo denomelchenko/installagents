@@ -468,18 +468,6 @@ describe("runOsApproval cancellation", () => {
   });
 });
 
-describe("previewLines names executable files (D-209)", () => {
-  it("marks each executable file and escapes its name", () => {
-    const tree = { digest: "d", files: [
-      { path: "SKILL.md", mode: "file" as const, size: 7 },
-      { path: "run\u202e.sh", mode: "file" as const, size: 3, executable: true as const },
-    ] };
-    const lines = previewLines({ ...request, tree });
-    expect(lines).toContain("  SKILL.md (7 bytes)");
-    expect(lines).toContain("  run\\u202e.sh (3 bytes, executable)");
-  });
-});
-
 describe("previewLines keeps non-ASCII paths readable", () => {
   it("escapes control characters in a path and leaves Cyrillic", () => {
     const [first] = previewLines({ verb: "install", name: "x", destinations: ["/home/Денис/\u001b[2K"] } as unknown as WriteRequest);
