@@ -2153,6 +2153,16 @@ function mcpWorld() {
 }
 
 describe("mcp install", () => {
+  it("names the launch in the dialog and the terminal, and no env value (D-205)", async () => {
+    const w = mcpWorld();
+    const requests: OsApprovalRequest[] = [];
+    const approved = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["install", w.artifact, "--target", "codex", "--confirm"], approved)).toBe(EXIT.clean);
+    expect(requests.at(-1)?.launch?.[0]?.command).toBe("node");
+    expect(w.lines).toContain(`  scope user will run: "node" "server.js"`);
+    expect(w.lines).toContain(`  scope user with env: "LOG"`);
+    expect(JSON.stringify(requests)).not.toContain("debug");
+  });
   it("writes one entry into each of the five documented config files", async () => {
     const w = mcpWorld();
     expect(await runCli(["install", w.artifact, "--target", "claude-code,codex,cursor,opencode,windsurf-devin", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -2369,7 +2379,7 @@ describe("OS approval", () => {
       { name: "cancelled", approveOs: async () => ({ approved: false, reason: "cancelled" }), line: sentence.cancelled! },
       { name: "timeout", approveOs: async () => ({ approved: false, reason: "timeout", detail: "the dialog timed out" }), line: sentence.timeout! },
       { name: "unavailable", approveOs: async () => ({ approved: false, reason: "unavailable", detail: "no native approval dialog is available on freebsd" }), line: sentence.unavailable! },
-      { name: "error", approveOs: async () => ({ approved: false, reason: "error", detail: "osascript exited with code 2" }), line: sentence.error! },
+      { name: "error", approveOs: async () => ({ approved: false, reason: "error", detail: "osascript exited with code 2" }), line: `${sentence.error!}: osascript exited with code 2` },
       { name: "thrown", approveOs: async () => { throw new Error("osascript could not start"); }, line: sentence.error! },
     ];
     for (const outcome of outcomes) {

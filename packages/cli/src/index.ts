@@ -8,7 +8,7 @@ import { ConfigError } from "../../core/src/config.js";
 import { RecordError, lockPath, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { askDoor, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
-import { canonical, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { canonical, launchEntry, launchLines, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import { appendEvent, appendEventLocked, openJournal } from "../../core/src/journal.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters } from "../../adapters/src/registry.js";
@@ -33,12 +33,13 @@ function named(error: unknown): error is Error {
 type Plan = PlanInfo;
 
 /** D3 full preview: every field a person confirms, then the digest bound to that plan. */
-function previewPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string): string[] {
+function previewPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, server?: McpServer): string[] {
   const lines = [
     `plan: ${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope}`,
     `  targets: ${plan.targets.join(", ") || "none"}`,
     `  destinations: ${plan.destinations.join(", ") || "none"}`,
     `  source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
+    ...(server ? launchLines([launchEntry(server, plan.scope)]).map((line) => `  ${line}`) : []),
     `  digest: ${plan.digest ?? "not applicable"}`,
     ...(update ? [`  from: ${update.from || "absent"}`, `  to: ${update.to || "absent"}`] : []),
     `  force: ${plan.force}`,
@@ -56,22 +57,23 @@ function previewPlan(plan: Plan, update?: Decision["update"], canonicalSource?: 
 function planPreview(answer: Decision, canonicalSource?: string): string[] {
   if (!answer.plan) return answer.lines;
   const at = answer.lines.findIndex((line) => line.startsWith("plan: "));
-  return [...(at > 0 ? answer.lines.slice(0, at) : []), ...previewPlan(answer.plan as Plan, answer.update, canonicalSource)];
+  return [...(at > 0 ? answer.lines.slice(0, at) : []), ...previewPlan(answer.plan as Plan, answer.update, canonicalSource, answer.server)];
 }
 
 /** The sentence a refused OS dialog prints; every reason fails closed with exit 5. */
-function osDeniedLine(reason: Extract<OsApprovalDecision, { approved: false }>["reason"]): string {
-  const sentences: Record<typeof reason, string> = {
+function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
+  const sentences: Record<typeof decision.reason, string> = {
     cancelled: "OS approval was cancelled; no new changes were applied",
     timeout: "OS approval timed out; no new changes were applied",
     unavailable: "OS approval is unavailable; no new changes were applied",
     error: "OS approval failed; no new changes were applied",
   };
-  return sentences[reason];
+  // An error names its cause, e.g. a launch that does not fit: the person must see why it was refused.
+  return decision.reason === "error" && decision.detail ? `${sentences.error}: ${decision.detail}` : sentences[decision.reason];
 }
 
 /** The native OS dialog's request for a planned transaction: summary, digest and bounded detail. */
-function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string): OsApprovalRequest {
+function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, server?: McpServer): OsApprovalRequest {
   return {
     verb: plan.verb,
     name: plan.name,
@@ -86,6 +88,7 @@ function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSour
       `force: ${plan.force}`,
       ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
     ],
+    ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
   };
 }
 
@@ -217,7 +220,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       decision = { approved: false, reason: "error" };
     }
     if (decision.approved) return true;
-    deps.out(osDeniedLine(decision.reason));
+    deps.out(osDeniedLine(decision));
     return false;
   };
   /** After OS approval, re-plan before core executes; a fresh root stays pure (no key, state root or journal). */
@@ -322,7 +325,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const planned = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: false, force, showEnv, planOnly: true });
         if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
         for (const line of planPreview(planned, canonical(dir))) deps.out(line);
-        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir))))) return EXIT.needsHuman;
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir), planned.server)))) return EXIT.needsHuman;
         const changed = recheckedPlan(planned, await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: false, force, showEnv, planOnly: true }));
         if (changed !== null) return changed;
         const answer = await installServer(adapters, deps, scope, { name, dir, server: artifact.server, targets, approved: true, force, showEnv, expectedPlanDigest: planned.plan.planDigest });
@@ -337,7 +340,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const planned = await installArtifact(adapters, deps, scope, { dir, name, targets, approved: false, force, planOnly: true });
       if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
       for (const line of planPreview(planned, canonical(dir))) deps.out(line);
-      if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir))))) return EXIT.needsHuman;
+      if (!(await askOs(osRequestForPlan(planned.plan, planned.update, canonical(dir), planned.server)))) return EXIT.needsHuman;
       const changed = recheckedPlan(planned, await installArtifact(adapters, deps, scope, { dir, name, targets, approved: false, force, planOnly: true }));
       if (changed !== null) return changed;
       const answer = await installArtifact(adapters, deps, scope, { dir, name, targets, approved: true, force, expectedPlanDigest: planned.plan.planDigest });
@@ -439,7 +442,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const planned = await repair(adapters, deps, scope, { name, approved: false, force, planOnly: true });
         if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
         for (const line of planPreview(planned, lockedSource(name))) deps.out(line);
-        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name))))) return EXIT.needsHuman;
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name), planned.server)))) return EXIT.needsHuman;
         const changed = recheckedPlan(planned, await repair(adapters, deps, scope, { name, approved: false, force, planOnly: true }));
         if (changed !== null) return changed;
         const answer = await repair(adapters, deps, scope, { name, approved: true, force, expectedPlanDigest: planned.plan.planDigest });
@@ -460,7 +463,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const planned = await planUpdate(adapters, deps, scope, { name, approved: false, force });
         if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }
         for (const line of planPreview(planned, lockedSource(name))) deps.out(line);
-        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name))))) return EXIT.needsHuman;
+        if (!(await askOs(osRequestForPlan(planned.plan, planned.update, lockedSource(name), planned.server)))) return EXIT.needsHuman;
         const changed = recheckedPlan(planned, await planUpdate(adapters, deps, scope, { name, approved: false, force }));
         if (changed !== null) return changed;
         const answer = await updateArtifact(adapters, deps, scope, { name, approved: true, force, expectedPlanDigest: planned.plan.planDigest });

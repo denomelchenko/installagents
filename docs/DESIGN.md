@@ -684,7 +684,9 @@ stored grant.
   with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
   `hub_repair`), requests one native OS approval at action time. The dialog shows a concise action
   summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
-  `from`/`to`, `force` and replacements. Planning is recovery-first: an interrupted transaction
+  `from`/`to`, `force` and replacements. An `mcp_server` also names its launch: the command and
+  arguments, escaped, and each env key by name; env values never appear, and a launch too long for
+  the dialog is refused with its reason. Planning is recovery-first: an interrupted transaction
   already on disk is recovered before the prompt and the preview carries a recovery note. Apart
   from that recovery and hub-private lock or state bookkeeping needed to plan, nothing is written
   before approval, and the plan digest is rechecked immediately before execution. A changed plan

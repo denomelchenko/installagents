@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import type { Scope } from "./adapter.js";
+import type { McpServer } from "./manifest.js";
 
 /** Resolve a path the way comparisons resolve it: realpath when it exists, resolve otherwise. */
 export function canonical(path: string): string {
@@ -13,6 +15,9 @@ export function canonical(path: string): string {
 
 export type ApprovalReason = "cancelled" | "timeout" | "unavailable" | "error";
 
+/** One server launch a dialog names; `scope` labels its block when the caller knows the root. */
+export type LaunchEntry = McpServer & { scope?: Scope };
+
 export interface OsApprovalRequest {
   verb: "install" | "remove" | "repair" | "update" | "prune" | "export";
   name: string;
@@ -20,6 +25,7 @@ export interface OsApprovalRequest {
   digest: string;
   summary: string;
   detail?: readonly string[];
+  launch?: readonly LaunchEntry[];
 }
 
 export type OsApprovalDecision =
@@ -46,17 +52,47 @@ export interface OsApprovalOptions {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TEXT = 1800;
+const MAX_LAUNCH = 1000; // summary (500), scope and digest must still fit under MAX_TEXT
 
 function cleanLine(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
 }
 
-/** Native dialog text: one bounded summary, the full plan digest, and bounded details. */
+const quote = (value: string): string =>
+  JSON.stringify(value).replace(/[^\x20-\x7e]|</g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+/** The launch a harness will run, verbatim and escaped. Env values never appear, only their names. */
+export function launchLines(launch: readonly LaunchEntry[]): string[] {
+  const blocks = new Map<string, { lines: string[]; scopes: Scope[] }>();
+  for (const server of launch) {
+    const env = Object.keys(server.env ?? {});
+    const lines = [
+      `will run: ${[server.command, ...(server.args ?? [])].map(quote).join(" ")}`,
+      ...(env.length ? [`with env: ${env.map(quote).join(", ")}`] : []),
+    ];
+    const key = lines.join("\n");
+    const block = blocks.get(key) ?? { lines, scopes: [] };
+    if (server.scope && !block.scopes.includes(server.scope)) block.scopes.push(server.scope);
+    blocks.set(key, block);
+  }
+  return [...blocks.values()].flatMap(({ lines, scopes }) => {
+    const label = scopes.length ? `scope ${scopes.join(", ")} ` : "";
+    return lines.map((line) => `${label}${line}`);
+  });
+}
+
+/** A server as a request names it: env keys only, so no request object carries an env value. */
+export function launchEntry(server: McpServer, scope?: Scope): LaunchEntry {
+  return { command: server.command, args: server.args, env: Object.fromEntries(Object.keys(server.env ?? {}).map((key) => [key, ""])), scope };
+}
+
+/** Native dialog text: one bounded summary, the launch, the full plan digest, and bounded details. */
 export function formatOsApprovalText(request: OsApprovalRequest): string {
   const summary = cleanLine(request.summary);
   const clippedSummary = summary.length > 500 ? `${summary.slice(0, 497)}...` : summary;
   const head = [
     clippedSummary,
+    ...launchLines(request.launch ?? []),
     `scope: ${request.scope}`,
     `plan digest: ${request.digest}`,
   ];
@@ -104,9 +140,10 @@ export function osDialogCommand(platform: NodeJS.Platform, text: string, timeout
     return [{ kind: "macos", command: "/usr/bin/osascript", args: ["-e", MACOS_SCRIPT, text, String(seconds)] }];
   }
   if (platform === "linux") {
+    // kdialog unescapes backslash sequences in its text, so a literal `\n` from the launch is doubled.
     return [
       { kind: "zenity", command: "/usr/bin/zenity", args: ["--question", "--no-markup", "--title", "installagents approval", "--default-cancel", "--timeout", String(seconds), `--text=${text}`] },
-      { kind: "kdialog", command: "/usr/bin/kdialog", args: ["--title", "installagents approval", "--yesno", text, "--yes-label", "Approve", "--no-label", "Cancel", "--default", "no"] },
+      { kind: "kdialog", command: "/usr/bin/kdialog", args: ["--title", "installagents approval", "--yesno", text.replace(/\\/g, "\\\\"), "--yes-label", "Approve", "--no-label", "Cancel", "--default", "no"] },
     ];
   }
   return [];
@@ -181,6 +218,9 @@ export async function runOsApproval(request: OsApprovalRequest, options: OsAppro
   const commands = osDialogCommand(platform, text, timeoutMs);
   if (commands.length === 0) {
     return { approved: false, reason: "unavailable", detail: `no native approval dialog is available on ${platform}` };
+  }
+  if (launchLines(request.launch ?? []).join("\n").length > MAX_LAUNCH) {
+    return { approved: false, reason: "error", detail: "the launch command does not fit in the approval dialog" };
   }
   let unavailableDetail: string | undefined;
   let failedDetail: string | undefined;

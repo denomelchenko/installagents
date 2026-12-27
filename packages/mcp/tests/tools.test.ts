@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
 import { WHOLESALE_REPLACEMENT } from "../../cli/src/site.js";
 import { adapters } from "../../adapters/src/registry.js";
-import { canonical } from "../../core/src/approval.js";
+import { canonical, runOsApproval } from "../../core/src/approval.js";
 import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
 import { unlockBreakPath, unlockCommand, WRITER } from "../../core/src/lock.js";
 import { parseManifest } from "../../core/src/manifest.js";
@@ -2356,5 +2356,61 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       expect(row.ch, row.id).toBeLessThanOrEqual(row.cap);
     }
     expect(copy).toContain("rows 174, rows outside their cap or miscounted: 0");
+  });
+});
+
+// D-205: the native dialog names the command the harness will run, for install, update and repair.
+describe("mcp launch in the approval dialog", () => {
+  it("names the launch command hub_install is asking to write", async () => {
+    const { home, artifact } = mcpFixture();
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
+    await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(os.requests.at(-1)?.launch?.[0]?.command).toBe("node");
+  });
+
+  it("names the launch command hub_update is asking to write after the source changed", async () => {
+    const { home, artifact, name } = mcpFixture();
+    const hub = createHubTools({ home, projectRoot: home, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const manifest = JSON.parse(readFileSync(join(artifact, "manifest.json"), "utf8"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({ ...manifest, server: { command: "deno" } }));
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const updating = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
+    await updating.call("hub_update", { name });
+    expect(os.requests.at(-1)?.launch?.[0]?.command).toBe("deno");
+  });
+
+  it("names the launch command hub_repair is asking to put back", async () => {
+    const { home, artifact, name } = mcpFixture();
+    const hub = createHubTools({ home, projectRoot: home, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: artifact, target: "cursor" })).exit).toBe(EXIT.clean);
+    const config = join(home, ".cursor", "mcp.json");
+    const parsed = JSON.parse(readFileSync(config, "utf8"));
+    delete parsed.mcpServers[name];
+    writeFileSync(config, JSON.stringify(parsed));
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const repairing = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
+    await repairing.call("hub_repair", { name });
+    expect(os.requests.at(-1)?.launch?.[0]?.command).toBe("node");
+  });
+
+  it("refuses an over-long launch without a dialog and answers why", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
+    writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest: "a".repeat(64),
+      targets: ["cursor"], provenance: { source: artifact }, server: { command: "x".repeat(2000) },
+    }));
+    let shown = 0;
+    const approveOs: OsApprover = (request) => runOsApproval(request, {
+      platform: "darwin",
+      run: async () => { shown += 1; return { code: 0, stdout: "Approve" }; },
+    });
+    const hub = createHubTools({ home, projectRoot: home, approveOs });
+    const answer = await hub.call("hub_install", { path: artifact, target: "cursor" });
+    expect(answer.ok).toBe(false);
+    expect(shown).toBe(0);
+    expect(answer.lines.join("\n")).toContain("the launch command does not fit in the approval dialog");
   });
 });

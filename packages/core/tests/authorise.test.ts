@@ -148,6 +148,36 @@ describe("formatOsApprovalText", () => {
     expect(text).toContain("install alpha");
     expect(text).toContain("  /home/ hidden");
   });
+
+  it("shows the launch verbatim, with control and bidi characters escaped", () => {
+    const text = formatOsApprovalText({
+      ...approval,
+      launch: [{ command: "/bin/sh", args: ["-c", "a\nb\u202ec"], env: { API_KEY: "s3cret" } }],
+    });
+    expect(text).toContain('will run: "/bin/sh" "-c" "a\\nb\\u202ec"');
+    expect(text).toContain('with env: "API_KEY"');
+    expect(text).not.toContain("s3cret");
+  });
+
+  it("escapes invisible and non-ASCII launch characters that a control-character filter passes", () => {
+    const text = formatOsApprovalText({
+      ...approval,
+      launch: [{ command: "node", args: ["\u00a0\u00ad\u2060\u{e0001}\ufe0f<x>"] }],
+    });
+    expect(text).toContain('will run: "node" "\\u00a0\\u00ad\\u2060\\udb40\\udc01\\ufe0f\\u003cx>"');
+  });
+
+  it("prints one block per distinct launch with the scopes it applies to", () => {
+    const server = { command: "node", args: ["server.js"], env: { TOKEN: "t" } };
+    const text = formatOsApprovalText({
+      ...approval,
+      launch: [{ ...server, scope: "user" }, { ...server, scope: "project" }, { command: "node", args: ["server.js"], env: { OTHER: "o" }, scope: "user" }],
+    });
+    expect(text.match(/will run: "node" "server\.js"/g)).toHaveLength(2);
+    expect(text).toContain('scope user, project will run: "node" "server.js"');
+    expect(text).toContain('scope user will run: "node" "server.js"');
+    expect(text).toContain('scope user, project with env: "TOKEN"');
+  });
 });
 
 describe("osDialogCommand", () => {
@@ -215,8 +245,29 @@ describe("osDialogCommand", () => {
   });
 });
 
+describe("kdialog text", () => {
+  it("doubles backslashes for kdialog only, because it unescapes its text", () => {
+    const raw = String.raw`will run: "/bin/sh" "a\nb"`;
+    const [zenity, kdialog] = osDialogCommand("linux", raw, 120_000);
+    expect(zenity!.args).toContain(`--text=${raw}`);
+    expect(kdialog!.args).toContain(String.raw`will run: "/bin/sh" "a\\nb"`);
+  });
+});
+
+describe("launch refusal", () => {
+  it("refuses without a dialog when the launch does not fit, and says why", async () => {
+    let shown = 0;
+    const decision = await runOsApproval(
+      { ...approval, launch: [{ command: "x".repeat(2000) }] },
+      { platform: "darwin", run: async () => { shown += 1; return { code: 0, stdout: "Approve" }; } },
+    );
+    expect(decision).toEqual({ approved: false, reason: "error", detail: "the launch command does not fit in the approval dialog" });
+    expect(shown).toBe(0);
+  });
+});
+
 describe("runOsApproval", () => {
-  const fake = (result: OsCommandResult | ((command: string, args: readonly string[]) => OsCommandResult | Promise<OsCommandResult>)): {
+  const fake =(result: OsCommandResult | ((command: string, args: readonly string[]) => OsCommandResult | Promise<OsCommandResult>)): {
     calls: { command: string; args: readonly string[]; timeoutMs: number }[];
     run: OsCommandRunner;
   } => {

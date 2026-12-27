@@ -3,9 +3,9 @@ import { basename, join } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
-import { axesFor, ManifestError, readArtifact, type Metadata } from "../../core/src/manifest.js";
+import { axesFor, ManifestError, readArtifact, type McpServer, type Metadata } from "../../core/src/manifest.js";
 import { canonicalPath, stateRoot, type Surface } from "../../core/src/state.js";
-import { canonical, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { canonical, launchEntry, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
@@ -47,18 +47,19 @@ type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
 
 /** The sentence a refused OS dialog answers with; every reason fails closed and applies no new changes. */
-function osDeniedLine(reason: Extract<OsApprovalDecision, { approved: false }>["reason"]): string {
-  const sentences: Record<typeof reason, string> = {
+function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
+  const sentences: Record<typeof decision.reason, string> = {
     cancelled: "OS approval was cancelled; no new changes were applied",
     timeout: "OS approval timed out; no new changes were applied",
     unavailable: "OS approval is unavailable; no new changes were applied",
     error: "OS approval failed; no new changes were applied",
   };
-  return sentences[reason];
+  // An error names its cause, e.g. a launch that does not fit: the person must see why it was refused.
+  return decision.reason === "error" && decision.detail ? `${sentences.error}: ${decision.detail}` : sentences[decision.reason];
 }
 
 /** The native OS dialog's request for one planned transaction: summary, full digest and bounded detail. */
-function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, includeRecoveredNote = true): OsApprovalRequest {
+function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSource?: string, includeRecoveredNote = true, server?: McpServer): OsApprovalRequest {
   return {
     verb: plan.verb,
     name: plan.name,
@@ -74,6 +75,7 @@ function osRequestForPlan(plan: Plan, update?: Decision["update"], canonicalSour
       `force: ${plan.force}`,
       ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
     ],
+    ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
   };
 }
 
@@ -230,7 +232,7 @@ export function createHubTools(deps: HubDeps) {
           }
         }
         // Plan only first: nothing is written and no OS dialog is shown until the plan exists.
-        const planInstall = async (): Promise<{ decision: Decision; server?: ReturnType<typeof readArtifact>["server"] }> => {
+        const planInstall = async (): Promise<{ decision: Decision; server?: McpServer }> => {
           const fresh = manifestOf(dir);
           if ("message" in fresh) return { decision: { code: EXIT.needsHuman, lines: [fresh.message] } };
           const server = fresh.artifact.server;
@@ -246,7 +248,7 @@ export function createHubTools(deps: HubDeps) {
         if (planDecision.code !== EXIT.clean || !plan) {
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `install exited ${planDecision.code}` }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir)));
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir), true, planned.server));
         if (!verdict.approved) {
           await journalRefusal(scope, name, ids);
           // S1.5: keep the launch in the preview, with env values reduced to byte lengths.
@@ -258,7 +260,7 @@ export function createHubTools(deps: HubDeps) {
               needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason,
               preview: { path: dir, target: ids.join(","), ...plan, ...launch }, planDigest: plan.planDigest,
             },
-            lines: [...planDecision.lines, osDeniedLine(verdict.reason)],
+            lines: [...planDecision.lines, osDeniedLine(verdict)],
           };
         }
         // After the person-approved dialog, plan again and bind execution to the exact digest shown.
@@ -329,7 +331,7 @@ export function createHubTools(deps: HubDeps) {
           return {
             ok: false, exit: EXIT.needsHuman,
             data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: osScope, preview, planDigest: aggregate },
-            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict.reason)],
+            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict)],
           };
         }
         // Re-plan every root after approval and require every digest to match before executing ANY.
@@ -403,13 +405,13 @@ export function createHubTools(deps: HubDeps) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref)));
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), true, planDecision.server));
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
             ok: false, exit: EXIT.needsHuman,
             data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: target.scope, preview: { ...plan }, planDigest: plan.planDigest },
-            lines: [...planDecision.lines, osDeniedLine(verdict.reason)],
+            lines: [...planDecision.lines, osDeniedLine(verdict)],
           };
         }
         const fresh = await safe(() => repair(adapters, surface, target.scope, { name, approved: false, force: false, planOnly: true }));
@@ -461,7 +463,7 @@ export function createHubTools(deps: HubDeps) {
             }
           }
         }
-        type Moving = { scope: Scope; unchanged: false; plan: Plan; update: UpdateOutcome; lines: string[] };
+        type Moving = { scope: Scope; unchanged: false; plan: Plan; update: UpdateOutcome; lines: string[]; server?: McpServer };
         type Still = { scope: Scope; unchanged: true; outcome: UpdateOutcome; lines: string[] };
         type PlannedUpdate = Moving | Still;
         const updateRequest = (scope: Scope): { name: string; targets?: readonly string[]; approved: boolean; force: boolean } =>
@@ -479,7 +481,7 @@ export function createHubTools(deps: HubDeps) {
             };
           }
           if (decision.update.unchanged) planned.push({ scope, unchanged: true, outcome: decision.update, lines: decision.lines });
-          else planned.push({ scope, unchanged: false, plan: decision.plan!, update: decision.update, lines: decision.lines });
+          else planned.push({ scope, unchanged: false, plan: decision.plan!, update: decision.update, lines: decision.lines, server: decision.server });
         }
         const moving = planned.filter((p): p is Moving => !p.unchanged);
         const from = planned.map((p) => (p.unchanged ? p.outcome.from : p.update.from));
@@ -500,6 +502,7 @@ export function createHubTools(deps: HubDeps) {
         const verdict = await askOs({
           verb: "update", name, scope: osScope, digest: aggregate,
           summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
+          launch: moving.flatMap((m) => (m.server ? [launchEntry(m.server, m.scope)] : [])),
           detail: [
             ...(moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
             `targets: ${preview.targets.join(", ") || "none"}`,
@@ -517,7 +520,7 @@ export function createHubTools(deps: HubDeps) {
           return {
             ok: false, exit: EXIT.needsHuman,
             data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, from, to, scope: osScope, preview, planDigest: aggregate },
-            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict.reason)],
+            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict)],
           };
         }
         // Re-plan every found root after approval, including ones reported unchanged, so a success

@@ -192,7 +192,10 @@ Ownership is per artifact kind:
 Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and every MCP
 write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
 approval at action time. The dialog shows a concise action summary and the full plan digest, plus
-bounded detail lines for targets, destinations, source, `from`/`to`, `force` and replacements.
+bounded detail lines for targets, destinations, source, `from`/`to`, `force` and replacements. For an
+`mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
+the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
+and the refusal says why.
 Planning is recovery-first: if a previously interrupted transaction is already on disk, it is
 recovered before the prompt and the preview carries a recovery note. Apart from that recovery and
 hub-private lock or state bookkeeping needed to plan, no target, lock, state or store content
@@ -356,9 +359,9 @@ MCP entry file, so an MCP install for them refuses and writes nothing.
 The entry is merged, never rewritten: every other key and comment in the file stays. No permanent
 backup file is kept; the write lands through a private sibling slot and an atomic rename, and on
 failure the original bytes are restored. That installs a registration, not the server's code: the
-harness runs the command with its own privileges. The source root shown in the OS approval dialog
-is what the person approves; that approval is not a boundary against other code running as the
-same OS user (see "OS approval").
+harness runs the command with its own privileges. The OS approval dialog names that command, its
+arguments and its env key names, with the source root; that approval is not a boundary against other
+code running as the same OS user (see "OS approval").
 
 A config-only MCP server install still leaves a committed, signed `state.json` (and nothing
 pending) even though `records` is empty: there is no skill record, and at project scope the file

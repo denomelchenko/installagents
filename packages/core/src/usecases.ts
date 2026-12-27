@@ -2183,14 +2183,14 @@ export function configSites(adapterList: readonly Adapter[], entry: LockEntry, s
 }
 
 /** The entry each file should hold, read from the store's copy of the manifest; null when it cannot. */
-export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): { site: ConfigTarget; value: Record<string, unknown> }[] | null {
+export function expectedEntries(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): { site: ConfigTarget; value: Record<string, unknown>; server: McpServer }[] | null {
   let server: ReturnType<typeof readStoredServer>;
   try { server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest); } catch (error) {
     if (error instanceof UnreadableBlobError) return null;
     throw error;
   }
   if (!server) return null;
-  return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server) }));
+  return configSites(adapterList, entry, scope, surface).map((site) => ({ site, value: site.entry(server), server }));
 }
 
 /** The one executable invitation to replace a drifted config entry in this scope (A7/D9). */
@@ -2534,7 +2534,7 @@ async function repairServer(
   const planOnly = options.planOnly === true;
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   let identity: AuthIdentity;
-  let managedExpected: Array<{ site: ConfigTarget; value: Record<string, unknown> }> | null = null;
+  let managedExpected: Array<{ site: ConfigTarget; value: Record<string, unknown>; server: McpServer }> | null = null;
   let managedCovered: ServerClaim[] | null = null;
   try {
     identity = resolveAuthIdentity(surface, scope);
@@ -2562,6 +2562,8 @@ async function repairServer(
     return { code, lines: [...lines, (error as Error).message] };
   }
   const expected = managedExpected ?? expectedEntries(adapterList, entry, scope, surface)!;
+  // The launch the dialog names comes from the same read as the values the entries are written from.
+  const server = expected[0]?.server;
   const plans = expected.map(({ site, value }) => {
     const entries = readConfigEntries(site);
     if (!Object.hasOwn(entries, name)) return { site, value, state: "missing" as const, expectation: { absent: true as const } };
@@ -2611,7 +2613,7 @@ async function repairServer(
       return { artifactKind: "mcp_server", force, lockAfter: current, recordsAfter: state.records, claimsAfter, entries,
         journal: { verb: "repair", name, targets: doorTargets, digest: entry.digest, source: entry.source } };
     }, { planOnly, expectedPlanDigest: options.expectedPlanDigest }));
-    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
+    if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info, server };
   } catch (error) {
     const code = exitFor(error);
     if (code === null) throw error;
