@@ -140,7 +140,7 @@ Rules that hold on every page:
 9. **Units travel with numbers.** `13px`, `120ms`, `4.09:1`, `sha256`. A bare number in a sentence a
    reader acts on is a defect.
 10. **Never claim a signature the source did not publish.** The signed axis reports an attestation
-    only when the source publishes one. `The source provides no attestation.` is a complete and
+    only when the source publishes one. `The hub reads no attestation yet.` is a complete and
     correct sentence, and it is never a defect to be fixed.
 
 ### 2.6 The four axes, in the reader's words
@@ -329,7 +329,7 @@ re-punctuated and not shortened. Each carries its source.
 | Missing notice | `The recorded file is no longer in the target.` |
 | Foreign row, artifact page | `This artifact was installed outside this hub, so the hub does not manage it.` |
 | Origin column, foreign | `foreign (not ours)` |
-| Signed axis, unfilled | `The source provides no attestation.` |
+| Signed axis, unfilled | `The hub reads no attestation yet.` |
 | Any axis, no evidence stated | `This source states nothing about this axis.` |
 | Page-level failure | `The hub could not read its state` |
 | 404 | `No such page` |

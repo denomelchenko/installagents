@@ -763,7 +763,7 @@ Two hard limits, both from the proposal, section 5.1 and 5.3, both visible on th
 
 - **L3 is never invented.** The signed axis reports an attestation only when the source publishes
   one. For a skill in a git repository that is not a defect and not a pending task; the axis renders
-  its unfilled state with the evidence `The source provides no attestation.`
+  its unfilled state with the evidence `The hub reads no attestation yet.`
 - **Explaining is not attesting.** Evidence text describes who ran what, against which bytes, when.
   Nothing in this component may say `safe`, `secure`, `verified`, `trusted`, `passed`, `certified`,
   `score`, or a percentage, and no colour may imply those words. A signed malicious package is a

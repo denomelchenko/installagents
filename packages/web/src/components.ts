@@ -195,7 +195,7 @@ export const AXES: readonly AxisSpec[] = [
     name: "Signed",
     reached: "attested",
     unreached: "no attestation",
-    noEvidence: "The source provides no attestation.",
+    noEvidence: "The hub reads no attestation yet.",
   },
 ];
 

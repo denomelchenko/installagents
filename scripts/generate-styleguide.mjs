@@ -313,8 +313,8 @@ const AXIS_GROUPS = [
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
       axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
-      axis("Scanned", "not scanned", "The source provides no attestation.", "unreached"),
-      axis("Signed", "no attestation", "The source provides no attestation.", "unreached"),
+      axis("Scanned", "not scanned", "The hub runs no scanner.", "unreached"),
+      axis("Signed", "no attestation", "The hub reads no attestation yet.", "unreached"),
     ],
   },
   {
@@ -324,7 +324,7 @@ const AXIS_GROUPS = [
       axis("Format", "unreadable", "JSON parse error at line 12: expected a comma after the description field", "failed"),
       axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "scan failed", "scanner gitleaks 8.18.0 exited 1: the scanner could not read the input tree", "failed"),
-      axis("Signed", "no attestation", "The source provides no attestation.", "unreached"),
+      axis("Signed", "no attestation", "The hub reads no attestation yet.", "unreached"),
     ],
   },
   {

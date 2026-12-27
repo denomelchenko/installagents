@@ -269,7 +269,7 @@ Four axes, always four, always in the order format, provenance, scanned, signed,
 | `AX-16` | Format axis, evidence line when nothing has checked the bytes | `This artifact has not been through a format check.` | 90 | 50 | 9 |
 | `AX-17` | Provenance axis, evidence line when the source declares nothing | `The source declares no provenance for these bytes.` | 90 | 50 | 8 |
 | `AX-18` | Scanned axis, evidence line when no scan has run | `These bytes have not been through an external scanner.` | 90 | 54 | 9 |
-| `AX-19` | Signed axis, evidence line when the source attests nothing | `The source provides no attestation.` | 90 | 35 | 5 |
+| `AX-19` | Signed axis, evidence line when the source attests nothing | `The hub reads no attestation yet.` | 90 | 33 | 6 |
 | `AX-20` | Any axis, evidence line when the source states nothing at all | `This source states nothing about this axis.` | 90 | 43 | 7 |
 
 **The closed vocabulary.** Eleven state phrases and no twelfth. The unfilled column is the honest default in this product, not a fault: a scan that has not been run and a signature the source never made are ordinary, so those marks and words are neutral and the word for a fault appears nowhere near them.

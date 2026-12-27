@@ -181,8 +181,8 @@ export function axesFor(
         ? { ok: true, failed: true, evidence: meta.evidence }
         : { ok: false, evidence: meta?.evidence ?? "metadata unavailable" },
     provenance: { ok: entry.licenseSource === "declared", evidence: `${entry.source} @ ${where}; licence ${entry.license ?? "not declared"}` },
-    scanned: { ok: false, evidence: "scanning is opt-in" },
-    signed: { ok: false, evidence: "source provides no attestation" },
+    scanned: { ok: false, evidence: "The hub runs no scanner" },
+    signed: { ok: false, evidence: "The hub reads no attestation yet" },
   };
 }
 
