@@ -151,7 +151,7 @@ export function osDialogCommand(platform: NodeJS.Platform, text: string, timeout
   return [];
 }
 
-const defaultRun: OsCommandRunner = (command, args, timeoutMs, signal) => new Promise((done) => {
+export const defaultRun: OsCommandRunner = (command, args, timeoutMs, signal) => new Promise((done) => {
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });

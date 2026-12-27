@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { Allowed, WRITE_VERBS, askDoor, refusalLinesFor, writeAllowed, type WriteRequest } from "../src/authorise.js";
+import { Allowed, WRITE_VERBS, askDoor, previewLines, refusalLinesFor, writeAllowed, type WriteRequest } from "../src/authorise.js";
 import {
-  canonical, formatOsApprovalText, osDialogCommand, requestOsApproval, runOsApproval,
+  canonical, defaultRun, formatOsApprovalText, osDialogCommand, requestOsApproval, runOsApproval,
   type OsApprovalDecision, type OsApprovalRequest, type OsCommandResult, type OsCommandRunner,
 } from "../src/approval.js";
 
@@ -86,6 +86,15 @@ describe("askDoor", () => {
     const lines = refusalLinesFor(refused, sentence);
     expect(lines).toEqual([sentence]);
     expect(lines.join("\n")).not.toMatch(/grant|authorize|authorised/);
+  });
+});
+
+describe("previewLines", () => {
+  it("escapes ESC and a newline in a manifest launch so they cannot forge a preview line", () => {
+    const lines = previewLines({ ...request, command: "node", args: ["a\u001b[2K\nforged"], env: [] });
+    expect(lines.join("\n")).not.toContain("\u001b");
+    expect(lines).toContain("  arg a\\u001b[2K\\u000aforged");
+    expect(lines).toContain("  command node");
   });
 });
 
@@ -267,7 +276,7 @@ describe("launch refusal", () => {
 });
 
 describe("runOsApproval", () => {
-  const fake =(result: OsCommandResult | ((command: string, args: readonly string[]) => OsCommandResult | Promise<OsCommandResult>)): {
+  const fake = (result: OsCommandResult | ((command: string, args: readonly string[]) => OsCommandResult | Promise<OsCommandResult>)): {
     calls: { command: string; args: readonly string[]; timeoutMs: number }[];
     run: OsCommandRunner;
   } => {
@@ -439,6 +448,16 @@ describe("runOsApproval cancellation", () => {
     expect(decision).toEqual({ approved: false, reason: "cancelled" });
   });
 
+  it("kills the dialog child when the caller aborts, so no dialog stays open", async () => {
+    const abort = new AbortController();
+    const started = Date.now();
+    const pending = defaultRun("/bin/sleep", ["30"], 60_000, abort.signal);
+    setTimeout(() => abort.abort(), 50);
+    const result = await pending;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(result.code).toBeNull();
+  });
+
   it("never starts a dialog for a request that is already cancelled", async () => {
     const abort = new AbortController();
     abort.abort();
@@ -446,5 +465,12 @@ describe("runOsApproval cancellation", () => {
     const decision = await runOsApproval(approval, { platform: "darwin", signal: abort.signal, run: async () => { shown += 1; return { code: 0, stdout: "Approve" }; } });
     expect(decision).toEqual({ approved: false, reason: "cancelled" });
     expect(shown).toBe(0);
+  });
+});
+
+describe("previewLines keeps non-ASCII paths readable", () => {
+  it("escapes control characters in a path and leaves Cyrillic", () => {
+    const [first] = previewLines({ verb: "install", name: "x", destinations: ["/home/Денис/\u001b[2K"] } as unknown as WriteRequest);
+    expect(first).toBe("would install x into /home/Денис/\\u001b[2K");
   });
 });
