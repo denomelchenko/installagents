@@ -50,7 +50,7 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
         // outside the destination names no file this install may write (S1.2).
         if (!resolve(p).startsWith(`${base}/`)) throw new Error(`artifact path escapes the destination: ${f.path}`);
         mkdirSync(dirname(p), { recursive: true });
-        if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
+        if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array(), { mode: f.executable ? 0o777 : 0o666 });
         else {
           const target = f.target ?? "";
           const resolved = resolve(dest, target);

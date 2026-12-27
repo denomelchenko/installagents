@@ -5,9 +5,9 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Metadata } from "./manifest.js";
 
 export type Digest = string;
-export type TreeFile = { path: string; mode: "file" | "symlink"; content?: Uint8Array; target?: string };
+export type TreeFile = { path: string; mode: "file" | "symlink"; content?: Uint8Array; target?: string; executable?: true };
 /** The replayable record of one tree: each file's blob digest, each link's target (finding 9). */
-export type TreeRecord = { path: string; mode: "file" | "symlink"; digest?: Digest; target?: string }[];
+export type TreeRecord = { path: string; mode: "file" | "symlink"; digest?: Digest; target?: string; executable?: true }[];
 
 const sha256 = (b: Uint8Array): Digest => createHash("sha256").update(b).digest("hex");
 
@@ -118,7 +118,7 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
         let content: Uint8Array;
         try { content = new Uint8Array(readFileSync(p)); } catch (error) { fail(path, error); return; }
         total += content.length;
-        files.push({ path, mode: "file", content });
+        files.push({ path, mode: "file", content, ...(stats.mode & 0o100 ? { executable: true as const } : {}) });
       }
     }
   };
@@ -228,11 +228,14 @@ export function canReplaceWithoutForce(
   };
 }
 
+/** The owner executable bit is part of the tree; a plain file keeps the digest it had before D-209. */
+const digestMode = (f: { mode: string; executable?: true }): string => (f.executable ? "file+x" : f.mode);
+
 /** One digest for a tree, used by install and by every reader of the installed copy. */
 export function treeDigest(files: TreeFile[]): Digest {
   const lines = [...files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map((f) => `${f.path}\u0000${f.mode}\u0000${f.mode === "symlink" ? (f.target ?? "") : contentDigest(f.content ?? new Uint8Array())}\n`)
+    .map((f) => `${f.path}\u0000${digestMode(f)}\u0000${f.mode === "symlink" ? (f.target ?? "") : contentDigest(f.content ?? new Uint8Array())}\n`)
     .join("");
   return sha256(new TextEncoder().encode(lines));
 }
@@ -241,7 +244,7 @@ export function treeDigest(files: TreeFile[]): Digest {
 function treeDigestOf(record: TreeRecord): Digest {
   const lines = [...record]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
-    .map((f) => `${f.path}\u0000${f.mode}\u0000${f.mode === "symlink" ? (f.target ?? "") : (f.digest ?? "")}\n`)
+    .map((f) => `${f.path}\u0000${digestMode(f)}\u0000${f.mode === "symlink" ? (f.target ?? "") : (f.digest ?? "")}\n`)
     .join("");
   return sha256(new TextEncoder().encode(lines));
 }
@@ -291,6 +294,9 @@ function brokenRule(entry: TreeRecord[number], index: number): string | null {
   if (entry.mode !== "file" && entry.mode !== "symlink") return `entry ${index} mode "${String(entry.mode)}" is neither file nor symlink`;
   if (entry.mode === "file" && !/^[0-9a-f]{64}$/.test(entry.digest ?? "")) {
     return `entry ${index} digest "${String(entry.digest)}" is not 64 lowercase hex`;
+  }
+  if (entry.executable !== undefined && (entry.executable !== true || entry.mode !== "file")) {
+    return `entry ${index} executable is true on a file or absent`;
   }
   return null;
 }
@@ -529,7 +535,7 @@ export class Store {
     const record: TreeRecord = files.map((f) =>
       f.mode === "symlink"
         ? { path: f.path, mode: "symlink", target: f.target ?? "" }
-        : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()) },
+        : { path: f.path, mode: "file", digest: this.put(f.content ?? new Uint8Array()), ...(f.executable ? { executable: true as const } : {}) },
     );
     const d = treeDigestOf(record);
     const path = storePath(this.root, "trees", d);

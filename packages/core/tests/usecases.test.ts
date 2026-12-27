@@ -24,6 +24,24 @@ const world = () => {
   return { home, projectRoot: join(root, "project"), skill };
 };
 
+describe("executable bit (D-209)", () => {
+  const exec = (path: string) => (statSync(path).mode & 0o100) !== 0;
+  it("keeps it through install and repair, and the digest names it", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    writeFileSync(join(w.skill, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const copy = join(w.home, ".agents", "skills", "demo");
+    expect(exec(join(copy, "run.sh"))).toBe(true);
+    expect(exec(join(copy, "SKILL.md"))).toBe(false);
+    chmodSync(join(copy, "run.sh"), 0o644);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).not.toBe(EXIT.clean);
+    expect((await repair(adapters, surface, "user", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect(exec(join(copy, "run.sh"))).toBe(true);
+  });
+});
+
 describe("installArtifact", () => {
   // A3.6: this is the surface a second caller reaches with no argv, so the guards the CLI case
   // carried have to live here. Today only `packages/cli/src/index.ts` calls it, which is exactly why

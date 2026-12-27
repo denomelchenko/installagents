@@ -582,6 +582,17 @@ describe("mcp tools", () => {
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.
+  it("names the executable files in the dialog, before the targets (D-209)", async () => {
+    const w = world();
+    writeFileSync(join(w.skill, "run.sh"), "#!/bin/sh\n", { mode: 0o755 });
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_install", { path: w.skill, target: "codex" });
+    const detail = os.requests[0]!.detail!;
+    expect(detail).toContain("executable files: 1: run.sh");
+    expect(detail.indexOf("executable files: 1: run.sh")).toBeLessThan(detail.indexOf("targets: codex"));
+  });
+
   it("asks the OS dialog once with the full plan digest and writes only after approval", async () => {
     const w = world();
     const skill = join(w.home, ".agents", "skills", w.name, "SKILL.md");
