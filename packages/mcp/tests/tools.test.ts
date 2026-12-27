@@ -2427,3 +2427,77 @@ describe("mcp launch in the approval dialog", () => {
     expect(answer.lines.join("\n")).toContain("the launch command does not fit in the approval dialog");
   });
 });
+
+/** A signal that reads aborted from its nth read on: each handler check reads it once, so this lands a cancel at that check. */
+function abortOnRead(n: number): AbortSignal {
+  let reads = 0;
+  return { get aborted() { return ++reads >= n; } } as AbortSignal;
+}
+
+describe("cancel after the person approved", () => {
+  const journalOf = (root: string) => readFileSync(join(root, ".installagents", "journal.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { verb: string; name?: string; scope?: string });
+
+  it("answers a cancel after the re-plan like a denied dialog: journals it and names the preview", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    // A refusal is journalled only where a store exists, so one other artifact is installed first.
+    const other = world();
+    expect((await hub.call("hub_install", { path: other.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    // Reads: the approval check, then the late check after the re-plan.
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" }, abortOnRead(2));
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name: w.name, preview: expect.any(Object), planDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(answer.lines).toEqual([DENIED]);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(journalOf(w.home).some((e) => e.verb === "refusal" && e.name === w.name)).toBe(true);
+  });
+
+  it("answers a cancel after the re-plan of hub_repair like a denied dialog", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    writeFileSync(dest, "# drifted");
+    const answer = await hub.call("hub_repair", { name: w.name }, abortOnRead(2));
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name: w.name, scope: "user", preview: expect.any(Object), planDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(answer.lines).toEqual([DENIED]);
+    expect(readFileSync(dest, "utf8")).toBe("# drifted");
+    expect(journalOf(w.home).some((e) => e.verb === "refusal" && e.name === w.name && e.scope === "user")).toBe(true);
+  });
+
+  it("stops hub_remove between two roots, says what changed, and journals the pending root", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    // Reads: the approval check, the check before the user root, then the check before the project root.
+    const answer = await hub.call("hub_remove", { name: w.name }, abortOnRead(3));
+    const line = `OS approval was cancelled; user already changed, project not changed`;
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ error: line, completed: ["user"], pending: ["project"], partial: true });
+    expect(answer.lines.at(-1)).toBe(line);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(journalOf(w.projectRoot).some((e) => e.verb === "refusal" && e.name === w.name && e.scope === "project")).toBe(true);
+  });
+
+  it("stops hub_update between two roots, says what changed, and journals the pending root", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    // Reads: the approval check, the check before the user root, then the check before the project root.
+    const answer = await hub.call("hub_update", { name: w.name }, abortOnRead(3));
+    const line = `OS approval was cancelled; user already changed, project not changed`;
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ error: line, completed: [expect.objectContaining({ scope: "user" })], pending: ["project"], partial: true });
+    expect(answer.lines.at(-1)).toBe(line);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# changed");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(journalOf(w.projectRoot).some((e) => e.verb === "refusal" && e.name === w.name && e.scope === "project")).toBe(true);
+  });
+});

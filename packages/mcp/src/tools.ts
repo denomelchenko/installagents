@@ -49,6 +49,11 @@ const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command
 export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
 const CANCELLED_LINE = osDeniedLine({ approved: false, reason: "cancelled" });
 
+/** The sentence a cancel between roots answers with: what already changed, and what did not. */
+function cancelledLine(changed: readonly Scope[], pending: readonly Scope[]): string {
+  return changed.length ? `OS approval was cancelled; ${changed.join(", ")} already changed, ${pending.join(", ")} not changed` : CANCELLED_LINE;
+}
+
 /** The sentence a refused OS dialog answers with; every reason fails closed and applies no new changes. */
 function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
   const sentences: Record<typeof decision.reason, string> = {
@@ -285,7 +290,11 @@ export function createHubTools(deps: HubDeps) {
             lines: [PLAN_CHANGED],
           };
         }
-        if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope }, lines: [CANCELLED_LINE] };
+        if (signal?.aborted) {
+          await journalRefusal(scope, name, ids);
+          const launch = fresh.server ? previewLaunch(fresh.server) : {};
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope, preview: { path: dir, target: ids.join(","), ...plan, ...launch }, planDigest: plan.planDigest }, lines: [CANCELLED_LINE] };
+        }
         const decision = await safe(() => fresh.server
           ? installServer(adapters, surface, scope, { name, dir, server: fresh.server, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest })
           : installArtifact(adapters, surface, scope, { dir, name, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
@@ -379,7 +388,12 @@ export function createHubTools(deps: HubDeps) {
         for (let i = 0; i < planned.length; i++) {
           const scope = planned[i]!.scope;
           // Checked between roots: a cancel after one root was removed stops the rest, and says so.
-          if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { error: CANCELLED_LINE, name, scope, completed, pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}) }, lines: [...lines, CANCELLED_LINE] };
+          if (signal?.aborted) {
+            const pending = planned.slice(i).map((p) => p.scope);
+            for (const p of planned.slice(i)) await journalRefusal(p.scope, name, p.plan.targets);
+            const line = cancelledLine(completed, pending);
+            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(completed.length ? { partial: true } : {}) }, lines: [...lines, line] };
+          }
           const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked.length ? { targets: asked } : {}) }));
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean) {
@@ -437,7 +451,10 @@ export function createHubTools(deps: HubDeps) {
             lines: [PLAN_CHANGED],
           };
         }
-        if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope: target.scope }, lines: [CANCELLED_LINE] };
+        if (signal?.aborted) {
+          await journalRefusal(target.scope, name, plan.targets);
+          return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope: target.scope, preview: { ...plan }, planDigest: plan.planDigest }, lines: [CANCELLED_LINE] };
+        }
         const decision = await safe(() => repair(adapters, surface, target.scope, { name, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
@@ -609,7 +626,13 @@ export function createHubTools(deps: HubDeps) {
             continue;
           }
           // Checked between roots, as in hub_remove: an unchanged root above was not written.
-          if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { error: CANCELLED_LINE, name, scope, completed, pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}) }, lines: [...lines, CANCELLED_LINE] };
+          if (signal?.aborted) {
+            const changed = completed.filter((c) => !c.unchanged).map((c) => c.scope);
+            const pending = planned.slice(i).map((p) => p.scope);
+            for (const p of planned.slice(i)) if (!p.unchanged) await journalRefusal(p.scope, name, p.plan.targets);
+            const line = cancelledLine(changed, pending);
+            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(changed.length ? { partial: true } : {}) }, lines: [...lines, line] };
+          }
           const decision = await safe(() => updateArtifact(adapters, surface, scope, { name, ...(requested !== undefined ? { targets: requested } : {}), approved: true, force: false, expectedPlanDigest: digestFor.get(scope)! }));
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean || !decision.update) {

@@ -3701,3 +3701,30 @@ describe("--help and --version (D-214)", () => {
     expect(w.lines).toEqual([JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version]);
   });
 });
+
+describe("mcp repair and update dialogs", () => {
+  it("passes the registered launch to the repair dialog", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".cursor", "mcp.json"), JSON.stringify({ mcpServers: {} }));
+    const requests: OsApprovalRequest[] = [];
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["repair", w.mcpName, "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.launch?.[0]).toMatchObject({ command: "node", args: ["server.js"] });
+  });
+
+  it("passes the new launch to the update dialog", async () => {
+    const w = mcpWorld();
+    expect(await runCli(["install", w.artifact, "--target", "cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const manifestPath = join(w.artifact, "manifest.json");
+    const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { server: { args: string[] } };
+    manifest.server.args = ["server-v2.js"];
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    const requests: OsApprovalRequest[] = [];
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["update", w.mcpName, "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.launch?.[0]).toMatchObject({ command: "node", args: ["server-v2.js"] });
+  });
+});
