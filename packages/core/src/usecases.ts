@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
@@ -65,49 +65,6 @@ function restoreBackup(backup: string, dest: string, mode: number | null): void 
   if (mode !== null) chmodSync(backup, mode | 0o700);
   renameSync(backup, dest);
   if (mode !== null) chmodSync(dest, mode);
-}
-
-function removeStalePath(path: string, force: boolean): void {
-  try {
-    rmSync(path, { recursive: true, force: true });
-  } catch (error) {
-    if (!force) throw error;
-    makeRemovable(path);
-    rmSync(path, { recursive: true, force: true });
-  }
-}
-
-type StaleSnapshot =
-  | { kind: "symlink"; target: string }
-  | { kind: "file"; content: Uint8Array }
-  | { kind: "dir"; files: TreeFile[] };
-
-/** Best-effort copy of a stale path before a forced removal, so a later failure can put it back. */
-function snapshotStale(path: string): StaleSnapshot | null {
-  try {
-    const info = lstatSync(path, { throwIfNoEntry: false });
-    if (!info) return null;
-    if (info.isSymbolicLink()) return { kind: "symlink", target: readlinkSync(path) };
-    if (info.isFile()) return { kind: "file", content: new Uint8Array(readFileSync(path)) };
-    if (info.isDirectory()) return { kind: "dir", files: readTree(path, TREE_CEILING) };
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-function restoreStale(path: string, snap: StaleSnapshot): void {
-  rmSync(path, { recursive: true, force: true });
-  mkdirSync(dirname(path), { recursive: true });
-  if (snap.kind === "symlink") { symlinkSync(snap.target, path); return; }
-  if (snap.kind === "file") { writeFileSync(path, snap.content); return; }
-  mkdirSync(path, { recursive: true });
-  for (const f of snap.files) {
-    const p = join(path, f.path);
-    mkdirSync(dirname(p), { recursive: true });
-    if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
-    else symlinkSync(f.target ?? "", p);
-  }
 }
 
 /** Both roots, read and not yet refused: a caller that has its own refusal keeps it. */
@@ -563,22 +520,6 @@ export function diagnose(
   return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };
 }
 
-/** The previous copy a failed install restores: the store already holds every blob it names. */
-export function replay(store: Store, digest: string): TreeFile[] | null {
-  const record = store.readTreeRecord(digest);
-  if (!record) return null;
-  const files: TreeFile[] = [];
-  for (const f of record) {
-    if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
-    // C2.3: a missing blob used to become `new Uint8Array()`, so a rollback wrote zero-byte files over a
-    // working install. The store is the only copy; if it is gone, the rollback cannot happen at all.
-    const content = store.get(f.digest!);
-    if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-    files.push({ path: f.path, mode: "file", content });
-  }
-  return files;
-}
-
 /**
  * A destination is the hub's only when something says so for that exact path: a committed record in
  * the dated state. A name is not a claim: `.claude/skills/x` may exist while the lock's `x` only ever
@@ -627,23 +568,6 @@ export function findBlockingDest(
     if (!verdict.ok) return { dest, id, verdict: verdict.lines };
   }
   return null;
-}
-
-/**
- * C2.6: a commit is only true for bytes that are still the bytes. `commitIntent` alone answers about the
- * record it finds, not about the disk, so the tree is re-hashed and the answer is required as well.
- */
-export function commitApplied(statePath: string, dest: string, digest: string): boolean {
-  let matches = false;
-  try {
-    matches = treeDigest(readTree(dest, TREE_CEILING)) === digest;
-  } catch {
-    matches = false;
-  }
-  // The bytes answer first: committing a record for bytes that changed under the write would leave a
-  // claim no later verb can prove, which is worse than no claim at all.
-  if (!matches) return false;
-  return commitIntent(statePath, dest, digest);
 }
 
 // C2.7: `writeAtomic` writes `<dest>.<pid>.tmp` and removes it only when its own catch runs; a SIGKILL

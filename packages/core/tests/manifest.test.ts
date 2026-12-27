@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { manifestRevision, parseManifest, readArtifact, readMetadata, stable } from "../src/manifest.js";
+import { parseManifest, readArtifact, readMetadata, stable } from "../src/manifest.js";
 
 const base = {
   kind: "skill", name: "demo", source: { kind: "local", ref: "/tmp/demo" },
@@ -18,19 +18,6 @@ describe("parseManifest", () => {
   });
   it("parses a valid manifest", () => {
     expect(parseManifest(JSON.stringify(base)).name).toBe("demo");
-  });
-});
-
-describe("revision", () => {
-  it("ignores observations", () => {
-    const a = parseManifest(JSON.stringify(base));
-    const b = parseManifest(JSON.stringify({ ...base, observations: ["seen at 10:00"] }));
-    expect(manifestRevision(a)).toBe(manifestRevision(b));
-  });
-  it("changes when the digest changes", () => {
-    const a = parseManifest(JSON.stringify(base));
-    const b = parseManifest(JSON.stringify({ ...base, digest: "b".repeat(64) }));
-    expect(manifestRevision(a)).not.toBe(manifestRevision(b));
   });
 });
 

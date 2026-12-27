@@ -288,11 +288,6 @@ function verified<T>(site: ConfigSite, before: string | null, next: string, afte
   return result;
 }
 
-/** One own entry, never one inherited from Object.prototype. */
-export function configEntry(table: Record<string, unknown>, name: string): unknown {
-  return Object.hasOwn(table, name) ? table[name] : undefined;
-}
-
 /** Runtime guard: the expectation is required and names exactly one of expected or absent. */
 export function configExpectation(value: unknown): ConfigExpectation {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { StoreError, assertDigest, readBlobAt, readTreeRecordAt, type TreeFile } from "./store.js";
 
@@ -188,8 +187,8 @@ export function axesFor(
 }
 
 /** Canonical JSON for comparison: keys sorted, `undefined` properties dropped, so two objects that
- * differ only by a property set to `undefined` compare equal. `sameJson` and `canonicalIdentity` both
- * answer through this one function (D-46). */
+ * differ only by a property set to `undefined` compare equal. `sameJson` answers through this one
+ * function (D-46). */
 export function stable(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   if (value && typeof value === "object") {
@@ -199,13 +198,4 @@ export function stable(value: unknown): string {
     return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${stable(v)}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
-}
-
-export function canonicalIdentity(m: Manifest): string {
-  const { observations: _ignored, ...identity } = m;
-  return stable(identity);
-}
-
-export function manifestRevision(m: Manifest): string {
-  return createHash("sha256").update(canonicalIdentity(m)).digest("hex");
 }

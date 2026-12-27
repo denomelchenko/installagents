@@ -333,10 +333,6 @@ export function assertJournalReadableUnlocked(surface: Surface, scope: Scope): v
   readJournalUnlocked(surface, scope);
 }
 
-export function assertJournalReadable(surface: Surface, scope: Scope): void {
-  assertJournalReadableUnlocked(surface, scope);
-}
-
 interface TailScan {
   exists: boolean;
   dev?: number;
@@ -570,12 +566,6 @@ export interface JournalSnapshot {
   truncated: number;
 }
 
-export interface JournalPage {
-  events: JournalEvent[];
-  total: number;
-  hasMore: boolean;
-}
-
 /** Combine scope snapshots (one per physical root) into one newest-first page with true totals. */
 export function mergeJournalSnapshots(snapshots: readonly JournalSnapshot[], limit: number = JOURNAL_PAGE_LIMIT): JournalSnapshot {
   const cap = normalizeLimit(limit);
@@ -590,14 +580,6 @@ function normalizeLimit(limit: number | undefined): number {
   if (limit === Infinity) return Infinity;
   if (!Number.isFinite(limit) || limit < 1) return JOURNAL_PAGE_LIMIT;
   return Math.floor(limit);
-}
-
-/** Newest-first page over already-read events; input order is preserved for equal instants. */
-export function pageJournal(events: readonly JournalEvent[], limit: number = JOURNAL_PAGE_LIMIT): JournalPage {
-  const cap = normalizeLimit(limit);
-  const sorted = [...events].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-  const page = sorted.slice(0, cap);
-  return { events: page, total: sorted.length, hasMore: sorted.length > page.length };
 }
 
 /**

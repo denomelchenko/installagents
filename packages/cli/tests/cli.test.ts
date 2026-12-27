@@ -11,8 +11,6 @@ import { canonical, type OsApprovalDecision, type OsApprovalRequest } from "../.
 import { canonicalPath, readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
 import { readJournal } from "../../core/src/journal.js";
 import { EXIT, main, runCli } from "../src/index.js";
-import { commitApplied } from "../../core/src/usecases.js";
-import { readTree as readTreeOf, treeDigest as treeDigestOf } from "../../core/src/store.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
 function world(): World {
@@ -1076,31 +1074,6 @@ describe("cli", () => {
     }
   });
 
-  // C2.6: `commitIntent` answers about the record it finds and says nothing about the disk, and its
-  // answer was dropped entirely. A destination that changed under the write was committed as the hub's.
-  it("refuses to commit destination bytes that no longer match", async () => {
-    const w = world();
-    const dir = join(w.home, ".installagents");
-    mkdirSync(dir, { recursive: true });
-    const dest = join(w.home, ".agents", "skills", "probe");
-    mkdirSync(dest, { recursive: true });
-    writeFileSync(join(dest, "SKILL.md"), "# what the install wrote");
-    const written = treeDigestOf(readTreeOf(dest));
-    const state = join(dir, "state.json");
-    // An intent, then the destination changes under the write: this is the window the defect lived in.
-    recordIntent(state, dest, written);
-    writeFileSync(join(dest, "SKILL.md"), "changed under the write");
-    expect(commitApplied(state, dest, written)).toBe(false);
-    const after = JSON.parse(readFileSync(state, "utf8")) as { records: { target: string; state: string }[] };
-    expect(after.records.find((r) => r.target === dest)?.state).toBe("intent");
-    // The matching case still commits, so the guard is not a blanket refusal.
-    const clean = join(w.home, ".agents", "skills", "clean");
-    mkdirSync(clean, { recursive: true });
-    writeFileSync(join(clean, "SKILL.md"), "# clean");
-    const cleanDigest = treeDigestOf(readTreeOf(clean));
-    recordIntent(state, clean, cleanDigest);
-    expect(commitApplied(state, clean, cleanDigest)).toBe(true);
-  });
   // C2.5: the writer emits `[mcp_servers."my.server"]` because TOML.stringify quotes a dotted key, and
   // the reader looked for `[mcp_servers.my.server]` verbatim. `remove` returned the file unchanged with
   // exit 0 and `repair` appended a second block, so a dotted name could never be taken back.

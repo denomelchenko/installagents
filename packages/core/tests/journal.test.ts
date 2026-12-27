@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
 import {
-  appendEvent, appendEventLocked, assertJournalReadable, journalFiles, journalPath, journalTxIds,
+  appendEvent, appendEventLocked, journalFiles, journalPath, journalTxIds,
   JournalError, MAX_EVENT_BYTES, MAX_NAME_LENGTH, MAX_SEGMENT_BYTES, MAX_TARGET_COUNT, MAX_TEXT_BYTES,
-  mergeJournalSnapshots, openJournal, pageJournal, readJournal, readJournalUnlocked, settleJournal, snapshotJournal, type JournalEvent,
+  mergeJournalSnapshots, openJournal, readJournal, readJournalUnlocked, settleJournal, snapshotJournal, type JournalEvent,
 } from "../src/journal.js";
 import { withWriterLock } from "../src/lock.js";
 import { Store } from "../src/store.js";
@@ -636,7 +636,6 @@ describe("D10 locking, snapshots and pages", () => {
     await withWriterLock(lock, async () => {
       openJournal(w.surface, "user");
       expect(settleJournal(w.surface, "user")).toBe(0);
-      expect(assertJournalReadable(w.surface, "user")).toBeUndefined();
       expect([...journalTxIds(w.surface, "user")]).toEqual([]);
       appendEvent(w.surface, "user", { verb: "install", name: "held", at: "2026-12-12T10:00:00.000Z" });
       expect(readJournalUnlocked(w.surface, "user").events.map((event) => event.name)).toEqual(["held"]);
@@ -730,20 +729,13 @@ describe("D10 locking, snapshots and pages", () => {
     }
   });
 
-  it("pages newest first with true totals and stable input order for equal instants", () => {
+  it("merges snapshots with true totals", () => {
     const list: JournalEvent[] = [
       legacyEvent("old", "2026-12-12T10:00:00.000Z"),
       legacyEvent("tieFirst", "2026-12-12T11:00:00.000Z"),
       legacyEvent("tieSecond", "2026-12-12T11:00:00.000Z"),
       legacyEvent("newest", "2026-12-12T12:00:00.000Z"),
     ];
-    const page = pageJournal(list, 2);
-    expect(page).toMatchObject({ total: 4, hasMore: true });
-    expect(page.events.map((event) => event.name)).toEqual(["newest", "tieFirst"]);
-    const all = pageJournal(list, Infinity);
-    expect(all).toMatchObject({ total: 4, hasMore: false });
-    expect(all.events.map((event) => event.name)).toEqual(["newest", "tieFirst", "tieSecond", "old"]);
-    expect(pageJournal(list).events).toHaveLength(4);
     const merged = mergeJournalSnapshots([
       { events: [list[3]!, list[1]!], total: 130, hasMore: true, truncated: 0 },
       { events: [list[2]!, list[0]!], total: 3, hasMore: false, truncated: 1 },

@@ -3,7 +3,7 @@ import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, op
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { Store, TreeTooLargeError, assertDigest, assertNoLink, assertTreeReadable, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, storePath, StoreError, treeDigest, writeAtomic, writePrivateAtomic, writePrivateCopy } from "../src/store.js";
+import { Store, TreeTooLargeError, assertDigest, assertNoLink, assertTreeReadable, canReplaceWithoutForce, listStore, readBlobAt, readMeta, readTree, readTreeRecordAt, storePath, StoreError, treeDigest, writeAtomic, writePrivateAtomic } from "../src/store.js";
 
 // A rename that cannot fail proves nothing. `vi.hoisted` keeps the flag and the read/digest counters
 // readable from the hoisted factories; every other export is the real module.
@@ -611,21 +611,6 @@ describe("Stage 1 store foundations (D1/D5/D6)", () => {
     symlinkSync(target, join(dir, "link.json"));
     expect(() => writePrivateAtomic(join(dir, "link.json"), "outside")).toThrow(/symlink/);
     expect(readFileSync(target, "utf8")).toBe("inside");
-    expect(() => writePrivateCopy(target, join(dir, "link.json"))).toThrow(/symlink/);
-    expect(readFileSync(target, "utf8")).toBe("inside");
-  });
-
-  it("writePrivateCopy copies bytes into a private 0600 file", () => {
-    const dir = mkdtempSync(join(tmpdir(), "private-copy-"));
-    const src = join(dir, "src.json");
-    writeFileSync(src, "original");
-    chmodSync(src, 0o644);
-    const dest = join(dir, "backup.json");
-    writePrivateAtomic(dest, "old", 0o644);
-    writePrivateCopy(src, dest);
-    expect(readFileSync(dest, "utf8")).toBe("original");
-    expect(statSync(dest).mode & 0o777).toBe(0o600);
-    expect(statSync(src).mode & 0o777).toBe(0o644);
   });
 
   it("canReplaceWithoutForce refuses an over-ceiling directory without force and allows it with force", () => {

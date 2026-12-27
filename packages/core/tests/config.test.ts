@@ -3,7 +3,6 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, existsSync, st
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, readConfigEntries, removeConfigEntry, renderConfigRemoval, renderConfigWrite, sameJson, writeConfigEntry } from "../src/config.js";
-import { writePrivateCopy } from "../src/store.js";
 
 const site = (format: "json" | "jsonc" | "toml", key = "mcpServers") => {
   const dir = mkdtempSync(join(tmpdir(), "cfg-"));
@@ -364,18 +363,6 @@ describe("Stage 1 config ownership and permissions (D5/D9)", () => {
     expect(readConfigEntries(s.value)).toEqual({ alpha: moved });
     expect(readFileSync(s.file, "utf8")).toContain("// keep");
     expect(readFileSync(s.file, "utf8")).toContain('"theme": "dark"');
-  });
-  it("refuses a symlink at a backup or staged slot without reading or changing its target", () => {
-    const s = site("json");
-    const target = join(s.dir, "outside.json");
-    writeFileSync(target, "outside bytes");
-    const slot = join(s.dir, "backup-slot.json");
-    symlinkSync(target, slot);
-    expect(() => writeConfigEntry(s.value, "files", entry, { absent: true })).not.toThrow();
-    // A private backup copy refuses both a symlinked source and a symlinked destination.
-    expect(() => writePrivateCopy(slot, join(s.dir, "new-backup.json"))).toThrow(/symlink/);
-    expect(() => writePrivateCopy(s.file, slot)).toThrow(/symlink/);
-    expect(readFileSync(target, "utf8")).toBe("outside bytes");
   });
   it("undo restores the previous bytes and exact permission bits", () => {
     const s = site("json");

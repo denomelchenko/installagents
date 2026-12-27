@@ -447,13 +447,6 @@ export function writePrivateAtomic(path: string, data: string | Uint8Array, mode
   }
 }
 
-/** Copy a readable regular file into a private slot (0600 unless a mode is given). */
-export function writePrivateCopy(src: string, dest: string, mode: number = 0o600): void {
-  assertNoLink(src, "a private copy source");
-  assertRegularFile(src, "copy source");
-  writePrivateAtomic(dest, readFileSync(src), mode);
-}
-
 
 /**
  * A durable write that either lands whole or leaves the previous file alone. Writing straight to the final

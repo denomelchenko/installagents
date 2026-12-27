@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
 import { canonical } from "../src/approval.js";
+import type { Adapter, Artifact, InstallTarget } from "../src/adapter.js";
 import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate, readRoots, recoverPendingUnderLock, remove, repair, updateArtifact, verify } from "../src/usecases.js";
 import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
 import { readJournal } from "../src/journal.js";
@@ -55,6 +56,45 @@ describe("installArtifact", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === "demo")).toBe(true);
+  });
+
+  // C2.6 guards in `transact`: a materialize that writes other bytes than its digest is refused at the
+  // staged check (usecases.ts "staged bytes do not match") and, once a slot passed it, at the written
+  // check after the rename ("written bytes do not match").
+  it("refuses staged bytes that a materialize corrupted, before any destination is written", async () => {
+    const w = world();
+    const codex = adapters.find((a) => a.id === "codex")!;
+    const corrupt = [{ ...codex, materialize: async (a: Artifact, t: InstallTarget) => {
+      const m = await codex.materialize(a, t);
+      writeFileSync(join(m.dest, "SKILL.md"), "corrupted");
+      return m;
+    } }];
+    const answer = await installArtifact(corrupt, { home: w.home, projectRoot: w.projectRoot }, "user", {
+      dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false,
+    });
+    expect(answer.code).not.toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("staged bytes do not match");
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+  });
+
+  it("refuses a slot whose written bytes changed after its staged check, and commits nothing", async () => {
+    const w = world();
+    const staged: string[] = [];
+    // Corrupt the first slot during the second materialize: it has passed the staged check by then.
+    const wrap = (a: Adapter): Adapter => ({ ...a, materialize: async (art, t) => {
+      const m = await a.materialize(art, t);
+      if (staged.length === 1) writeFileSync(join(staged[0]!, "SKILL.md"), "changed after the staged check");
+      staged.push(m.dest);
+      return m;
+    } });
+    const pair = ["codex", "claude-code"].map((id) => wrap(adapters.find((a) => a.id === id)!));
+    const answer = await installArtifact(pair, { home: w.home, projectRoot: w.projectRoot }, "user", {
+      dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false,
+    });
+    expect(staged).toHaveLength(2);
+    expect(answer.code).not.toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("cannot roll back transaction");
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
   });
 });
 
