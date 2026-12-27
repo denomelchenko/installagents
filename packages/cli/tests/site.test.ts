@@ -105,7 +105,7 @@ function treeInfo(dir: string) {
 
 function dirIdentity(dir: string) {
   const st = lstatSync(dir);
-  return { kind: "dir" as const, dev: st.dev, ino: st.ino, mode: st.mode };
+  return { kind: "dir" as const, dev: st.dev, ino: st.ino, mode: st.mode, birthtimeMs: st.birthtimeMs };
 }
 
 function markerDir(home: string): string {
@@ -1062,10 +1062,18 @@ describe("site", () => {
     mkdirSync(outL);
     writeFileSync(join(outL, "foreign.txt"), "foreign");
     const txL = nextTx();
-    writeMarkerFixture(w.home, markerOf(txL, outL, "prepared", { oldIdentity: oldL, stageDir: join(root, "absent-stage-" + txL), desired: treeInfo(source) }));
+    // Linux reuses the freed inode at once, so the recorded identity carries the foreign directory's inode.
+    const reusedIno = lstatSync(outL).ino;
+    writeMarkerFixture(w.home, markerOf(txL, outL, "prepared", { oldIdentity: { ...oldL, ino: reusedIno }, stageDir: join(root, "absent-stage-" + txL), desired: treeInfo(source) }));
     await expect(previewExport(w, join(root, "trigger-conflict"))).rejects.toThrow(/no longer matches the marker|keeping recovery evidence/);
     expect(markerFiles(w.home)).toEqual([txL + ".json"]);
     expect(readFileSync(join(outL, "foreign.txt"), "utf8")).toBe("foreign");
+    // Recovery compares the renamed backup, so the birth time must survive a rename.
+    const birthProbe = join(root, "birth-probe");
+    mkdirSync(birthProbe);
+    const birthBefore = lstatSync(birthProbe).birthtimeMs;
+    renameSync(birthProbe, birthProbe + "-moved");
+    expect(lstatSync(birthProbe + "-moved").birthtimeMs).toBe(birthBefore);
   }, 30000);
 
 

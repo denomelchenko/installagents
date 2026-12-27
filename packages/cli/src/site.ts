@@ -188,7 +188,7 @@ const OWNERSHIP_OWNED = "existing output verified as an installagents export and
 type RegistryEntry = { dev: number; ino: number; manifestDigest: string; entriesDigest: string };
 type MarkerPhase = "building" | "prepared" | "moving-old" | "placing-new" | "cleaning";
 interface CreatedParent { path: string; created: boolean }
-interface DirectoryIdentity { kind: "dir"; dev: number; ino: number; mode: number }
+interface DirectoryIdentity { kind: "dir"; dev: number; ino: number; mode: number; birthtimeMs?: number }
 interface Marker {
   txid: string;
   outDir: string;
@@ -768,7 +768,8 @@ function parseMarker(raw: unknown): Marker {
   if (oldRaw !== null) {
     const o = identity(oldRaw, "old");
     if (o.kind !== "dir" || typeof o.dev !== "number" || typeof o.ino !== "number" || typeof o.mode !== "number") throw new StoreError("an export marker has an invalid old identity");
-    oldIdentity = { kind: "dir", dev: o.dev, ino: o.ino, mode: o.mode };
+    if (o.birthtimeMs !== undefined && (typeof o.birthtimeMs !== "number" || !Number.isFinite(o.birthtimeMs))) throw new StoreError("an export marker has an invalid old identity");
+    oldIdentity = { kind: "dir", dev: o.dev, ino: o.ino, mode: o.mode, birthtimeMs: o.birthtimeMs as number | undefined };
   }
   const s = identity(m.stageIdentity, "stage");
   if (s.kind !== "dir" || typeof s.dev !== "number" || typeof s.ino !== "number" || typeof s.manifestDigest !== "string" || typeof s.entriesDigest !== "string") throw new StoreError("an export marker has an invalid stage identity");
@@ -801,8 +802,9 @@ function deleteMarker(deps: SiteDeps, marker: Marker): void {
   fsyncDir(exportsDirectory(deps));
 }
 
-function matchesIdentity(st: Stats, id: { dev: number; ino: number }): boolean {
-  return st.isDirectory() && !st.isSymbolicLink() && st.dev === id.dev && st.ino === id.ino;
+// Birth time tells a reused inode from the original directory.
+function matchesIdentity(st: Stats, id: { dev: number; ino: number; birthtimeMs?: number }): boolean {
+  return st.isDirectory() && !st.isSymbolicLink() && st.dev === id.dev && st.ino === id.ino && (id.birthtimeMs === undefined || st.birthtimeMs === id.birthtimeMs);
 }
 
 function outMatchesOld(st: Stats | null, marker: Marker): boolean {
@@ -1018,7 +1020,9 @@ function publishExport(deps: SiteDeps, plan: { preview: ExportPreview; build: Ex
   const backup = join(parent, "." + base + ".installagents-backup-" + txid);
   const oldStat = lstatOrNull(out);
   if (oldStat && (oldStat.isSymbolicLink() || !oldStat.isDirectory())) throw new StoreError("export output must be a real directory");
-  const oldIdentity: DirectoryIdentity | null = oldStat ? { kind: "dir", dev: oldStat.dev, ino: oldStat.ino, mode: oldStat.mode } : null;
+  // Some file systems report change time as birth time; rename would then fail every re-export.
+  const oldBirth = oldStat && oldStat.birthtimeMs !== oldStat.ctimeMs ? oldStat.birthtimeMs : undefined;
+  const oldIdentity: DirectoryIdentity | null = oldStat ? { kind: "dir", dev: oldStat.dev, ino: oldStat.ino, mode: oldStat.mode, birthtimeMs: oldBirth } : null;
   const marker: Marker = {
     txid,
     outDir: out,
