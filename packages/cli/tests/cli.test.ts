@@ -3688,3 +3688,16 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     expect(existsSync(projectWriter)).toBe(false);
   });
 });
+
+describe("--help and --version (D-214)", () => {
+  it.each([["--help"], ["install", "--help"]])("prints usage and exits 0 for %s %s", async (...argv) => {
+    const w = world();
+    expect(await main(argv.filter(Boolean) as string[], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toMatch(/^usage: /);
+  });
+  it("prints the package version and exits 0, with no HOME too", async () => {
+    const w = world();
+    expect(await main(["--version"], { ...deps(w), home: "" })).toBe(EXIT.clean);
+    expect(w.lines).toEqual([JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version]);
+  });
+});

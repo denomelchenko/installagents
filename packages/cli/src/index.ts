@@ -30,6 +30,8 @@ function named(error: unknown): error is Error {
   return isNamedError(error);
 }
 
+const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove, repair and prune take one root, so --scope all is refused there";
+
 type Plan = PlanInfo;
 
 /** D3 full preview: every field a person confirms, then the digest bound to that plan. */
@@ -696,7 +698,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       }
     }
     default:
-      deps.out("usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove, repair and prune take one root, so --scope all is refused there");
+      deps.out(USAGE);
       return EXIT.needsHuman;
   }
   } catch (error) {
@@ -714,6 +716,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
  * still exits 1 with its stack instead of being dressed as a refusal (S1.9).
  */
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
+  // D-214: --help and --version answer before HOME is read, so they work without a hub.
+  if (argv.includes("--help")) {
+    deps.out(USAGE);
+    return EXIT.clean;
+  }
+  if (argv[0] === "--version") {
+    // src/ and dist/ sit at the same depth below package.json.
+    deps.out((JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")) as { version: string }).version);
+    return EXIT.clean;
+  }
   // D-101: with HOME unset every verb read an empty hub and answered clean — `list` said nothing was
   // installed, `verify` said nothing was wrong. The state lives under HOME, so a missing one is a
   // sentence and exit 5, not an empty answer.
