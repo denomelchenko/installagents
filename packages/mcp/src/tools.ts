@@ -84,6 +84,15 @@ export function createHubTools(deps: HubDeps) {
   };
   const journalRefusal = (scope: Scope, name: string, targets: readonly string[]): Promise<unknown> =>
     appendEventLocked(surface, scope, { verb: "refusal", name, targets: [...targets] });
+  // Only the between-roots cancels use this: an unrecordable refusal must not replace the report of what changed.
+  const journalCancelled = async (roots: readonly { scope: Scope; plan: { targets: readonly string[] } }[], name: string): Promise<string[]> => {
+    try {
+      for (const r of roots) await journalRefusal(r.scope, name, r.plan.targets);
+      return [];
+    } catch (error) {
+      return [`the refusal could not be recorded: ${error instanceof Error ? error.message : String(error)}`];
+    }
+  };
   const stateDir = (scope: Scope): string => stateRoot(surface, scope);
   const scopes = (scope: Scope | "all"): readonly Scope[] => (scope === "all" ? ["user", "project"] : [scope]);
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
@@ -369,9 +378,9 @@ export function createHubTools(deps: HubDeps) {
           // Checked between roots: a cancel after one root was removed stops the rest, and says so.
           if (signal?.aborted) {
             const pending = planned.slice(i).map((p) => p.scope);
-            for (const p of planned.slice(i)) await journalRefusal(p.scope, name, p.plan.targets);
+            const refusal = await journalCancelled(planned.slice(i), name);
             const line = cancelledLine(completed, pending);
-            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(completed.length ? { partial: true } : {}) }, lines: [...lines, line] };
+            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(completed.length ? { partial: true } : { needsConfirmation: true, approval: "cancelled" }) }, lines: [...lines, ...refusal, line] };
           }
           const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked.length ? { targets: asked } : {}) }));
           lines.push(...decision.lines);
@@ -608,9 +617,9 @@ export function createHubTools(deps: HubDeps) {
           if (signal?.aborted) {
             const changed = completed.filter((c) => !c.unchanged).map((c) => c.scope);
             const pending = planned.slice(i).map((p) => p.scope);
-            for (const p of planned.slice(i)) if (!p.unchanged) await journalRefusal(p.scope, name, p.plan.targets);
+            const refusal = await journalCancelled(planned.slice(i).filter((p) => !p.unchanged), name);
             const line = cancelledLine(changed, pending);
-            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(changed.length ? { partial: true } : {}) }, lines: [...lines, line] };
+            return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(changed.length ? { partial: true } : { needsConfirmation: true, approval: "cancelled" }) }, lines: [...lines, ...refusal, line] };
           }
           const decision = await safe(() => updateArtifact(adapters, surface, scope, { name, ...(requested !== undefined ? { targets: requested } : {}), approved: true, force: false, expectedPlanDigest: digestFor.get(scope)! }));
           lines.push(...decision.lines);

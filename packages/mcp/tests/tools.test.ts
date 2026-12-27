@@ -2500,4 +2500,61 @@ describe("cancel after the person approved", () => {
     expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
     expect(journalOf(w.projectRoot).some((e) => e.verb === "refusal" && e.name === w.name && e.scope === "project")).toBe(true);
   });
+
+  it("keeps the between-roots answer when the second root's journal cannot take the refusal", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    // An unreadable journal in the second root: a directory where its file belongs.
+    rmSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    mkdirSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    const answer = await hub.call("hub_remove", { name: w.name }, abortOnRead(3));
+    const line = `OS approval was cancelled; user already changed, project not changed`;
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ error: line, completed: ["user"], pending: ["project"], partial: true });
+    expect(answer.lines.at(-2)).toMatch(/^the refusal could not be recorded: /);
+    expect(answer.lines.at(-1)).toBe(line);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("keeps the hub_update between-roots answer when the second root's journal cannot take the refusal", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    rmSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    mkdirSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    const answer = await hub.call("hub_update", { name: w.name }, abortOnRead(3));
+    const line = `OS approval was cancelled; user already changed, project not changed`;
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ error: line, completed: [expect.objectContaining({ scope: "user" })], pending: ["project"], partial: true });
+    expect(answer.lines.at(-2)).toMatch(/^the refusal could not be recorded: /);
+    expect(answer.lines.at(-1)).toBe(line);
+    expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# changed");
+    expect(readFileSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("answers a cancel before the first root as a cancelled approval when the refusal cannot be recorded", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const cliDeps = { home: w.home, projectRoot: w.projectRoot, out: () => {}, approveOs: approveAll };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], cliDeps)).toBe(EXIT.clean);
+    rmSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    mkdirSync(join(w.projectRoot, ".installagents", "journal.jsonl"));
+    const answer = await hub.call("hub_remove", { name: w.name }, abortOnRead(2));
+    const line = `OS approval was cancelled; no new changes were applied`;
+    expect(answer.ok).toBe(false);
+    expect(answer.data).toMatchObject({ error: line, needsConfirmation: true, approval: "cancelled", completed: [], pending: ["user", "project"] });
+    expect(answer.data).not.toHaveProperty("partial");
+    expect(answer.lines.at(-2)).toMatch(/^the refusal could not be recorded: /);
+    expect(answer.lines.at(-1)).toBe(line);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
 });
