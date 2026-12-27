@@ -6,7 +6,7 @@ plan: export all to $FIXTURE/export-replace-preview/site
   404.html (48858 bytes)
   catalog.html (49096 bytes)
   catalog.json (3 bytes)
-  index.html (50686 bytes)
+  index.html (50707 bytes)
   installed.html (48960 bytes)
   llms.txt (47 bytes)
   robots.txt (47 bytes)

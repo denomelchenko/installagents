@@ -100,10 +100,10 @@ The page that answers what this is and where to start, in one viewport. The hero
 | `OV-04` | Hero, state line when every count is zero | `0 artifacts, 0 harnesses, 0 drifted` | 60 | 35 | 6 |
 | `OV-05` | Hero, one primary button | `Catalog` | 24 | 7 | 1 |
 | `OV-06` | Section 2, h2 over the axis definitions | `The four axes` | 60 | 13 | 3 |
-| `OV-07` | Section 2, definition of the format axis | `Is this a valid artifact of its kind? Evidence: the validator's exit code and its output.` | 160 | 89 | 16 |
-| `OV-08` | Section 2, definition of the provenance axis | `Where did these bytes come from, and under which licence? Evidence: the source reference, the revision and the licence.` | 160 | 119 | 19 |
-| `OV-09` | Section 2, definition of the scanned axis | `Did exactly these bytes go through an external scanner, and when? Evidence: the scanner and the digest of what it scanned.` | 160 | 122 | 21 |
-| `OV-10` | Section 2, definition of the signed axis | `Did the source attest this revision? Evidence: an attestation the source itself published.` | 160 | 90 | 13 |
+| `OV-07` | Section 2, definition of the format axis | `Is this a valid artifact of its kind? Evidence: whether manifest.json or SKILL.md frontmatter parsed.` | 160 | 101 | 15 |
+| `OV-08` | Section 2, definition of the provenance axis | `Where did these bytes come from, and under which licence? Evidence: the source path and the declared licence.` | 160 | 109 | 18 |
+| `OV-09` | Section 2, definition of the scanned axis | `Did exactly these bytes go through an external scanner, and when? The hub runs no scanner: every artifact reads not scanned.` | 160 | 124 | 21 |
+| `OV-10` | Section 2, definition of the signed axis | `Did the source attest this revision? The hub reads no attestation yet: every artifact reads no attestation.` | 160 | 107 | 17 |
 | `OV-11` | Section 3, h2 over the three destination links | `Where to go next` | 60 | 16 | 4 |
 | `OV-12` | Section 3, one line under the Catalog link | `Everything the hub knows, with the four trust axes on every row.` | 120 | 64 | 12 |
 | `OV-13` | Section 3, one line under the Installed matrix link | `What is installed on this machine, where it landed, and what drifted.` | 120 | 69 | 12 |
@@ -236,7 +236,7 @@ The page a reader lands on with one artifact in mind, and the page an agent fetc
 | --- | --- |
 | Drift | the notice word `AR-15`, the sentence `AR-16`, and the link `AR-12`, above the handoff block |
 | Missing | the notice word `AR-17`, the sentence `AR-18`, and the link `AR-12`, in the same shape |
-| Failed format | the format axis in its failed state from section 7 of this deck; the handoff block stays, because the product does not gate installation on its own validator |
+| Failed format | the format axis in its failed state from section 7 of this deck; the handoff block stays, because the product does not gate installation on its own format check |
 | Foreign | no handoff block and no command at all; the single line `AR-19` instead |
 
 **No copy button.** The command line is selectable in one click by CSS, and there is no button beside it, because a button without a script cannot copy and a control that cannot act is a lie. The same rule leaves the doctor page without a repair button.

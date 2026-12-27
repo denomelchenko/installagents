@@ -558,7 +558,7 @@ States on this page:
 - **Missing**: the same notice shape with the word `missing` and the sentence `The recorded file is
   no longer in the target.`
 - **Failed format**: the format axis renders its failed state (section 9.4) and the handoff block
-  stays visible, because the product does not gate installation on its own validator.
+  stays visible, because the product does not gate installation on its own format check.
 - **Foreign**: no handoff block and no install command at all. Instead one line: `This artifact was
   installed outside this hub, so the hub does not manage it.` Offering an install command for a file
   the hub will not overwrite is the worst kind of lie on this surface.
@@ -756,6 +756,8 @@ signed, always as separate elements, never combined.
 | Provenance | Where did these bytes come from, and under what licence? | source kind and reference, the full revision, the integrity value, the licence as declared by that revision, or the explicit status `license: unknown` |
 | Scanned | Was exactly these bytes through an external scanner, and when? | scanner name and version, the digest of the scanned input tree, start and finish times, findings, the report digest |
 | Signed | Did the source attest this revision? | a verification result for an attestation the source itself published |
+
+Today the hub measures only the parse, the source and the licence. The format, scanned and signed axes show their target evidence above only once a validator, a scanner and an attestation check exist.
 
 Two hard limits, both from the proposal, section 5.1 and 5.3, both visible on the page:
 

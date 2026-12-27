@@ -319,7 +319,7 @@ const AXIS_GROUPS = [
   },
   {
     title: "Failed: the format and scan axes",
-    note: "A failed axis is filled in the signal colour, and its state word is the same colour. The rest of the page renders normally: the handoff block stays visible, because the product does not gate installation on its own validator.",
+    note: "A failed axis is filled in the signal colour, and its state word is the same colour. The rest of the page renders normally: the handoff block stays visible, because the product does not gate installation on its own format check.",
     axes: [
       axis("Format", "unreadable", "JSON parse error at line 12: expected a comma after the description field", "failed"),
       axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),

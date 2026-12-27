@@ -98,10 +98,10 @@ export function overviewPage(rows: MatrixRow[], mode: Mode = "served", includeJo
   const stateLine = `${counted(artifacts, "artifact", "artifacts")}, ${counted(harnesses, "harness", "harnesses")}, ${drifted} drifted`;
 
   const explainer = [
-    { name: "Format", text: "Is this a valid artifact of its kind? Evidence: the validator's exit code and its output." },
-    { name: "Provenance", text: "Where did these bytes come from, and under which licence? Evidence: the source reference, the revision and the licence." },
-    { name: "Scanned", text: "Did exactly these bytes go through an external scanner, and when? Evidence: the scanner and the digest of what it scanned." },
-    { name: "Signed", text: "Did the source attest this revision? Evidence: an attestation the source itself published." },
+    { name: "Format", text: "Is this a valid artifact of its kind? Evidence: whether manifest.json or SKILL.md frontmatter parsed." },
+    { name: "Provenance", text: "Where did these bytes come from, and under which licence? Evidence: the source path and the declared licence." },
+    { name: "Scanned", text: "Did exactly these bytes go through an external scanner, and when? The hub runs no scanner: every artifact reads not scanned." },
+    { name: "Signed", text: "Did the source attest this revision? The hub reads no attestation yet: every artifact reads no attestation." },
   ]
     .map(
       (axis) => `<div class="axis">

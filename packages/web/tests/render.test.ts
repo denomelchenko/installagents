@@ -29,6 +29,10 @@ describe("render", () => {
     expect(installedPage([row])).not.toContain("<script");
     expect(overviewPage([row])).toContain("drifted");
   });
+  // D-215: the overview must not claim a validator run or a revision check the code does not make.
+  it("claims only the evidence the pages carry (D-215)", () => {
+    expect(overviewPage([])).not.toMatch(/validator|the revision and the licence/);
+  });
   // D-39: a deleted recorded file is a row the doctor page lists, so the hero has to count it —
   // otherwise the first number a reader sees points at a page that disagrees with it.
   it("counts a missing row in the hero, as the doctor page lists it", () => {
