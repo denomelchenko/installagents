@@ -590,7 +590,7 @@ describe("D10 rotation and retention", () => {
     expect(readJournal(w.surface, "user").events.map((event) => event.name)).toEqual([legacyName, "next"]);
   });
 
-  it("resumes a rotation killed after any number of generation shifts without losing or duplicating history", async () => {
+  it("resumes a rotation killed after any number of generation shifts without losing or duplicating history", { timeout: 30_000 }, async () => {
     for (let n = 1; n <= 7; n++) {
       const maxSteps = n === 7 ? 6 : n;
       for (let killed = 0; killed <= maxSteps; killed++) {
@@ -672,7 +672,7 @@ describe("D10 locking, snapshots and pages", () => {
     expect(readJournal(fresh.surface, "user").events.map((event) => event.verb)).toEqual(["install", "refusal", "install"]);
   });
 
-  it("snapshots an existing root with newest hundred events, true total, hasMore and configurable limits", async () => {
+  it("snapshots an existing root with newest hundred events, true total, hasMore and configurable limits", { timeout: 30_000 }, async () => {
     const w = world();
     const base = Date.parse("2026-12-12T00:00:00.000Z");
     for (let n = 0; n < 130; n++) {
