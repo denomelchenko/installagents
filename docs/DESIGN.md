@@ -712,8 +712,13 @@ stored grant.
   zenity is unavailable, cannot launch or fails to start its toolkit, with the same fixed title
   and `Cancel` as the default. Any other platform
   has no dialog and fails closed. Providers use absolute binary paths, pass each value as one argv
-  item, use no shell, and have no environment variable bypass. The timeout is 120 seconds; the
-  outer process kill fires slightly later.
+  item, use no shell, and have no environment variable bypass. The CLI timeout is 120 seconds and
+  the MCP server's is 50 seconds (`MCP_APPROVAL_TIMEOUT_MS`), under the 60-second tool timeout Codex
+  documents by default; the outer process kill fires slightly later. A client cancel or closed input
+  aborts the request: an approval that arrives after the abort applies nothing, the open dialog is
+  killed, and the call answers `cancelled`, checked again before each write and between roots of
+  `hub_update` and `hub_remove`. Residual: an abort that arrives inside a write's `transact` does
+  not stop that write.
 - **Denied cases fail closed.** Cancelled, timed out, unavailable (no graphical dialog or
   unsupported platform) and failed dialogs all fail closed: the CLI prints one sentence and exits
   `5`; MCP returns `needsConfirmation` with the preview, plan and approval reason. A denial

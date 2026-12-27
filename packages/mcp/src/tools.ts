@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type McpServer, type Metadata } from "../../core/src/manifest.js";
 import { canonicalPath, stateRoot, type Surface } from "../../core/src/state.js";
-import { canonical, launchEntry, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { canonical, launchEntry, runOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
@@ -45,6 +45,9 @@ export const TOOLS: ToolSpec[] = [
 
 type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
+/** How long the MCP dialog waits. A client may stop waiting at its own timeout (D-206); CLI keeps 120 s. */
+export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
+const CANCELLED_LINE = osDeniedLine({ approved: false, reason: "cancelled" });
 
 /** The sentence a refused OS dialog answers with; every reason fails closed and applies no new changes. */
 function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
@@ -83,13 +86,17 @@ export function createHubTools(deps: HubDeps) {
   // A3.3 §1: the surface every use case below answers from, filled once. A tool call has nothing else
   // to say who wrote the line, so `by` is set here and the journal records `mcp` for every verb.
   const surface: Surface = { home: deps.home, projectRoot: deps.projectRoot, by: "mcp" };
-  const approveOs = deps.approveOs ?? requestOsApproval;
-  const askOs = async (request: OsApprovalRequest): Promise<OsApprovalDecision> => {
+  const approveOs = deps.approveOs ?? ((request: OsApprovalRequest, signal?: AbortSignal) => runOsApproval(request, { timeoutMs: MCP_APPROVAL_TIMEOUT_MS, signal }));
+  // A client that stopped waiting (its cancel, or its stdin closed) must not get a write: an approval
+  // that arrives after the abort is answered as cancelled.
+  const askOs = async (request: OsApprovalRequest, signal?: AbortSignal): Promise<OsApprovalDecision> => {
+    let verdict: OsApprovalDecision;
     try {
-      return await approveOs(request);
+      verdict = await approveOs(request, signal);
     } catch {
-      return { approved: false, reason: "error" };
+      verdict = { approved: false, reason: "error" };
     }
+    return signal?.aborted ? { approved: false, reason: "cancelled" } : verdict;
   };
   const journalRefusal = (scope: Scope, name: string, targets: readonly string[]): Promise<unknown> =>
     appendEventLocked(surface, scope, { verb: "refusal", name, targets: [...targets] });
@@ -167,7 +174,7 @@ export function createHubTools(deps: HubDeps) {
     }
   }
 
-  async function run(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  async function run(name: ToolName, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const lines: string[] = [];
     // Writes are authorised only by the native OS dialog asked at call time. A wire argument is
     // never approval, and force is never taken from the call.
@@ -248,7 +255,7 @@ export function createHubTools(deps: HubDeps) {
         if (planDecision.code !== EXIT.clean || !plan) {
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `install exited ${planDecision.code}` }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir), true, planned.server));
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(dir), true, planned.server), signal);
         if (!verdict.approved) {
           await journalRefusal(scope, name, ids);
           // S1.5: keep the launch in the preview, with env values reduced to byte lengths.
@@ -278,6 +285,7 @@ export function createHubTools(deps: HubDeps) {
             lines: [PLAN_CHANGED],
           };
         }
+        if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope }, lines: [CANCELLED_LINE] };
         const decision = await safe(() => fresh.server
           ? installServer(adapters, surface, scope, { name, dir, server: fresh.server, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest })
           : installArtifact(adapters, surface, scope, { dir, name, targets: ids, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
@@ -325,7 +333,7 @@ export function createHubTools(deps: HubDeps) {
               `scope ${p.scope} destinations: ${p.plan.destinations.join(", ") || "none"}`,
             ]),
           ],
-        });
+        }, signal);
         if (!verdict.approved) {
           for (const p of planned) await journalRefusal(p.scope, name, p.plan.targets);
           return {
@@ -370,6 +378,8 @@ export function createHubTools(deps: HubDeps) {
         const completed: Scope[] = [];
         for (let i = 0; i < planned.length; i++) {
           const scope = planned[i]!.scope;
+          // Checked between roots: a cancel after one root was removed stops the rest, and says so.
+          if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { error: CANCELLED_LINE, name, scope, completed, pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}) }, lines: [...lines, CANCELLED_LINE] };
           const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked.length ? { targets: asked } : {}) }));
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean) {
@@ -405,7 +415,7 @@ export function createHubTools(deps: HubDeps) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), true, planDecision.server));
+        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), true, planDecision.server), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
@@ -427,6 +437,7 @@ export function createHubTools(deps: HubDeps) {
             lines: [PLAN_CHANGED],
           };
         }
+        if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { needsConfirmation: true, reason: "not-confirmed", approval: "cancelled", name, scope: target.scope }, lines: [CANCELLED_LINE] };
         const decision = await safe(() => repair(adapters, surface, target.scope, { name, approved: true, force: false, expectedPlanDigest: plan.planDigest }));
         lines.push(...decision.lines);
         return decision.code === EXIT.clean
@@ -514,7 +525,7 @@ export function createHubTools(deps: HubDeps) {
               ...(osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref), false).detail ?? []).map((line) => `scope ${m.scope} ${line}`),
             ]),
           ],
-        });
+        }, signal);
         if (!verdict.approved) {
           for (const m of moving) await journalRefusal(m.scope, name, m.plan.targets);
           return {
@@ -597,6 +608,8 @@ export function createHubTools(deps: HubDeps) {
             doneFrom.push(done.from); doneTo.push(done.to); flags.push(true);
             continue;
           }
+          // Checked between roots, as in hub_remove: an unchanged root above was not written.
+          if (signal?.aborted) return { ok: false, exit: EXIT.needsHuman, data: { error: CANCELLED_LINE, name, scope, completed, pending: planned.slice(i).map((p) => p.scope), ...(completed.length ? { partial: true } : {}) }, lines: [...lines, CANCELLED_LINE] };
           const decision = await safe(() => updateArtifact(adapters, surface, scope, { name, ...(requested !== undefined ? { targets: requested } : {}), approved: true, force: false, expectedPlanDigest: digestFor.get(scope)! }));
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean || !decision.update) {
@@ -667,9 +680,9 @@ export function createHubTools(deps: HubDeps) {
    * or a blocked directory reached the client as a protocol error it could not read as data
    * (finding 11).
    */
-  async function call(name: ToolName, args: Record<string, unknown> = {}): Promise<ToolResult> {
+  async function call(name: ToolName, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ToolResult> {
     try {
-      return await run(name, args);
+      return await run(name, args, signal);
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const errorText = code ? `${code}: ${(error as Error).message}` : error instanceof Error ? error.message : String(error);

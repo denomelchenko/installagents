@@ -370,3 +370,59 @@ describe("mcp stdio protocol errors", () => {
     await transport.close();
   });
 });
+
+describe("mcp stdio cancellation", () => {
+  const skillDir = (): { home: string; projectRoot: string; skill: string; installed: string } => {
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    return { home, projectRoot: mkdtempSync(join(tmpdir(), "proj-")), skill, installed: join(home, ".claude/skills", basename(skill)) };
+  };
+
+  it("applies nothing when the client cancels while the dialog is open", async () => {
+    const { home, projectRoot, skill, installed } = skillDir();
+    const caller = new AbortController();
+    let shown = false;
+    // The approval arrives after the client cancelled: the request signal must already be aborted.
+    const approveOs: OsApprover = () => new Promise((resolve) => {
+      shown = true;
+      caller.abort();
+      setTimeout(() => resolve({ approved: true }), 50);
+    });
+    const server = createMcpServer({ home, projectRoot, approveOs });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+
+    await expect(client.callTool({ name: "hub_install", arguments: { path: skill, target: "claude-code" } }, undefined, { signal: caller.signal })).rejects.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(shown).toBe(true);
+    expect(existsSync(installed)).toBe(false);
+    await client.close();
+  });
+
+  it("cancels the request when the client closes its input", async () => {
+    const { home, projectRoot, skill, installed } = skillDir();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    output.resume();
+    let shown = false;
+    const approveOs: OsApprover = async () => {
+      shown = true;
+      input.end();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return { approved: true };
+    };
+    const transport = new StdioServerTransport(input, output);
+    await runStdio({ home, projectRoot, approveOs }, transport, input);
+    input.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "hub_install", arguments: { path: skill, target: "claude-code" } } })}\n`);
+    for (let waited = 0; !shown; waited += 5) {
+      if (waited > 2000) throw new Error("the approval was not asked within 2s");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(existsSync(installed)).toBe(false);
+    await transport.close();
+  });
+});

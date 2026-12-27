@@ -225,8 +225,10 @@ changed or a previously unchanged root no longer matches. `hub_repair` never for
 | anything else | no dialog, fails closed |
 
 The providers use absolute binary paths, pass every value as one argv item, use no shell, and have
-no environment variable bypass. The timeout is 120 seconds; the outer process kill fires slightly
-later. Cancelled, timed out, unavailable (no graphical dialog or unsupported platform) and failed
+no environment variable bypass. The CLI waits 120 seconds; the MCP server waits 50 seconds
+(`MCP_APPROVAL_TIMEOUT_MS`), under the 60-second tool timeout Codex documents by default. An MCP
+call the client cancels, or whose input closes, is cancelled: an approval that arrives after that
+applies nothing, and an open dialog is closed. Cancelled, timed out, unavailable (no graphical dialog or unsupported platform) and failed
 dialogs all fail closed: the CLI prints one sentence and exits `5`, MCP records a refusal
 journal entry and returns `needsConfirmation` with the preview, plan and approval reason. A
 denial applies no new changes to installed targets, lock, state or store content and appends no

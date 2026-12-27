@@ -10,7 +10,7 @@ import { canonical, runOsApproval } from "../../core/src/approval.js";
 import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
 import { unlockBreakPath, unlockCommand, WRITER } from "../../core/src/lock.js";
 import { parseManifest } from "../../core/src/manifest.js";
-import { createHubTools, TOOLS } from "../src/tools.js";
+import { createHubTools, MCP_APPROVAL_TIMEOUT_MS, TOOLS } from "../src/tools.js";
 import { planDigest, updateArtifact } from "../../core/src/usecases.js";
 
 const approveAll: OsApprover = async () => ({ approved: true });
@@ -106,6 +106,19 @@ describe("mcp tools", () => {
     expect(os.requests).toHaveLength(1);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
     expect(readFileSync(legacyPath, "utf8")).toBe(legacy);
+  });
+
+  it("applies nothing when the client aborts before the person approves", async () => {
+    const w = world();
+    const abort = new AbortController();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: async () => { abort.abort(); return { approved: true }; } });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "claude-code" }, abort.signal);
+    expect(answer.ok).toBe(false);
+    expect(existsSync(join(w.home, ".claude/skills", w.name))).toBe(false);
+  });
+
+  it("keeps the MCP approval dialog shorter than a typical client tool timeout", () => {
+    expect(MCP_APPROVAL_TIMEOUT_MS).toBeLessThan(60_000);
   });
 
   // The same directory can be both roots (`projectRoot: process.cwd()` with `home` set to it), and

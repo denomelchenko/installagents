@@ -32,7 +32,7 @@ const ANNOTATIONS = {
 } as const;
 
 /** One server, nine tools, stdio transport. Logic lives in tools.ts (tested). */
-export function createMcpServer(deps: McpDeps): McpServer {
+export function createMcpServer(deps: McpDeps, clientGone: AbortSignal = new AbortController().signal): McpServer {
   const hub = createHubTools(deps);
   const server = new McpServer({ name: "installagents", version: "0.1.0" });
   for (const tool of TOOLS) {
@@ -41,8 +41,9 @@ export function createMcpServer(deps: McpDeps): McpServer {
       description: tool.description,
       inputSchema,
       annotations: ANNOTATIONS[tool.name],
-    }, async (args: Record<string, unknown>) => {
-      const result = await hub.call(tool.name, args);
+    }, async (args: Record<string, unknown>, extra) => {
+      // The request stops when the client cancels it or its input closes (the SDK does not do the second).
+      const result = await hub.call(tool.name, args, AbortSignal.any([extra.signal, clientGone]));
       return {
         content: [{ type: "text" as const, text: JSON.stringify({ ok: result.ok, exit: result.exit, data: result.data, lines: result.lines }, null, 2) }],
         isError: !result.ok,
@@ -54,9 +55,13 @@ export function createMcpServer(deps: McpDeps): McpServer {
 
 // The transport is a parameter so a test can drive the real one over pipes, which is the only place
 // the defect below can be seen: a linked in-memory pair never parses a line.
-export async function runStdio(deps: McpDeps, transport: StdioServerTransport = new StdioServerTransport()): Promise<void> {
+export async function runStdio(deps: McpDeps, transport: StdioServerTransport = new StdioServerTransport(), input: NodeJS.ReadableStream = process.stdin): Promise<void> {
   handleProtocolErrors(transport);
-  await createMcpServer(deps).connect(transport);
+  const gone = new AbortController();
+  const leave = (): void => gone.abort();
+  input.once("end", leave);
+  input.once("close", leave);
+  await createMcpServer(deps, gone.signal).connect(transport);
 }
 
 /**

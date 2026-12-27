@@ -421,3 +421,30 @@ describe("runOsApproval", () => {
     expect(withOptions).toBeTypeOf("function");
   });
 });
+
+describe("runOsApproval cancellation", () => {
+  it("hands the signal to the dialog run and answers cancelled once it aborts", async () => {
+    const abort = new AbortController();
+    let seen: AbortSignal | undefined;
+    const decision = await runOsApproval(approval, {
+      platform: "darwin",
+      signal: abort.signal,
+      run: async (_command, _args, _timeoutMs, signal) => {
+        seen = signal;
+        abort.abort();
+        return { code: 0, stdout: "Approve" };
+      },
+    });
+    expect(seen).toBe(abort.signal);
+    expect(decision).toEqual({ approved: false, reason: "cancelled" });
+  });
+
+  it("never starts a dialog for a request that is already cancelled", async () => {
+    const abort = new AbortController();
+    abort.abort();
+    let shown = 0;
+    const decision = await runOsApproval(approval, { platform: "darwin", signal: abort.signal, run: async () => { shown += 1; return { code: 0, stdout: "Approve" }; } });
+    expect(decision).toEqual({ approved: false, reason: "cancelled" });
+    expect(shown).toBe(0);
+  });
+});

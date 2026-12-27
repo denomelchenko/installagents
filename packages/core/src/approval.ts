@@ -32,7 +32,8 @@ export type OsApprovalDecision =
   | { approved: true }
   | { approved: false; reason: ApprovalReason; detail?: string };
 
-export type OsApprover = (request: OsApprovalRequest) => Promise<OsApprovalDecision>;
+/** `signal` aborts when the caller stops waiting; a dialog still open then is closed. */
+export type OsApprover = (request: OsApprovalRequest, signal?: AbortSignal) => Promise<OsApprovalDecision>;
 
 export interface OsCommandResult {
   code: number | null;
@@ -42,12 +43,13 @@ export interface OsCommandResult {
   detail?: string;
 }
 
-export type OsCommandRunner = (command: string, args: readonly string[], timeoutMs: number) => Promise<OsCommandResult>;
+export type OsCommandRunner = (command: string, args: readonly string[], timeoutMs: number, signal?: AbortSignal) => Promise<OsCommandResult>;
 
 export interface OsApprovalOptions {
   platform?: NodeJS.Platform;
   run?: OsCommandRunner;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -149,7 +151,7 @@ export function osDialogCommand(platform: NodeJS.Platform, text: string, timeout
   return [];
 }
 
-const defaultRun: OsCommandRunner = (command, args, timeoutMs) => new Promise((done) => {
+const defaultRun: OsCommandRunner = (command, args, timeoutMs, signal) => new Promise((done) => {
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, [...args], { stdio: ["ignore", "pipe", "ignore"], shell: false, windowsHide: true });
@@ -163,9 +165,12 @@ const defaultRun: OsCommandRunner = (command, args, timeoutMs) => new Promise((d
   let caseTimer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
   let finalTimer: ReturnType<typeof setTimeout> | undefined;
+  // A dialog nobody waits for must not stay open: the caller's abort kills the child.
+  const onAbort = (): void => { try { child.kill("SIGKILL"); } catch { /* already gone */ } };
   const finish = (result: OsCommandResult): void => {
     if (settled) return;
     settled = true;
+    signal?.removeEventListener("abort", onAbort);
     clearTimeout(caseTimer);
     clearTimeout(killTimer);
     clearTimeout(finalTimer);
@@ -178,6 +183,7 @@ const defaultRun: OsCommandRunner = (command, args, timeoutMs) => new Promise((d
     finish({ code: null, stdout, unavailable: error.code === "ENOENT", detail: error.code ?? error.message });
   });
   child.once("close", (code) => finish({ code, stdout, ...(timedOut ? { timedOut: true } : {}) }));
+  signal?.addEventListener("abort", onAbort, { once: true });
   caseTimer = setTimeout(() => {
     timedOut = true;
     try { child.kill("SIGTERM"); } catch { /* already gone */ }
@@ -224,13 +230,16 @@ export async function runOsApproval(request: OsApprovalRequest, options: OsAppro
   }
   let unavailableDetail: string | undefined;
   let failedDetail: string | undefined;
+  const cancelled: OsApprovalDecision = { approved: false, reason: "cancelled" };
   for (const command of commands) {
+    if (options.signal?.aborted) return cancelled;
     let result: OsCommandResult;
     try {
-      result = await run(command.command, command.args, timeoutMs);
+      result = await run(command.command, command.args, timeoutMs, options.signal);
     } catch (error) {
       return { approved: false, reason: "error", detail: (error as Error).message };
     }
+    if (options.signal?.aborted) return cancelled;
     if (result.unavailable) {
       unavailableDetail ??= result.detail;
       continue;
