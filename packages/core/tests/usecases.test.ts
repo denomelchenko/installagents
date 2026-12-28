@@ -2116,6 +2116,31 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
   });
 
+  // D-228 follow-up: a whole-tree read that fails must not block a removal the normal read can finish.
+  it.skipIf(process.getuid?.() === 0)("removes a killed update when an unreadable cache sits in the target", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const target = join(w.home, ".agents", "skills", "demo");
+    const spellings = [target, join(canonicalPath(w.home), ".agents", "skills", "demo")];
+    const crashed = await runCrash({ surface, scope: "user", mode: "update", request: { name: "demo", approved: true, force: false }, killRenameTo: spellings });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    unlockWriterLock(lockAt(w, "user"), { scope: "user" });
+    const cache = join(target, "__pycache__", "x.pyc");
+    mkdirSync(dirname(cache));
+    writeFileSync(cache, "bytes");
+    chmodSync(cache, 0o000);
+    try {
+      const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+      expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    } finally {
+      if (existsSync(cache)) chmodSync(cache, 0o600);
+    }
+  });
+
   it("recovers a SIGKILL mid-cutover only after operator unlock and rolls back the replaced copy", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };

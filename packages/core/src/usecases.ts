@@ -986,7 +986,9 @@ function hashPath(path: string, recorded?: string | null): PathInfo {
   if (k.kind === "symlink") return { present: true, kind: "symlink", digest: sha256Hex(readlinkSync(path)) };
   if (k.kind === "dir") {
     const digest = treeDigest(readTree(path, TREE_CEILING));
-    const older = !!recorded && digest !== recorded && treeDigest(readTree(path, TREE_CEILING, false, true)) === recorded;
+    // A whole-tree read that fails (an unreadable cache, a tree over the ceiling) is not the older digest.
+    const olderDigest = (): string | undefined => { try { return treeDigest(readTree(path, TREE_CEILING, false, true)); } catch { return undefined; } };
+    const older = !!recorded && digest !== recorded && olderDigest() === recorded;
     return { present: true, kind: "dir", digest: older ? recorded : digest };
   }
   if (k.kind === "file") return { present: true, kind: "file", digest: sha256Hex(readFileNoFollow(path)) };
