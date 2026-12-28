@@ -90,7 +90,8 @@ const SECRET_NAME = /^(\.env(?!\.(example|sample)$).*|\.npmrc|.*\.(pem|key|p12|p
 /**
  * A Python cache is a real directory named `__pycache__` holding only regular `.pyc` files. Python writes one
  * into a skill that ran, so the tree reader leaves it out of a source and of an installed copy alike (D-228):
- * what the digest does not cover is never copied, and it goes with the directory on update or remove.
+ * what the digest does not cover is never copied, and it goes with the directory when the copy is replaced or
+ * removed. Only recovery reads a cache, to match a digest an earlier build recorded (D-47).
  */
 const CACHE_DIR = "__pycache__";
 function isPyCache(dir: string): boolean {
@@ -115,9 +116,10 @@ export function digestWithoutCaches(record: TreeRecord, recorded: Digest): Diges
  * a link points at are not what an install copies (finding 4).
  *
  * `source` is for the directory an install or update takes from: `.git` is left out and a secret name is
- * refused. An installed or stored tree is read whole, so an older install still verifies and removes.
+ * refused. An installed or stored tree keeps both, so an older install that has them still verifies and
+ * removes. A Python cache is left out of either unless `whole` asks for it.
  */
-export function readTree(dir: string, ceiling = Infinity, source = false): TreeFile[] {
+export function readTree(dir: string, ceiling = Infinity, source = false, whole = false): TreeFile[] {
   const files: TreeFile[] = [];
   let total = 0;
   const fail = (path: string, error: unknown): never => {
@@ -141,7 +143,7 @@ export function readTree(dir: string, ceiling = Infinity, source = false): TreeF
         if (name === ".git") continue;
         if (SECRET_NAME.test(name)) throw new StoreError(`refused: ${previewSafe(p)} may hold a secret (.env*, a key file or .npmrc) and is not installed; move it out of ${previewSafe(dir)}`);
       }
-      if (entry.isDirectory()) { if (entry.name !== CACHE_DIR || !isPyCache(p)) walk(p); }
+      if (entry.isDirectory()) { if (whole || entry.name !== CACHE_DIR || !isPyCache(p)) walk(p); }
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
       } else {

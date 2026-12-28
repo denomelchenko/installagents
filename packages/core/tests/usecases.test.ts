@@ -11,7 +11,8 @@ import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate,
 import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
 import { readJournal } from "../src/journal.js";
 import { unlockWriterLock, withWriterLock } from "../src/lock.js";
-import { readTree, Store } from "../src/store.js";
+import { readTree, Store, treeDigest } from "../src/store.js";
+import { runCli } from "../../cli/src/index.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -327,6 +328,23 @@ describe("Python cache (D-228)", () => {
     const removed = await remove(adapters, surface, scope, { name: "demo", approved: true, force: false });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
     expect(existsSync(copyOf(w, scope))).toBe(false);
+  });
+
+  it.each(["user", "project"] as const)("tells an older %s install to update, and repair says the same instead of failing", async (scope) => {
+    const { surface } = await olderInstall(scope);
+    const advice = "run update demo --confirm" + (scope === "project" ? " --project" : "");
+    const drift = diagnose(adapters, surface, readRoots(surface), scope).lines.filter((line) => line.startsWith("drift: demo"));
+    expect(drift.length).toBeGreaterThan(0);
+    for (const line of drift) expect(line).toContain(advice);
+    for (const force of [false, true]) {
+      const refused = await repair(adapters, surface, scope, { name: "demo", approved: true, force });
+      expect(refused.code).toBe(EXIT.needsHuman);
+      expect(refused.lines.join("\n")).toContain(advice);
+    }
+    const argv = /run (update demo --confirm(?: --project)?)/.exec(drift[0]!)![1]!.split(" ");
+    const out: string[] = [];
+    expect(await runCli(argv, { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
+    expect(verify(adapters, surface, readRoots(surface), scope).code).toBe(EXIT.clean);
   });
 
   it.each(["user", "project"] as const)("clears the drift of an older %s install with update", async (scope) => {
@@ -2029,6 +2047,73 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     child.on("error", reject);
     child.on("close", (code, signal) => resolvePromise({ code, signal, stderr }));
+  });
+
+  // D-47: a transaction an earlier build left pending. That build counted the source's Python cache in every
+  // digest, so the record this build writes is rewritten to say the same.
+  const killedByOlderBuild = async (scope: "user" | "project", verb: "install" | "update" | "remove") => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const base = scope === "user" ? w.home : w.projectRoot;
+    const target = join(base, ".agents", "skills", "demo");
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    if (verb !== "install") expect((await installArtifact(adapters, surface, scope, request)).code).toBe(EXIT.clean);
+    if (verb === "update") writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const spellings = [target, join(canonicalPath(base), ".agents", "skills", "demo")];
+    const crashed = await runCrash({
+      surface, scope, mode: verb === "install" ? "artifact" : verb,
+      request: verb === "install" ? request : { name: "demo", approved: true, force: false },
+      // install and update die after the new copy is in place, remove before the copy is moved aside.
+      ...(verb === "remove" ? { killBeforeRenameFrom: spellings } : { killRenameTo: spellings }),
+    });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    unlockWriterLock(lockAt(w, scope), { scope });
+    const pending = readTrustedState(surface, scope).state.pending!;
+    expect(pending.committedAt).toBeUndefined();
+    const tree = verb === "update" ? pending.entries[0]!.backupSlot! : target;
+    const files = readTree(tree);
+    const cacheFree = treeDigest(files);
+    const cache = join(tree, "__pycache__", "a.cpython-314.pyc");
+    mkdirSync(dirname(cache));
+    writeFileSync(cache, "from the source");
+    const whole = new Store(join(base, ".installagents", "store")).putTree([...files, { path: "__pycache__/a.cpython-314.pyc", mode: "file", content: new TextEncoder().encode("from the source") }]);
+    const older = (text: string) => text.replaceAll(cacheFree, whole);
+    if (existsSync(lockAt(w, scope))) writeFileSync(lockAt(w, scope), older(readFileSync(lockAt(w, scope), "utf8")));
+    writeTrustedState(surface, scope, JSON.parse(older(JSON.stringify(readTrustedState(surface, scope).state))) as UserState);
+    const unrelated = () => installArtifact(adapters, surface, scope, { ...request, name: "other" });
+    return { surface, target, tree, cache, unrelated };
+  };
+
+  it.each([
+    ["user", "install", "install"], ["project", "install", "install"], ["user", "update", "remove"],
+    ["project", "update", "install"], ["user", "remove", "remove --force"], ["project", "remove", "remove"],
+  ] as const)("rolls back a %s %s an earlier build left pending with a cache, on the next %s", async (scope, verb, next) => {
+    const { surface, target, unrelated } = await killedByOlderBuild(scope, verb);
+    const answer = next === "install" ? await unrelated() : await remove(adapters, surface, scope, { name: "demo", approved: true, force: next === "remove --force" });
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(readTrustedState(surface, scope).state.pending).toBeUndefined();
+    // Rolled back: an install leaves nothing, an update the old copy, and either one removes.
+    if (verb !== "install" && next === "install") {
+      const removed = await remove(adapters, surface, scope, { name: "demo", approved: true, force: false });
+      expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    }
+    expect(existsSync(target)).toBe(false);
+  });
+
+  it.each(["user", "project"] as const)("still refuses to roll back an older %s transaction over a changed cache or file", async (scope) => {
+    const { tree, cache, unrelated } = await killedByOlderBuild(scope, "remove");
+    for (const file of [cache, join(tree, "SKILL.md")]) {
+      const kept = readFileSync(file);
+      writeFileSync(file, "changed");
+      const refused = await unrelated();
+      expect(refused.code).toBe(EXIT.needsHuman);
+      expect(refused.lines.join("\n")).toContain("cannot roll back");
+      expect(readFileSync(file, "utf8")).toBe("changed");
+      writeFileSync(file, kept);
+    }
+    const answer = await unrelated();
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
   });
 
   it("recovers a SIGKILL mid-cutover only after operator unlock and rolls back the replaced copy", async () => {

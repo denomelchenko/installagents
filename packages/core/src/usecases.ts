@@ -186,6 +186,7 @@ export function diagnose(
   const modeNote = (line: string): void => { modeNotes += 1; lines.push(line); };
   const scopes: readonly Scope[] = scope === "all" ? ["user", "project"] : [scope];
   const unreplayable = new Set<string>();   // D-153/D-175: `<scope>:<name>` of entries the store cannot replay (server manifest, skill tree)
+  const older = new Map<string, string>();   // D-228: `<scope>:<name>` of an install whose record counts a Python cache, with its way out
   let writerSeen = false;
   for (const which of scopes) {
     const path = WRITER(lockPath(surface, which));
@@ -297,6 +298,11 @@ export function diagnose(
             note(`skill ${entry.name} (${which}): ${replayProblem}; the store cannot replay its tree; reinstall it from a source`);
             unreplayable.add(`${which}:${entry.name}`);
           }
+        }
+        for (const entry of lock?.entries ?? []) {
+          if (entry.kind !== "skill" || entry.digest !== digest) continue;
+          const advice = olderCacheAdvice(record, digest, entry.name, which);
+          if (advice) older.set(`${which}:${entry.name}`, advice);
         }
       }
       for (const file of record ?? []) if (file.digest) wider(`blob (${which})`, join(store, "blobs", file.digest), 0o600, "file");
@@ -504,6 +510,8 @@ export function diagnose(
       }
       continue;
     }
+    const advice = older.get(`${r.scope ?? "user"}:${r.name}`);
+    if (advice) { lines.push(`${r.state}: ${r.name} @ ${r.harness} - ${advice}`); continue; }
     const proven = provable(r);
     if (r.kind === "mcp_server" && !proven) {
       lines.push(`${r.state}: ${r.name} @ ${r.harness} - run ${forceRepairCommand(r.name, r.scope ?? "user")}`);
@@ -968,11 +976,19 @@ function kindOf(path: string): { present: false } | { present: true; kind: PathK
   return { present: true, kind: "other" };
 }
 
-function hashPath(path: string): PathInfo {
+/**
+ * `recorded` is the digest a recovery compares with. An earlier build counted Python caches in it (D-47), so a
+ * directory that is exactly that tree, caches included, answers with it. A new record never passes it.
+ */
+function hashPath(path: string, recorded?: string | null): PathInfo {
   const k = kindOf(path);
   if (!k.present) return k;
   if (k.kind === "symlink") return { present: true, kind: "symlink", digest: sha256Hex(readlinkSync(path)) };
-  if (k.kind === "dir") return { present: true, kind: "dir", digest: treeDigest(readTree(path, TREE_CEILING)) };
+  if (k.kind === "dir") {
+    const digest = treeDigest(readTree(path, TREE_CEILING));
+    const older = !!recorded && digest !== recorded && treeDigest(readTree(path, TREE_CEILING, false, true)) === recorded;
+    return { present: true, kind: "dir", digest: older ? recorded : digest };
+  }
   if (k.kind === "file") return { present: true, kind: "file", digest: sha256Hex(readFileNoFollow(path)) };
   return { present: true, kind: "other" };
 }
@@ -983,7 +999,7 @@ function pathMatchesBefore(path: string, before: PendingEntry["before"]): boolea
     const k = kindOf(path);
     return k.present && k.kind === before.kind;
   }
-  const info = hashPath(path);
+  const info = hashPath(path, before.digest);
   return info.present && info.kind === before.kind && info.digest === before.digest;
 }
 
@@ -1178,8 +1194,9 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
   const conflict = (why: string): never => { throw new StoreError("cannot recover " + entry.target + ": " + why); };
   const beforeAbsent = entry.before.kind === "absent";
   const afterAbsent = entry.after.kind === "absent";
+  const targetInfo = (): PathInfo => hashPath(entry.target, entry.after.kind === "absent" ? null : entry.after.digest);
   const removeAfter = (): boolean => {
-    const info = hashPath(entry.target);
+    const info = targetInfo();
     if (!info.present) return true;
     if (!pathMatchesAfter(entry, info)) conflict("destination holds uncommitted bytes");
     if (entry.after.kind === "dir") {
@@ -1205,7 +1222,7 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
     const backupInfo = kindOf(backup!);
     if (!backupInfo.present || backupInfo.kind !== entry.before.kind) conflict("backup is missing or has the wrong kind");
     if (entry.before.kind !== "absent" && entry.before.digest !== null) {
-      const hashed = hashPath(backup!);
+      const hashed = hashPath(backup!, entry.before.digest);
       if (!hashed.present || hashed.digest !== entry.before.digest) conflict("backup bytes do not match the recorded original");
     }
     if (entry.targetKind === "skill") {
@@ -1230,10 +1247,10 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
   // someone else's edit: there is nothing to undo.
   const there = (slot: string | null): boolean => slot !== null && kindOf(slot).present;
   if (entry.targetKind === "config" && (there(entry.stageSlot) || (!beforeAbsent && !there(entry.backupSlot)))
-    && !pathMatchesAfter(entry, hashPath(entry.target))) return;
+    && !pathMatchesAfter(entry, targetInfo())) return;
 
   if (beforeAbsent) {
-    const info = hashPath(entry.target);
+    const info = targetInfo();
     if (!info.present) return;
     if (afterAbsent) conflict("destination appeared during rollback");
     if (!pathMatchesAfter(entry, info)) conflict("destination is not the transaction's output");
@@ -1248,7 +1265,7 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
     }
     let targetPresent = kindOf(entry.target).present;
     if (targetPresent) {
-      const info = hashPath(entry.target);
+      const info = targetInfo();
       if (!pathMatchesAfter(entry, info)) conflict("destination is neither the backup nor the transaction output");
       targetPresent = !removeAfter();
     }
@@ -1259,7 +1276,7 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
   if (pathMatchesBefore(entry.target, entry.before)) return;
   let targetPresent = false;
   if (kindOf(entry.target).present) {
-    const info = hashPath(entry.target);
+    const info = targetInfo();
     if (!pathMatchesAfter(entry, info)) conflict("destination is neither the original nor the transaction output");
     targetPresent = !removeAfter();
   }
@@ -2318,6 +2335,16 @@ function projectServerProven(adapterList: readonly Adapter[], surface: Surface, 
 }
 
 /**
+ * The way out for an install whose recorded digest counts a Python cache (D-47), or null for any other. `update`
+ * writes the tree without it; `repair` would replay it.
+ */
+function olderCacheAdvice(record: TreeRecord, digest: string, name: string, scope: Scope): string | null {
+  const without = digestWithoutCaches(record, digest);
+  if (without === null || without === digest) return null;
+  return `an earlier build recorded it with a Python cache; run update ${name} --confirm${scope === "project" ? " --project" : ""}, or reinstall it from a source`;
+}
+
+/**
  * Whether a copy is the recorded tree, or that tree with execute added by hand, as on a copy an older build wrote
  * without the bit. An older build also recorded Python caches, which no reader counts now: the stored record,
  * which has to reproduce the recorded digest, says what the rest of that tree was (D-47).
@@ -2836,6 +2863,9 @@ async function repairRecovered(
   }
   // The record has to reproduce the tree the lock pinned; one that does not is not a repair.
   if (treeDigest(files) !== entry.digest) return { code: EXIT.needsHuman, lines: [`the stored tree no longer matches ${name}'s digest` ] };
+  // Replaying such a record stages a tree with the cache, which no reader counts, so it could only fail later.
+  const advice = olderCacheAdvice(record, entry.digest, name, scope);
+  if (advice) return { code: EXIT.needsHuman, lines: [`repair cannot replay ${name}: ${advice}`] };
   // Every destination is validated before the first write, so a refused one cannot leave a
   // half-repair behind.
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];

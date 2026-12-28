@@ -732,8 +732,10 @@ stored grant.
   (not `.env.example` or `.env.sample`), `.npmrc` and key files. Installed and stored trees are
   not filtered that way, so an older install with those files still verifies and can be removed.
 - **Python cache.** A real directory named `__pycache__` holding only regular `.pyc` files is left
-  out of every tree the hub reads: it is not copied from a source, not digested, and deleted with
-  the skill on update or remove. A changed `.pyc` is therefore not reported.
+  out of every tree the hub reads: it is not copied from a source, not digested, and deleted when
+  the copy is replaced or removed. A changed `.pyc` is therefore not reported, though Python may
+  run it. One exception: recovery of a transaction an earlier build left pending also matches the
+  whole tree, when that is exactly the recorded digest.
 - **Executable bit.** The owner executable bit is part of the tree digest only when some file has it
   and another does not. exFAT and FAT report every file executable, so an all-executable tree has the
   digest of the same tree with none. An artifact with only some executable files is refused, before a
