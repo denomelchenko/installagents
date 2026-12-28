@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
 import type { ConfigFormat } from "../../core/src/config.js";
@@ -50,8 +50,11 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
         // outside the destination names no file this install may write (S1.2).
         if (!resolve(p).startsWith(`${base}/`)) throw new Error(`artifact path escapes the destination: ${f.path}`);
         mkdirSync(dirname(p), { recursive: true });
-        if (f.mode === "file") writeFileSync(p, f.content ?? new Uint8Array());
-        else {
+        if (f.mode === "file") {
+          writeFileSync(p, f.content ?? new Uint8Array());
+          // chmod, not a create mode: the umask must not strip the bit. Execute goes to whoever may read.
+          if (f.executable) { const mode = statSync(p).mode & 0o777; chmodSync(p, mode | 0o100 | ((mode & 0o444) >> 2)); }
+        } else {
           const target = f.target ?? "";
           const resolved = resolve(dest, target);
           if (!resolved.startsWith(`${base}/`)) throw new Error(`artifact link escapes the destination: ${f.path}`);

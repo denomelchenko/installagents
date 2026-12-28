@@ -37,6 +37,7 @@ export interface PreviewFile {
   mode: "file" | "symlink";
   size?: number;
   target?: string;
+  executable?: true;
 }
 
 /** A tree as a preview shows it: every file, and the one digest of the whole. */
@@ -96,7 +97,7 @@ export function previewTree(files: readonly TreeFile[], digest: string): Preview
     digest,
     files: files.map((f) => (f.mode === "symlink"
       ? { path: f.path, mode: "symlink" as const, target: f.target ?? "" }
-      : { path: f.path, mode: "file" as const, size: f.content?.length ?? 0 })),
+      : { path: f.path, mode: "file" as const, size: f.content?.length ?? 0, ...(f.executable ? { executable: true as const } : {}) })),
   };
 }
 
@@ -129,7 +130,7 @@ export function previewLines(request: WriteRequest, reveal?: Readonly<Record<str
   const strict = (value: string): string => value.replace(/[^\x20-\x7e]/g, escapeChar);
   const lines = [`would ${request.verb} ${safe(request.name)} ${PREPOSITION[request.verb]} ${request.destinations.map(safe).join(", ")}`];
   for (const file of request.tree?.files ?? []) {
-    lines.push(file.mode === "symlink" ? `  ${safe(file.path)} symlink -> ${safe(file.target ?? "")}` : `  ${safe(file.path)} (${file.size ?? 0} bytes)`);
+    lines.push(file.mode === "symlink" ? `  ${safe(file.path)} symlink -> ${safe(file.target ?? "")}` : `  ${safe(file.path)} (${file.size ?? 0} bytes${file.executable ? ", executable" : ""})`);
   }
   if (request.tree) lines.push(`  tree ${request.tree.digest}`);
   if (request.command !== undefined) {

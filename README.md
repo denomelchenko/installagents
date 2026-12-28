@@ -107,6 +107,16 @@ from the source, and refuse a source holding a name that may hold a secret: `.en
 directories too. The refusal names the path. `repair` replays the stored record, so an install made
 before this rule gets its `.git` and secret files back; `update` from a clean source replaces them.
 
+A file its owner may execute is installed executable, and the dialog and preview name such files. The
+bit is part of the tree digest when some file has it and another does not, so `verify` reports a lost
+bit and `repair` restores it (for a project install, only the CLI with
+`--force`). When every file is executable the digest does not record it, because
+exFAT and FAT report every file that way; `verify` then cannot tell all from none. An artifact with
+only some executable files is refused on a file system that does not keep the bit. An install made by
+an earlier build carries no bit: `update` adds it (if every file is executable, run `install` again),
+`install` for only some of its targets is refused, and a server claimed from the user and project
+roots in two config files must be removed and installed again. `remove` works on it as before.
+
 `--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
 the preview names the key and the length of its value in bytes, never the value itself, and a tool
 surface has no such flag at all.
@@ -200,7 +210,7 @@ Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and
 write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
 approval at action time. The dialog shows a concise action summary and the full plan digest, plus
 bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
-files a skill write puts down, replacements and the first file names. For an
+files and executable files a skill write puts down, replacements and the first names of both. For an
 `mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
 the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
 and the refusal says why.

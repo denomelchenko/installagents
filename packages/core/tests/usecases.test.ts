@@ -129,6 +129,59 @@ describe("source intake (D-41)", () => {
   });
 });
 
+describe("executable bit (D-46)", () => {
+  const exec = (path: string) => (statSync(path).mode & 0o100) !== 0;
+  const script = (w: ReturnType<typeof world>) => { writeFileSync(join(w.skill, "run.sh"), "#!/bin/sh\n"); chmodSync(join(w.skill, "run.sh"), 0o755); };
+
+  it.each([0o022, 0o077])("keeps it through install, a new target and repair under umask %s", async (umask) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    script(w);
+    const before = process.umask(umask);
+    try {
+      expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+      const copy = join(w.home, ".agents", "skills", "demo");
+      expect(statSync(join(copy, "run.sh")).mode & 0o777).toBe(umask === 0o022 ? 0o755 : 0o700);
+      expect(exec(join(copy, "SKILL.md"))).toBe(false);
+      const added = await updateArtifact(adapters, surface, "user", { name: "demo", targets: ["claude-code"], approved: true });
+      expect(added.code, added.lines.join("\n")).toBe(EXIT.clean);
+      expect(exec(join(w.home, ".claude", "skills", "demo", "run.sh"))).toBe(true);
+      chmodSync(join(copy, "run.sh"), 0o644);
+      expect(verify(adapters, surface, readRoots(surface), "user").code).not.toBe(EXIT.clean);
+      expect((await repair(adapters, surface, "user", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+      expect(exec(join(copy, "run.sh"))).toBe(true);
+    } finally { process.umask(before); }
+  });
+
+  it("keeps it when every file of the source is executable, through install and repair", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    script(w);
+    chmodSync(join(w.skill, "SKILL.md"), 0o755);
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const copy = join(w.home, ".agents", "skills", "demo");
+    expect(exec(join(copy, "run.sh"))).toBe(true);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    chmodSync(join(copy, "run.sh"), 0o644);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).not.toBe(EXIT.clean);
+    expect((await repair(adapters, surface, "user", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect(exec(join(copy, "run.sh"))).toBe(true);
+  });
+
+  it.each(["user", "project"] as const)("removes a %s copy without --force when only a mode differs, as after a hand chmod of an older install", async (scope) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    mkdirSync(w.projectRoot, { recursive: true });
+    writeFileSync(join(w.skill, "run.sh"), "#!/bin/sh\n");
+    expect((await installArtifact(adapters, surface, scope, { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const copy = join(scope === "user" ? w.home : w.projectRoot, ".agents", "skills", "demo");
+    chmodSync(join(copy, "run.sh"), 0o755);
+    const removed = await remove(adapters, surface, scope, { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(copy)).toBe(false);
+  });
+});
+
 describe("installArtifact", () => {
   // A3.6: this is the surface a second caller reaches with no argv, so the guards the CLI case
   // carried have to live here. Today only `packages/cli/src/index.ts` calls it, which is exactly why

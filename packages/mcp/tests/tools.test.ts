@@ -588,15 +588,30 @@ describe("mcp tools", () => {
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     await hub.call("hub_install", { path: w.skill, target: "codex" });
     const detail = os.requests[0]!.detail!;
-    expect(detail).toContain("files: 42");
+    expect(detail).toContain("files: 42, 0 executable");
     expect(detail.at(-1)).toMatch(/^file names: \.\.\..*, SKILL\.md, note-00\.md, .*, and \d+ more$/);
     expect(detail.at(-1)!.length).toBeLessThan(200);
     expect(formatOsApprovalText(os.requests[0]!)).toContain("file names: ");
   });
 
-  it("names the files once, last, when one dialog covers two roots (D-41)", async () => {
+  it("names the executable files in the dialog, and a long list hides no other line (D-46)", async () => {
     const w = world();
-    for (let i = 0; i < 12; i++) writeFileSync(join(w.skill, `note-${i}.md`), "x");
+    for (let i = 0; i < 40; i++) { const file = join(w.skill, `script-${i}.sh`); writeFileSync(file, "x"); chmodSync(file, 0o755); }
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_install", { path: w.skill, target: adapters.map((a) => a.id).join(",") });
+    const detail = os.requests[0]!.detail!;
+    expect(detail).toContain("files: 41, 40 executable");
+    expect(detail.at(-2)).toMatch(/^executable files: script-0\.sh, .*, and \d+ more$/);
+    expect(detail.at(-1)).toMatch(/^file names: SKILL\.md, .*, and \d+ more$/);
+    // Without the names the same request must lose nothing that the full one shows.
+    const shown = (lines: readonly string[]) => formatOsApprovalText({ ...os.requests[0]!, detail: lines }).split("\n").filter((line) => line !== "  ...");
+    expect(shown(detail)).toEqual(expect.arrayContaining(shown(detail.slice(0, -2))));
+  });
+
+  it("names the files once, last, when one dialog covers two roots (D-41, D-46)", async () => {
+    const w = world();
+    for (let i = 0; i < 12; i++) { writeFileSync(join(w.skill, `note-${i}.md`), "x"); chmodSync(join(w.skill, `note-${i}.md`), 0o755); }
     for (const scope of ["user", "project"] as const) {
       expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, scope, { dir: w.skill, name: w.name, targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     }
@@ -605,7 +620,7 @@ describe("mcp tools", () => {
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
     await hub.call("hub_update", { name: w.name });
     const detail = os.requests[0]!.detail!;
-    for (const scope of ["user", "project"]) expect(detail).toContain(`scope ${scope} files: 13`);
+    for (const scope of ["user", "project"]) expect(detail).toContain(`scope ${scope} files: 13, 12 executable`);
     expect(detail.filter((line) => line.startsWith("file names: "))).toHaveLength(1);
     expect(detail.at(-1)).toMatch(/^file names: SKILL\.md, /);
     expect(formatOsApprovalText(os.requests[0]!)).toContain(join(w.projectRoot, ".agents", "skills", w.name));

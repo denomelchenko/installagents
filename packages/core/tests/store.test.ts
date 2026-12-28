@@ -213,6 +213,25 @@ it("keeps the mode of the file it replaces", () => {
     expect(s.treeDigest([passwd])).not.toBe(s.treeDigest([hosts]));
     expect(s.treeDigest([passwd])).toBe(s.treeDigest([{ ...passwd }]));
   });
+  it("keeps the digest of a tree with no executable file, and counts the bit only when some file lacks it (D-46)", () => {
+    const tree = [
+      { path: "SKILL.md", mode: "file" as const, content: bytes("# demo") },
+      { path: "scripts/run.sh", mode: "file" as const, content: bytes("#!/bin/sh\n") },
+    ];
+    const old = "1cdb297a258ce0a24405eaef39eb76fb5220b4593e51f096da8acc46609e09ad";
+    expect(treeDigest(tree)).toBe(old);
+    const mixed = [tree[0]!, { ...tree[1]!, executable: true as const }];
+    expect(treeDigest(mixed)).not.toBe(old);
+    expect(mk().putTree(mixed)).toBe(treeDigest(mixed));
+    expect(treeDigest(tree.map((f) => ({ ...f, executable: true as const })))).toBe(old);
+  });
+  it("reads the executable bit (D-46)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "exec-"));
+    writeFileSync(join(dir, "SKILL.md"), "x");
+    writeFileSync(join(dir, "run.sh"), "x");
+    chmodSync(join(dir, "run.sh"), 0o755);
+    expect(readTree(dir).map((f) => [f.path, f.executable])).toEqual([["SKILL.md", undefined], ["run.sh", true]]);
+  });
   it("detects an added byte", () => {
     const s = mk();
     const one = [{ path: "a", mode: "file" as const, content: bytes("x") }];

@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync,
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -742,6 +742,8 @@ export interface TransactionPlanInfo {
   destinations: string[];
   /** Paths a skill tree would write; absent when the plan writes no tree. */
   files?: string[];
+  /** The executable ones among them; absent when there are none. */
+  executables?: string[];
   source?: string;
   digest?: string;
   force: boolean;
@@ -785,8 +787,9 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
       `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
       ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
       `force: ${plan.force}`,
-      ...(plan.files?.length ? [`files: ${plan.files.length}`] : []),
+      ...(plan.files?.length ? [`files: ${plan.files.length}, ${plan.executables?.length ?? 0} executable`] : []),
       ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+      ...(plan.executables?.length ? [nameList("executable files", plan.executables)] : []),
       ...(plan.files?.length ? [nameList("file names", plan.files)] : []),
     ],
     ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
@@ -795,7 +798,9 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
   const beforeName = (entry: TxEntryInput): string => entry.before.kind;
-  const files = [...new Set(plan.entries.flatMap((entry) => (entry.files ?? []).map((f) => f.path)))];
+  const written = plan.entries.flatMap((entry) => entry.files ?? []);
+  const files = [...new Set(written.map((f) => f.path))];
+  const executables = [...new Set(written.filter((f) => f.executable).map((f) => f.path))];
   const info: TransactionPlanInfo = {
     verb: plan.journal.verb,
     kind: plan.artifactKind,
@@ -804,6 +809,7 @@ function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
     targets: [...new Set(plan.journal.targets)],
     destinations: plan.entries.map((entry) => entry.target),
     ...(files.length ? { files } : {}),
+    ...(executables.length ? { executables } : {}),
     ...(plan.journal.source !== undefined ? { source: plan.journal.source } : {}),
     ...(plan.journal.digest !== undefined ? { digest: plan.journal.digest } : {}),
     force: plan.force ?? false,
@@ -1401,7 +1407,11 @@ async function transact(
               const code = (error as NodeJS.ErrnoException).code ?? "EIO";
               throw new StoreError("cannot " + plan.journal.verb + " " + entry.artifact.name + " at " + entry.target + " (" + code + ")");
             }
-            if (treeDigest(readTree(entry.stageSlot, TREE_CEILING)) !== entry.after.digest) throw new StoreError("staged bytes do not match the transaction digest: " + entry.target);
+            const staged = treeDigest(readTree(entry.stageSlot, TREE_CEILING));
+            if (staged !== entry.after.digest) {
+              if (staged === treeDigest((input.files ?? []).map(withoutExecutable))) throw new StoreError("refused: the file system at " + dirname(entry.target) + " does not keep the executable bit, and " + entry.artifact.name + " has files that need it");
+              throw new StoreError("staged bytes do not match the transaction digest: " + entry.target);
+            }
             syncTree(entry.stageSlot);
           } else {
             try { writeSlotFile(entry.stageSlot, input.bytes ?? "", entry.after.mode ?? 0o600); }
@@ -1623,7 +1633,7 @@ export async function remove(
         if (managedProject) {
           const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
           if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
-          if (!force && (before.kind === "absent" || before.digest !== committed.digest)) throw new StoreError(`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`);
+          if (!force && (before.kind === "absent" || (before.digest !== committed.digest && !holdsBytes(dest, committed.digest)))) throw new StoreError(`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`);
         }
         entries.push({
           artifact: { name, kind: "skill" }, adapterId: id, target: dest, targetKind: "skill",
@@ -2198,6 +2208,12 @@ function projectServerProven(adapterList: readonly Adapter[], surface: Surface, 
   } catch { return false; }
 }
 
+/** Whether a copy is the recorded tree, or that tree with execute added by hand, as on a copy an older build wrote without the bit. */
+function holdsBytes(dest: string, digest: string): boolean {
+  const files = readTree(dest, TREE_CEILING);
+  return treeDigest(files) === digest || treeDigest(files.map(withoutExecutable)) === digest;
+}
+
 /** `remove` for an `mcp_server`: one config entry per harness, and the lock entry that named them. */
 /** D-171: resolve what a removal would really touch before either surface opens its door. */
 export type RemoveResolution =
@@ -2339,7 +2355,7 @@ export function resolveRemoveTargets(
         // D8: an unsigned project lock is never skill ownership evidence; rule 25 is user-private only.
         if (scope === "project") return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
         try {
-          recordDigest = treeDigest(readTree(dest, TREE_CEILING)) === entry.digest ? entry.digest : null;
+          recordDigest = holdsBytes(dest, entry.digest) ? entry.digest : null;
         } catch (error) {
           if (!(error instanceof StoreError)) throw error;
           unreadableCause = error.message;
@@ -2348,9 +2364,9 @@ export function resolveRemoveTargets(
       if (scope === "project" && committed && pathPresent(dest)) {
         if (committed.digest !== entry.digest) return { ok: false, lines: [`not ours: ${dest} is not the version the lock names`] };
         if (!force) {
-          let diskDigest: string | null = null;
-          try { diskDigest = treeDigest(readTree(dest, TREE_CEILING)); } catch { diskDigest = null; }
-          if (diskDigest !== committed.digest) return { ok: false, lines: [`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`] };
+          let same = false;
+          try { same = holdsBytes(dest, committed.digest); } catch { same = false; }
+          if (!same) return { ok: false, lines: [`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`] };
         }
       }
       if (pathPresent(dest) && recordDigest === null) {
@@ -2674,7 +2690,7 @@ export async function repair(
       if (f.mode === "symlink") { files.push({ path: f.path, mode: "symlink", target: f.target ?? "" }); continue; }
       const content = readBlobAt(join(stateRoot(surface, scope), "store"), f.digest!);
       if (content === null) throw new StoreError(`the store is missing a file this install needs: ${f.path} (${f.digest})`);
-      files.push({ path: f.path, mode: "file", content });
+      files.push({ path: f.path, mode: "file", content, ...(f.executable ? { executable: true as const } : {}) });
     }
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
