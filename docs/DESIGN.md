@@ -719,6 +719,9 @@ stored grant.
   killed, and the call answers `cancelled`, checked again before each write and between roots of
   `hub_update` and `hub_remove`. Residual: an abort that arrives inside a write's `transact` does
   not stop that write.
+- **Loader variables.** `install` and `update` refuse an `mcp_server` whose env sets
+  `NODE_OPTIONS`, `PATH`, `BASH_ENV`, `PYTHONPATH`, `LD_*` or `DYLD_*`, because the dialog names env
+  keys only. The check is at intake: `repair` replays a stored record as it is.
 - **Denied cases fail closed.** Cancelled, timed out, unavailable (no graphical dialog or
   unsupported platform) and failed dialogs all fail closed: the CLI prints one sentence and exits
   `5`; MCP returns `needsConfirmation` with the preview, plan and approval reason. A denial

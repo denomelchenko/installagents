@@ -365,6 +365,11 @@ harness runs the command with its own privileges. The OS approval dialog names t
 arguments and its env key names, with the source root; that approval is not a boundary against other
 code running as the same OS user (see "OS approval").
 
+`install` and `update` refuse an artifact whose `server.env` sets `NODE_OPTIONS`, `PATH`, `BASH_ENV`,
+`PYTHONPATH`, `LD_*` or `DYLD_*`: those load code that a dialog showing env names cannot reveal.
+`verify`, `remove` and `repair` still work on an entry installed before this rule, and `repair` writes
+it back as recorded. An `update` whose source is unchanged still answers `unchanged`.
+
 A config-only MCP server install still leaves a committed, signed `state.json` (and nothing
 pending) even though `records` is empty: there is no skill record, and at project scope the file
 carries the `ServerClaim` ownership metadata.

@@ -4,7 +4,7 @@ import { basename, delimiter, dirname, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
-import { ManifestError, UnreadableBlobError, UnreplayableManifestError, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
+import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
@@ -1875,6 +1875,8 @@ export async function installServer(
   if (!targets.length) {
     return { code: EXIT.needsHuman, lines: [`install requires --target: the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
   }
+  const loader = loaderEnvRefusal(server);
+  if (loader) return { code: EXIT.needsHuman, lines: [loader] };
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const sites: { id: string; site: ConfigTarget }[] = [];
   for (const id of targets) {
@@ -1924,6 +1926,9 @@ export async function installServer(
               throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} no longer declares an mcp_server in ${dir}`] });
             }
             const freshServer = snapshot.server;
+            // The manifest is read again here, and these are the bytes that reach the config.
+            const freshLoader = loaderEnvRefusal(freshServer);
+            if (freshLoader) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, freshLoader] });
             snapshotServer = freshServer;
             const claims = state.serverClaims ?? [];
             const managed = requiresClaims(surface, scope);

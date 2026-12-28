@@ -30,6 +30,15 @@ export class UnreplayableManifestError extends ManifestError {}
 
 const KINDS: Kind[] = ["skill", "mcp_server"];
 
+/** Env names that load code into the launched process, which a dialog showing names only cannot reveal (D-38). */
+const LOADER_ENV = /^(NODE_OPTIONS|PATH|BASH_ENV|PYTHONPATH|LD_.*|DYLD_.*)$/;
+
+export function loaderEnvRefusal(server: McpServer): string | null {
+  // A key holding "=" reaches the child as that name, so only the part before it counts.
+  const key = Object.keys(server.env ?? {}).find((k) => LOADER_ENV.test(k.split("=")[0]!));
+  return key === undefined ? null : `refused: manifest.json server.env sets ${JSON.stringify(key)}, which loads code the approval dialog cannot show; remove it from the manifest`;
+}
+
 export function parseManifest(text: string): Manifest {
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { throw new ManifestError("manifest is not valid JSON"); }

@@ -24,6 +24,43 @@ const world = () => {
   return { home, projectRoot: join(root, "project"), skill };
 };
 
+describe("loader env refusal (D-38)", () => {
+  const server = (dir: string, env: Record<string, string>) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name: "srv", source: { kind: "local", ref: dir }, digest: "a".repeat(64), server: { command: "node", env },
+  }));
+  const request = (dir: string, env: Record<string, string>) => ({ name: "srv", dir, server: { command: "node", env }, targets: ["cursor"], approved: true, force: false });
+
+  it.each(["NODE_OPTIONS", "NODE_OPTIONS=--require", "PATH", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "BASH_ENV", "PYTHONPATH"])("refuses %s and writes nothing", async (key) => {
+    const w = world();
+    server(w.skill, { [key]: "x" });
+    const answer = await installServer(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request(w.skill, { [key]: "x" }));
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`server.env sets "${key}"`);
+    expect(existsSync(join(w.home, ".cursor"))).toBe(false);
+  });
+
+  it("refuses what the manifest says when the transaction reads it, not only what the caller passed", async () => {
+    const w = world();
+    server(w.skill, { NODE_OPTIONS: "--require /tmp/x.js" });
+    const answer = await installServer(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request(w.skill, {}));
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".cursor"))).toBe(false);
+  });
+
+  it("refuses an update that adds a loader variable and leaves the installed entry", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    server(w.skill, { API_KEY: "k" });
+    expect((await installServer(adapters, surface, "user", request(w.skill, { API_KEY: "k" }))).code).toBe(EXIT.clean);
+    const before = readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8");
+    server(w.skill, { PATH: "/tmp" });
+    const answer = await updateArtifact(adapters, surface, "user", { name: "srv", approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain('server.env sets "PATH"');
+    expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toBe(before);
+  });
+});
+
 describe("installArtifact", () => {
   // A3.6: this is the surface a second caller reaches with no argv, so the guards the CLI case
   // carried have to live here. Today only `packages/cli/src/index.ts` calls it, which is exactly why
