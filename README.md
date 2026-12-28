@@ -375,7 +375,6 @@ the command a harness will run:
 {
   "kind": "mcp_server",
   "name": "filesystem",
-  "digest": "<sha256 of the source tree>",
   "source": { "kind": "local", "ref": "/absolute/path/to/the/artifact" },
   "server": {
     "command": "npx",
@@ -383,6 +382,10 @@ the command a harness will run:
   }
 }
 ```
+
+`kind`, `name`, `source` and `server` are required. A `digest` is optional and ignored: the hub
+computes the digest of the directory itself. `name` does not set the installed name, which is the
+directory name or `--name`, and `targets` is ignored: the harnesses are the ones `--target` names.
 
 `install` registers that launch in the harness's own MCP config file and copies nothing into a
 skills root:

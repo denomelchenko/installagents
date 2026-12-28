@@ -57,7 +57,7 @@ fixes both, and the tone shifts below are the only ones permitted.
 | Precise | every sentence has a subject, a number, or a scope | `1 artifact is missing in the Claude Code target.` | `Some things could not be found.` |
 | Unexcited | the product has nothing to exclaim about | `Scanned: not scanned` | `Not scanned yet, but you can change that` |
 | Direct | the reader is mid-task and reading fast | `Run this in a terminal.` | `This command may be run in order to perform the install.` |
-| Bounded | never claims more than the evidence carries | `Format: parsed. Evidence: manifest parsed; sha256 digest present.` | `This artifact is valid and safe to use.` |
+| Bounded | never claims more than the evidence carries | `Format: parsed. Evidence: manifest.json parsed.` | `This artifact is valid and safe to use.` |
 | Honest about absence | an absent value is an absent line, not a filler word | the line is not rendered | `Version: unknown` |
 
 ### 2.2 Where the voice sits

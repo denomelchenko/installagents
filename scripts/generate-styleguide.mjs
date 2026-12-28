@@ -301,7 +301,7 @@ const AXIS_GROUPS = [
     title: "Filled: every axis reached with evidence",
     note: "The state of an artifact whose source published everything the four axes ask for. All four marks are filled, in ink: nothing healthy is coloured.",
     axes: [
-      axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
+      axis("Format", "parsed", "manifest.json parsed", "reached"),
       axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "scanned", "scanner gitleaks 8.18.0, input tree sha256-9ab3, finished 2026-10-14T09:12Z, findings 0", "reached"),
       axis("Signed", "attested", "verification result: attestation published by the source for revision 4f9c1ab", "reached"),
@@ -311,7 +311,7 @@ const AXIS_GROUPS = [
     title: "Unfilled: the honest default",
     note: "An unrun scan and an unstated signature are the normal case, not a fault. The marks are 1px outlines in the neutral mark colour, the borders and words are neutral, and the word error appears nowhere near them.",
     axes: [
-      axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
+      axis("Format", "parsed", "manifest.json parsed", "reached"),
       axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "The hub runs no scanner.", "unreached"),
       axis("Signed", "no attestation", "The hub reads no attestation yet.", "unreached"),
@@ -331,7 +331,7 @@ const AXIS_GROUPS = [
     title: "Missing evidence: the axis still prints its word",
     note: "An outline mark, an unreached border, and the state word printed as usual. The evidence line is the fixed sentence, because there is no data string to print.",
     axes: [
-      axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
+      axis("Format", "parsed", "manifest.json parsed", "reached"),
       axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "This source states nothing about this axis.", "unevidenced"),
       axis("Signed", "no attestation", "This source states nothing about this axis.", "unevidenced"),

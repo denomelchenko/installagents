@@ -10,8 +10,12 @@ describe("parseManifest", () => {
   it("rejects a manifest without a name", () => {
     expect(() => parseManifest(JSON.stringify({ kind: "skill" }))).toThrow(/name/);
   });
-  it("rejects a non-sha256 digest", () => {
-    expect(() => parseManifest(JSON.stringify({ ...base, digest: "nope" }))).toThrow(/sha256/);
+  it("needs no digest and ignores one that is there (D-43)", () => {
+    const { digest: _digest, ...without } = base;
+    expect(parseManifest(JSON.stringify(without)).name).toBe("demo");
+    for (const digest of [base.digest, "nope", 1]) {
+      expect(parseManifest(JSON.stringify({ ...base, digest }))).not.toHaveProperty("digest");
+    }
   });
   it("rejects an unsupported plugin kind before any install path records it as a skill", () => {
     expect(() => parseManifest(JSON.stringify({ ...base, kind: "plugin" }))).toThrow(/plugin is not supported/);
@@ -99,7 +103,7 @@ describe("readArtifact", () => {
     expect(readArtifact(tree(JSON.stringify(serverManifest))).server?.command).toBe("node");
   });
   it("refuses a manifest that says mcp_server and cannot be parsed", () => {
-    expect(() => readArtifact(tree('{"kind":"mcp_server","name":"x"}'))).toThrow(/digest|sha256/);
+    expect(() => readArtifact(tree('{"kind":"mcp_server","name":"x"}'))).toThrow(/source\.ref/);
   });
 
   it("drops an undefined property, so the canonical form is the one the config side compares too", () => {

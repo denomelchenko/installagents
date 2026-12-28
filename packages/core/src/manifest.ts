@@ -16,7 +16,6 @@ export interface Manifest {
   name: string;
   version?: string;
   source: SourceRef;
-  digest: string;
   targets: string[];
   license?: string;
   provenance: Provenance;
@@ -47,7 +46,6 @@ export function parseManifest(text: string): Manifest {
   if (typeof m.name !== "string" || m.name.length === 0) throw new ManifestError("manifest requires a name");
   if ((m as { kind?: unknown }).kind === "plugin") throw new ManifestError("manifest kind plugin is not supported");
   if (typeof m.kind !== "string" || !KINDS.includes(m.kind as Kind)) throw new ManifestError("manifest requires a valid kind");
-  if (typeof m.digest !== "string" || !/^[0-9a-f]{64}$/.test(m.digest)) throw new ManifestError("manifest requires a sha256 digest");
   const source = m.source as Partial<SourceRef> | undefined;
   if (!source || typeof source !== "object" || Array.isArray(source) || typeof source.ref !== "string" || source.ref.length === 0) throw new ManifestError("manifest requires a source.ref");
   if (source.kind !== "local" && source.kind !== "git" && source.kind !== "registry") throw new ManifestError("manifest source.kind must be local, git or registry");
@@ -76,7 +74,7 @@ export function parseManifest(text: string): Manifest {
     }
     return {
       kind: m.kind as Kind, name: m.name, version: m.version, source: source as SourceRef,
-      digest: m.digest, targets: m.targets ?? [], license: m.license,
+      targets: m.targets ?? [], license: m.license,
       provenance: m.provenance ?? { source: source.ref }, observations: m.observations,
       server: { command: s.command, ...(s.args ? { args: s.args } : {}), ...(s.env ? { env: s.env } : {}) },
     };
@@ -84,7 +82,7 @@ export function parseManifest(text: string): Manifest {
   if (m.server !== undefined) throw new ManifestError("manifest may carry a server block only on an mcp_server");
   return {
     kind: m.kind as Kind, name: m.name, version: m.version, source: source as SourceRef,
-    digest: m.digest, targets: m.targets ?? [], license: m.license,
+    targets: m.targets ?? [], license: m.license,
     provenance: m.provenance ?? { source: source.ref }, observations: m.observations,
   };
 }
@@ -148,7 +146,7 @@ export function readMetadata(files: TreeFile[]): Metadata {
   if (manifest) {
     try {
       const m = parseManifest(new TextDecoder().decode(manifest.content));
-      return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest.json parsed; name and sha256 digest present" };
+      return { format: "parsed", name: m.name, description: (m as { description?: string }).description, version: m.version, license: m.license, evidence: "manifest.json parsed" };
     } catch (error) {
       return { format: "failed", evidence: `manifest.json did not parse: ${error instanceof Error ? error.message : String(error)}` };
     }

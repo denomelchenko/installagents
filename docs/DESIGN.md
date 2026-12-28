@@ -778,6 +778,11 @@ signed, always as separate elements, never combined.
 
 Today the hub measures only the parse, the source and the licence. The format, scanned and signed axes show their target evidence above only once a validator, a scanner and an attestation check exist.
 
+A `manifest.json` needs `kind`, `name` and `source`, and `server` for an MCP server. A `digest` in it
+is optional and ignored: the hub computes the tree digest itself. `name` is required and does not set
+the installed name, which is the directory name or the CLI's `--name`. `targets` must be a list of
+strings when present and is ignored: the harnesses are the ones the install asks for.
+
 Two hard limits, both from the proposal, section 5.1 and 5.3, both visible on the page:
 
 - **L3 is never invented.** The signed axis reports an attestation only when the source publishes
@@ -794,7 +799,7 @@ Each axis is one element, a sibling of the other three, inside one list on the a
 
 ```
 [mark 10px] Format            parsed
-            manifest parsed; sha256 digest present
+            manifest.json parsed
 ```
 
 - The mark: 10px square, `--radius-mark`, 8px from the label. **Filled** with the state colour when
