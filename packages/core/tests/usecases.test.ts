@@ -11,6 +11,7 @@ import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate,
 import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
 import { readJournal } from "../src/journal.js";
 import { unlockWriterLock, withWriterLock } from "../src/lock.js";
+import { readTree, Store } from "../src/store.js";
 import { spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -234,6 +235,101 @@ describe("linked skill roots (D-223)", () => {
     expect(answer.lines.join("\n")).toContain("write the same file");
     expect(readTrustedState(surface, "project").state.pending).toBeUndefined();
     expect((await installServer(adapters, surface, "project", { dir: w.skill, name: "srv", server: { command: "node" }, targets: ["cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
+  });
+});
+
+describe("Python cache (D-228)", () => {
+  const put = (path: string, text = "bytes") => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+  const base = (w: ReturnType<typeof world>, scope: "user" | "project") => (scope === "user" ? w.home : w.projectRoot);
+  const copyOf = (w: ReturnType<typeof world>, scope: "user" | "project") => join(base(w, scope), ".agents", "skills", "demo");
+
+  it.each(["user", "project"] as const)("%s: is not copied from a source, and a cache in the copy blocks no verb and goes with it", async (scope) => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    put(join(w.skill, "scripts", "run.py"), "print(1)");
+    put(join(w.skill, "scripts", "__pycache__", "run.cpython-314.pyc"), "from the source");
+    expect((await installArtifact(adapters, surface, scope, request)).code).toBe(EXIT.clean);
+    const copy = copyOf(w, scope);
+    const cache = join(copy, "scripts", "__pycache__", "run.cpython-314.pyc");
+    expect(existsSync(dirname(cache))).toBe(false);
+    put(cache, "written by python");
+    expect(verify(adapters, surface, readRoots(surface), scope).code).toBe(EXIT.clean);
+    expect((await repair(adapters, surface, scope, { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    put(cache, "written again");
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    const updated = await updateArtifact(adapters, surface, scope, { name: "demo", approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    put(cache, "and again");
+    const removed = await remove(adapters, surface, scope, { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(copy)).toBe(false);
+  });
+
+  it("is only a real directory of regular .pyc files: anything else is copied, checked and refused as before", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    put(join(w.skill, "__pycache__", "a.pyc"));
+    put(join(w.skill, "__pycache__", "notes.txt"), "mine");
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const copy = copyOf(w, "user");
+    expect(readFileSync(join(copy, "__pycache__", "a.pyc"), "utf8")).toBe("bytes");
+    writeFileSync(join(copy, "__pycache__", "a.pyc"), "changed");
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.drift);
+    writeFileSync(join(copy, "__pycache__", "a.pyc"), "bytes");
+    put(join(copy, "lib", "__pycache__", "notes.txt"), "mine");
+    const kept = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(kept.code).toBe(EXIT.needsHuman);
+    expect(kept.lines.join("\n")).toContain("holds files the hub never wrote");
+    rmSync(join(copy, "lib"), { recursive: true });
+    mkdirSync(join(copy, "lib"));
+    symlinkSync(w.skill, join(copy, "lib", "__pycache__"));
+    expect((await remove(adapters, surface, "user", { name: "demo", approved: true, force: false })).code).toBe(EXIT.needsHuman);
+  });
+
+  // D-47: a build before D-228 copied a source's cache and recorded it in the digest.
+  const olderInstall = async (scope: "user" | "project") => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, scope, { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const cache = join(copyOf(w, scope), "__pycache__", "a.cpython-314.pyc");
+    const files = readTree(copyOf(w, scope));
+    put(cache, "from the source");
+    const root = join(base(w, scope), ".installagents");
+    const digest = new Store(join(root, "store")).putTree([...files, { path: "__pycache__/a.cpython-314.pyc", mode: "file", content: new TextEncoder().encode("from the source") }]);
+    const lockFile = join(root, "lock.json");
+    writeFileSync(lockFile, readFileSync(lockFile, "utf8").replace(/"digest": "[0-9a-f]{64}"/, `"digest": "${digest}"`));
+    const { state } = readTrustedState(surface, scope);
+    writeTrustedState(surface, scope, { ...state, records: state.records.map((r) => ({ ...r, digest })) });
+    return { w, surface, cache };
+  };
+
+  it.each([
+    ["user", "untouched"], ["project", "untouched"], ["user", "rewritten"], ["project", "rewritten"],
+  ] as const)("removes an older %s install that recorded a cache, %s by python since", async (scope, cacheState) => {
+    const { w, surface, cache } = await olderInstall(scope);
+    if (cacheState === "rewritten") writeFileSync(cache, "recompiled");
+    const removed = await remove(adapters, surface, scope, { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(copyOf(w, scope))).toBe(false);
+  });
+
+  it.each(["user", "project"] as const)("clears the drift of an older %s install with update", async (scope) => {
+    const { surface } = await olderInstall(scope);
+    expect(verify(adapters, surface, readRoots(surface), scope).code).toBe(EXIT.drift);
+    const updated = await updateArtifact(adapters, surface, scope, { name: "demo", approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    expect(verify(adapters, surface, readRoots(surface), scope).code).toBe(EXIT.clean);
+  });
+
+  it("still refuses an older project install whose other files changed", async () => {
+    const { w, surface } = await olderInstall("project");
+    writeFileSync(join(copyOf(w, "project"), "SKILL.md"), "# edited");
+    const answer = await remove(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("has changed since it was recorded");
   });
 });
 

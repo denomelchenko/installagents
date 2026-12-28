@@ -109,6 +109,13 @@ from the source, and refuse a source holding a name that may hold a secret: `.en
 directories too. The refusal names the path. `repair` replays the stored record, so an install made
 before this rule gets its `.git` and secret files back; `update` from a clean source replaces them.
 
+A Python cache, a directory named `__pycache__` holding only `.pyc` files, is not part of a skill. It
+is not copied from a source, and in an installed copy the hub does not count it: `verify` does not
+report a new or changed `.pyc`, and `update` and `remove` delete it with the skill without asking for
+`--force`. A `__pycache__` that holds anything else is copied and checked like any other directory.
+An install made by an earlier build from a source with a cache reads as `drift`: `update` or a
+reinstall clears it, `repair` refuses it, and `remove` works on it.
+
 A file its owner may execute is installed executable, and the dialog and preview name such files. The
 bit is part of the tree digest when some file has it and another does not, so `verify` reports a lost
 bit and `repair` restores it (for a project install, only the CLI with

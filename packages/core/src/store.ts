@@ -88,6 +88,29 @@ export function assertRegularFile(path: string, noun = "blob"): void {
 const SECRET_NAME = /^(\.env(?!\.(example|sample)$).*|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/s;
 
 /**
+ * A Python cache is a real directory named `__pycache__` holding only regular `.pyc` files. Python writes one
+ * into a skill that ran, so the tree reader leaves it out of a source and of an installed copy alike (D-228):
+ * what the digest does not cover is never copied, and it goes with the directory on update or remove.
+ */
+const CACHE_DIR = "__pycache__";
+function isPyCache(dir: string): boolean {
+  try { return readdirSync(dir, { withFileTypes: true }).every((f) => f.isFile() && f.name.endsWith(".pyc")); }
+  catch { return false; }   // unreadable: the walk reads it next and names the cause
+}
+
+/**
+ * The digest a record that reproduces `recorded` has without the Python caches an earlier build counted in it
+ * (D-47), or null when the record is not the one `recorded` names.
+ */
+export function digestWithoutCaches(record: TreeRecord, recorded: Digest): Digest | null {
+  if (treeDigestOf(record) !== recorded) return null;
+  const parent = (path: string): string => path.slice(0, path.lastIndexOf("/") + 1);
+  const isCache = (dir: string): boolean => /(^|\/)__pycache__\/$/.test(dir)
+    && record.every((f) => !f.path.startsWith(dir) || (f.mode === "file" && parent(f.path) === dir && f.path.endsWith(".pyc")));
+  return treeDigestOf(record.filter((f) => !isCache(parent(f.path))));
+}
+
+/**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
  *
@@ -118,7 +141,7 @@ export function readTree(dir: string, ceiling = Infinity, source = false): TreeF
         if (name === ".git") continue;
         if (SECRET_NAME.test(name)) throw new StoreError(`refused: ${previewSafe(p)} may hold a secret (.env*, a key file or .npmrc) and is not installed; move it out of ${previewSafe(dir)}`);
       }
-      if (entry.isDirectory()) walk(p);
+      if (entry.isDirectory()) { if (entry.name !== CACHE_DIR || !isPyCache(p)) walk(p); }
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }
       } else {

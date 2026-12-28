@@ -3,7 +3,7 @@ import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync,
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
-import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
+import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, digestWithoutCaches, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigExpectation, type ConfigOrigin } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
@@ -1708,7 +1708,7 @@ async function removeRecovered(
         if (managedProject) {
           const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
           if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
-          if (!force && (before.kind === "absent" || (before.digest !== committed.digest && !holdsBytes(dest, committed.digest)))) throw new StoreError(`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`);
+          if (!force && (before.kind === "absent" || (before.digest !== committed.digest && !holdsBytes(dest, committed.digest, join(stateRoot(surface, scope), "store"))))) throw new StoreError(`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`);
         }
         entries.push({
           artifact: { name, kind: "skill" }, adapterId: id, target: dest, targetKind: "skill",
@@ -2317,10 +2317,19 @@ function projectServerProven(adapterList: readonly Adapter[], surface: Surface, 
   } catch { return false; }
 }
 
-/** Whether a copy is the recorded tree, or that tree with execute added by hand, as on a copy an older build wrote without the bit. */
-function holdsBytes(dest: string, digest: string): boolean {
+/**
+ * Whether a copy is the recorded tree, or that tree with execute added by hand, as on a copy an older build wrote
+ * without the bit. An older build also recorded Python caches, which no reader counts now: the stored record,
+ * which has to reproduce the recorded digest, says what the rest of that tree was (D-47).
+ */
+function holdsBytes(dest: string, digest: string, storeRoot: string): boolean {
   const files = readTree(dest, TREE_CEILING);
-  return treeDigest(files) === digest || treeDigest(files.map(withoutExecutable)) === digest;
+  const found = [treeDigest(files), treeDigest(files.map(withoutExecutable))];
+  if (found.includes(digest)) return true;
+  let record: TreeRecord | null;
+  try { record = readTreeRecordAt(storeRoot, digest); } catch { return false; }   // no readable record: not provably ours
+  const without = record && digestWithoutCaches(record, digest);
+  return !!without && found.includes(without);
 }
 
 /** `remove` for an `mcp_server`: one config entry per harness, and the lock entry that named them. */
@@ -2464,7 +2473,7 @@ export function resolveRemoveTargets(
         // D8: an unsigned project lock is never skill ownership evidence; rule 25 is user-private only.
         if (scope === "project") return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
         try {
-          recordDigest = holdsBytes(dest, entry.digest) ? entry.digest : null;
+          recordDigest = holdsBytes(dest, entry.digest, join(stateRoot(surface, scope), "store")) ? entry.digest : null;
         } catch (error) {
           if (!(error instanceof StoreError)) throw error;
           unreadableCause = error.message;
@@ -2474,7 +2483,7 @@ export function resolveRemoveTargets(
         if (committed.digest !== entry.digest) return { ok: false, lines: [`not ours: ${dest} is not the version the lock names`] };
         if (!force) {
           let same = false;
-          try { same = holdsBytes(dest, committed.digest); } catch { same = false; }
+          try { same = holdsBytes(dest, committed.digest, join(stateRoot(surface, scope), "store")); } catch { same = false; }
           if (!same) return { ok: false, lines: [`refused: ${dest} has changed since it was recorded; rerun with --force to remove it, or move it aside`] };
         }
       }

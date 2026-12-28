@@ -75,7 +75,7 @@ The module that resolves where an artifact could come from. Today that is a loca
 _Avoid_: catalog, registry, remote fetch
 
 **Store**:
-A local immutable content cache by digest, from which artifacts are materialised at their targets. A tree digest covers each file's path, bytes, link target and, when some file has it and another does not, owner executable bit.
+A local immutable content cache by digest, from which artifacts are materialised at their targets. A tree digest covers each file's path, bytes, link target and, when some file has it and another does not, owner executable bit. A `__pycache__` directory holding only `.pyc` files is not part of a tree.
 _Avoid_: cache, repository
 
 **Adapter**:

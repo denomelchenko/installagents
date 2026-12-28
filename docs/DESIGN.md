@@ -729,7 +729,10 @@ stored grant.
   not stop that write.
 - **Source intake.** `install` and `update` leave `.git` out of the source tree and refuse `.env*`
   (not `.env.example` or `.env.sample`), `.npmrc` and key files. Installed and stored trees are
-  read whole, so older installs still verify and can be removed.
+  not filtered that way, so an older install with those files still verifies and can be removed.
+- **Python cache.** A real directory named `__pycache__` holding only regular `.pyc` files is left
+  out of every tree the hub reads: it is not copied from a source, not digested, and deleted with
+  the skill on update or remove. A changed `.pyc` is therefore not reported.
 - **Executable bit.** The owner executable bit is part of the tree digest only when some file has it
   and another does not. exFAT and FAT report every file executable, so an all-executable tree has the
   digest of the same tree with none. An artifact with only some executable files is refused, before a
