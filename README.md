@@ -110,12 +110,14 @@ from the source, and refuse a source holding a name that may hold a secret: `.en
 directories too. The refusal names the path. `repair` replays the stored record, so an install made
 before this rule gets its `.git` and secret files back; `update` from a clean source replaces them.
 
-A Python cache, a directory named `__pycache__` holding only `.pyc` files, is not part of a skill. It
-is not copied from a source, and in an installed copy the hub does not count it: `verify` does not
-report a new or changed `.pyc`, and `remove`, `repair` and an `update` that writes delete it with the
-skill without asking for `--force`. An unchanged `update` leaves it. Python runs a `.pyc` whose header
-matches its source file, so a changed or planted one can run while `verify` stays clean. A
-`__pycache__` that holds anything else is copied and checked like any other directory.
+A Python cache, a directory named `__pycache__` holding only `.pyc` files, is not part of an artifact.
+This holds for every source and installed tree, an MCP server's source too: the cache is not copied,
+and the hub does not count it. `verify` does not report a new or changed `.pyc`, so an `update` whose
+source differs only by a `.pyc` answers `unchanged`. For a skill, `remove`, `repair` and an `update` that
+writes delete the cache with the skill without asking for `--force`; an unchanged `update` leaves it.
+Python runs a `.pyc` whose header matches its source file, so a changed or planted one can run while
+`verify` stays clean. A `__pycache__` that holds anything else is copied and checked like any other
+directory.
 An install made by an earlier build from a source with a cache reads as `drift`: `update` or a
 reinstall clears it, `repair` refuses it and `doctor` advises `update`, and `remove` works on it.
 
@@ -203,6 +205,10 @@ including an explicit `--force`, until the metadata is reset by hand: remove the
 `.installagents/state.json` (inspect `installagents doctor` first). A forged or unsigned project
 lock is never ownership evidence. Legacy unsigned user state is read as legacy and re-signed on the
 next user write.
+
+A scope that an earlier build locked with `the pending transaction is untrusted (duplicate entry target)`
+(two harness skill directories linked to one) stays locked: this version no longer creates that state and
+has no command that clears it.
 
 Ownership is per artifact kind:
 
