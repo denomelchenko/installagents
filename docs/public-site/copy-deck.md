@@ -192,7 +192,7 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 | Kind | `Skill`, `MCP server` (rows `CA-18`, `CA-19`) | `skill`, `mcp_server` |
 | Harness | one per adapter registry id, rendered as the id itself: `claude-code`, `codex`, `cursor`, `opencode`, `dsh`, `windsurf-devin`, `openhands` | the registry id |
 | Format | `parsed`, `not parsed`, `unreadable` | the state word |
-| Provenance | `declared`, `not declared`, `mismatch` | the state word |
+| Provenance | `licence declared`, `not declared`, `mismatch` | the state word |
 | Scanned | `scanned`, `not scanned`, `scan failed` | the state word |
 | Signed | `attested`, `no attestation` | the state word |
 
@@ -258,7 +258,7 @@ Four axes, always four, always in the order format, provenance, scanned, signed,
 | `AX-05` | Format axis, reached state word | `parsed` | 24 | 6 | 1 |
 | `AX-06` | Format axis, unfilled state word | `not parsed` | 24 | 10 | 2 |
 | `AX-07` | Format axis, failed state word | `unreadable` | 24 | 10 | 1 |
-| `AX-08` | Provenance axis, reached state word | `declared` | 24 | 8 | 1 |
+| `AX-08` | Provenance axis, reached state word | `licence declared` | 24 | 16 | 2 |
 | `AX-09` | Provenance axis, unfilled state word, and the licence value on a row | `not declared` | 24 | 12 | 2 |
 | `AX-10` | Provenance axis, failed state word | `mismatch` | 24 | 8 | 1 |
 | `AX-11` | Scanned axis, reached state word | `scanned` | 24 | 7 | 1 |

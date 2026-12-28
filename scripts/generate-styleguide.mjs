@@ -302,7 +302,7 @@ const AXIS_GROUPS = [
     note: "The state of an artifact whose source published everything the four axes ask for. All four marks are filled, in ink: nothing healthy is coloured.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
+      axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "scanned", "scanner gitleaks 8.18.0, input tree sha256-9ab3, finished 2026-10-14T09:12Z, findings 0", "reached"),
       axis("Signed", "attested", "verification result: attestation published by the source for revision 4f9c1ab", "reached"),
     ],
@@ -312,7 +312,7 @@ const AXIS_GROUPS = [
     note: "An unrun scan and an unstated signature are the normal case, not a fault. The marks are 1px outlines in the neutral mark colour, the borders and words are neutral, and the word error appears nowhere near them.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
+      axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "The hub runs no scanner.", "unreached"),
       axis("Signed", "no attestation", "The hub reads no attestation yet.", "unreached"),
     ],
@@ -322,7 +322,7 @@ const AXIS_GROUPS = [
     note: "A failed axis is filled in the signal colour, and its state word is the same colour. The rest of the page renders normally: the handoff block stays visible, because the product does not gate installation on its own format check.",
     axes: [
       axis("Format", "unreadable", "JSON parse error at line 12: expected a comma after the description field", "failed"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
+      axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "scan failed", "scanner gitleaks 8.18.0 exited 1: the scanner could not read the input tree", "failed"),
       axis("Signed", "no attestation", "The hub reads no attestation yet.", "unreached"),
     ],
@@ -332,7 +332,7 @@ const AXIS_GROUPS = [
     note: "An outline mark, an unreached border, and the state word printed as usual. The evidence line is the fixed sentence, because there is no data string to print.",
     axes: [
       axis("Format", "parsed", "manifest parsed; sha256 digest present", "reached"),
-      axis("Provenance", "declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
+      axis("Provenance", "licence declared", "source kind git, revision 4f9c1ab, integrity sha256-2f1c, licence Apache-2.0", "reached"),
       axis("Scanned", "not scanned", "This source states nothing about this axis.", "unevidenced"),
       axis("Signed", "no attestation", "This source states nothing about this axis.", "unevidenced"),
     ],
@@ -343,7 +343,7 @@ const VOCABULARY = [
   ["Format", "parsed", "reached", "filled, the ink the page is written in"],
   ["Format", "not parsed", "unreached", "outline, the neutral mark colour"],
   ["Format", "unreadable", "failed", "filled, the signal colour"],
-  ["Provenance", "declared", "reached", "filled, the ink the page is written in"],
+  ["Provenance", "licence declared", "reached", "filled, the ink the page is written in"],
   ["Provenance", "not declared", "unreached", "outline, the neutral mark colour"],
   ["Provenance", "mismatch", "failed", "filled, the signal colour"],
   ["Scanned", "scanned", "reached", "filled, the ink the page is written in"],
@@ -869,7 +869,7 @@ ${["1", "2", "3", "4", "5", "6", "7", "8"].map((n) => `<span class="sg-space-row
 <label class="sg-field" for="sg-kind"><span>Kind</span><select class="sg-select" id="sg-kind" name="kind"><option value="">any</option><option value="skill">skill</option><option value="mcp_server">mcp_server</option></select></label>
 <label class="sg-field" for="sg-harness"><span>Harness</span><select class="sg-select" id="sg-harness" name="harness"><option value="">any</option><option value="claude-code">claude-code</option><option value="codex">codex</option><option value="cursor">cursor</option><option value="dsh">dsh</option></select></label>
 <label class="sg-field" for="sg-format"><span>Format</span><select class="sg-select" id="sg-format" name="format"><option value="">any</option><option value="parsed">parsed</option><option value="not|parsed">not parsed</option><option value="unreadable">unreadable</option></select></label>
-<label class="sg-field" for="sg-provenance"><span>Provenance</span><select class="sg-select" id="sg-provenance" name="provenance"><option value="">any</option><option value="declared">declared</option><option value="not|declared">not declared</option><option value="mismatch">mismatch</option></select></label>
+<label class="sg-field" for="sg-provenance"><span>Provenance</span><select class="sg-select" id="sg-provenance" name="provenance"><option value="">any</option><option value="licence declared">licence declared</option><option value="not|declared">not declared</option><option value="mismatch">mismatch</option></select></label>
 <label class="sg-field" for="sg-scanned"><span>Scanned</span><select class="sg-select" id="sg-scanned" name="scanned"><option value="">any</option><option value="scanned">scanned</option><option value="not|scanned">not scanned</option><option value="scan|failed">scan failed</option></select></label>
 <label class="sg-field" for="sg-signed"><span>Signed</span><select class="sg-select" id="sg-signed" name="signed"><option value="">any</option><option value="attested">attested</option><option value="no|attestation">no attestation</option></select></label>
 <div class="sg-row">
@@ -916,7 +916,7 @@ ${matrixBody}
 </div>
 <div class="sg-result-axes">
 <span class="sg-result-axis"><span class="sg-axis-name">Format:</span> <span class="sg-axis-word">parsed</span></span>
-<span class="sg-result-axis"><span class="sg-axis-name">Provenance:</span> <span class="sg-axis-word">declared</span></span>
+<span class="sg-result-axis"><span class="sg-axis-name">Provenance:</span> <span class="sg-axis-word">licence declared</span></span>
 <span class="sg-result-axis"><span class="sg-axis-name">Scanned:</span> <span class="sg-axis-word">not scanned</span></span>
 <span class="sg-result-axis"><span class="sg-axis-name">Signed:</span> <span class="sg-axis-word">no attestation</span></span>
 </div>
@@ -929,7 +929,7 @@ ${matrixBody}
 </div>
 <div class="sg-result-axes">
 <span class="sg-result-axis"><span class="sg-axis-name">Format:</span> <span class="sg-axis-word sg-axis-word-failed">unreadable</span></span>
-<span class="sg-result-axis"><span class="sg-axis-name">Provenance:</span> <span class="sg-axis-word">declared</span></span>
+<span class="sg-result-axis"><span class="sg-axis-name">Provenance:</span> <span class="sg-axis-word">licence declared</span></span>
 <span class="sg-result-axis"><span class="sg-axis-name">Scanned:</span> <span class="sg-axis-word">not scanned</span></span>
 <span class="sg-result-axis"><span class="sg-axis-name">Signed:</span> <span class="sg-axis-word">no attestation</span></span>
 </div>

@@ -98,7 +98,7 @@ the worked examples a writer should copy the shape of, not the words.
 | `We couldn't verify this artifact, so proceed with caution.` | `Scanned: not scanned. Evidence: This source states nothing about this axis.` |
 | `Something went wrong while reading your installed artifacts.` | `The hub could not read its state.` |
 | `Great news, nothing needs fixing!` | `Nothing to repair` |
-| `This artifact is fully verified and safe to install.` | `Format: parsed, Provenance: declared, Scanned: scanned, Signed: attested`, each with its evidence line. |
+| `This artifact is fully verified and safe to install.` | `Format: parsed, Provenance: licence declared, Scanned: scanned, Signed: attested`, each with its evidence line. |
 | `Manage all your agent skills and MCP servers in one place.` | `Agent skills and MCP servers, with evidence attached` |
 | `Click here to browse the catalog.` | `Catalog` |
 | `No results found for your query.` | `0 artifacts match.` |
@@ -128,7 +128,7 @@ Rules that hold on every page:
 5. **Errors name the problem and the next step, in that order**, in the reader's words. Problem
    first, because a reader who is stuck wants to know whether they are stuck.
 6. **Every state carries its word.** Colour never carries a state alone, so the copy must carry it:
-   `symlink`, `copy`, `missing`, `drift`, `parsed`, `not parsed`, `unreadable`, `declared`,
+   `symlink`, `copy`, `missing`, `drift`, `parsed`, `not parsed`, `unreadable`, `licence declared`,
    `not declared`, `mismatch`, `scanned`, `not scanned`, `scan failed`, `attested`, `no attestation`.
    That list is closed. A twelfth phrase is not invented and a phrase is not replaced by a colour.
 7. **Nothing is summarised that the axes hold separately.** There is no combined trust level, no

@@ -177,7 +177,7 @@ export const AXES: readonly AxisSpec[] = [
   {
     key: "provenance",
     name: "Provenance",
-    reached: "declared",
+    reached: "licence declared",
     unreached: "not declared",
     failed: "mismatch",
     noEvidence: "The source declares no provenance for these bytes.",

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  AXES,
+  axisWord,
   catalogRow,
   dataValue,
   displayPath,
@@ -380,5 +382,13 @@ describe("unreadable state rendering (D-158)", () => {
     expect(css).toContain(".mark--unreadable");
     expect(css).toContain("var(--mark-unreadable)");
     expect(css).toContain(".state--unreadable");
+  });
+});
+
+describe("the reached provenance word (D-40)", () => {
+  it("claims a declared licence and nothing more", () => {
+    const provenance = AXES.find((a) => a.key === "provenance")!;
+    expect(axisWord(provenance, "reached")).toBe("licence declared");
+    expect(axisWord(provenance, "unreached")).toBe("not declared");
   });
 });

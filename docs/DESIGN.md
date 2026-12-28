@@ -482,7 +482,7 @@ installs one. A header-only table reads as a broken page and is banned.
      a handle for telling two entries apart in a list, and it is never the value a reader verifies
      against: the artifact card prints all 64 characters, and the visible ellipsis is what says so.
    - Line 2: the four axes as four separate inline elements, each reading `Format: parsed`,
-     `Provenance: declared`, `Scanned: not scanned`, `Signed: no attestation` at 13px. The axis name
+     `Provenance: licence declared`, `Scanned: not scanned`, `Signed: no attestation` at 13px. The axis name
      is `--text-muted`, the state word `--text-secondary`. No axis is dropped and no two axes are
      merged into one element. Evidence text belongs to the artifact card, not to this row.
    - A state word in the red family is legal here only for a failed state, and uses
@@ -821,7 +821,7 @@ phrase with a colour.
 | Axis | Reached (filled) | Not reached (unfilled) | Failed (filled, red) |
 | --- | --- | --- | --- |
 | Format | `parsed` | `not parsed` | `unreadable` |
-| Provenance | `declared` | `not declared` | `mismatch` |
+| Provenance | `licence declared` | `not declared` | `mismatch` |
 | Scanned | `scanned` | `not scanned` | `scan failed` |
 | Signed | `attested` | `no attestation` | not applicable: the hub verifies the source's claim, it never makes one |
 
