@@ -45,7 +45,8 @@ export const TOOLS: ToolSpec[] = [
 
 type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
 /** What one tool call did before its answer; per call, because calls overlap. */
-type Told = { recovered: boolean };
+type Told = { recovered: boolean; unchecked: string[] };
+const UNCHECKED_NOTE = "note: could not check the other root for an interrupted write: ";
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
 /** How long the MCP dialog waits. A client may stop waiting at its own timeout (D-206); CLI keeps 120 s. */
 export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
@@ -183,7 +184,8 @@ export function createHubTools(deps: HubDeps) {
       catch (error) { failed.push(error instanceof Error ? error.message : String(error)); }
     }
     const found = foundFor(name);
-    if (found.length) return { found };
+    // A refusal below already lists the errors, so they are noted on the found path only.
+    if (found.length) { told.unchecked.push(...failed); return { found }; }
     const lines = ["not ours: " + name, ...failed];
     return { found, refusal: { ok: false, exit: EXIT.needsHuman, data: { error: lines.join("; "), name }, lines } };
   };
@@ -722,9 +724,14 @@ export function createHubTools(deps: HubDeps) {
    */
   async function call(name: ToolName, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ToolResult> {
     // D-227: a call that recovered says so in whatever it answers, refusals and errors included.
-    const told: Told = { recovered: false };
-    const disclose = (result: ToolResult): ToolResult =>
-      told.recovered && !result.lines.includes(RECOVERED_NOTE) ? { ...result, lines: [RECOVERED_NOTE, ...result.lines] } : result;
+    const told: Told = { recovered: false, unchecked: [] };
+    const disclose = (result: ToolResult): ToolResult => {
+      const notes = [
+        ...(told.recovered && !result.lines.includes(RECOVERED_NOTE) ? [RECOVERED_NOTE] : []),
+        ...told.unchecked.map((error) => UNCHECKED_NOTE + error),
+      ];
+      return notes.length ? { ...result, lines: [...notes, ...result.lines] } : result;
+    };
     try {
       return disclose(await run(name, args, told, signal));
     } catch (error) {
