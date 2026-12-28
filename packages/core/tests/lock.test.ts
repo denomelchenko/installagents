@@ -269,7 +269,10 @@ describe("D4 manual unlock and owner publication", () => {
       return (await import("../src/lock.js")).processStart(process.pid);
     };
     try {
-      expect(await startIn("Asia/Tokyo")).toBe(await startIn("America/Lima"));
+      const tokyo = await startIn("Asia/Tokyo");
+      expect(tokyo).not.toBeNull();
+      expect(tokyo).not.toMatch(/^lsof-sha256:/);
+      expect(tokyo).toBe(await startIn("America/Lima"));
     } finally {
       if (before === undefined) delete process.env.TZ; else process.env.TZ = before;
       vi.resetModules();
