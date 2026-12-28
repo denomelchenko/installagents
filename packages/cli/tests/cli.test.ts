@@ -2450,6 +2450,20 @@ describe("OS approval", () => {
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# v2");
   });
 
+  it("shows an old relative recorded source in the approval dialog as recorded", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    writeFileSync(lockFile, readFileSync(lockFile, "utf8").replace(JSON.stringify(w.skill), JSON.stringify("recorded/demo")));
+    const requests: OsApprovalRequest[] = [];
+    w.lines = [];
+    const capture = { ...deps(w), approveOs: async (request: OsApprovalRequest) => { requests.push(request); return { approved: true as const }; } };
+    expect(await runCli(["remove", w.name, "--confirm"], capture)).toBe(EXIT.clean);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.detail).toContain("source: recorded/demo");
+    expect(requests[0]!.detail).not.toContain(`source: ${canonical("recorded/demo")}`);
+  });
+
   it("asks the OS for export with the preview digest and outDir, denies without writing, writes on approval", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);

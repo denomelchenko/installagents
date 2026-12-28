@@ -99,7 +99,7 @@ only: install and update record a lock entry with `source: "local"` and the abso
 source directory as `ref` (so a project `lock.json` holds a path from your machine). `update`
 refuses a relative `ref` written by an earlier build: install from the directory again. A local
 artifact's manifest declares `source` as `{ "kind": "local", "ref": … }`; the lock reader also
-accepts a canonical `https://` URL without credentials as a stored reference.
+accepts a canonical `https://` URL without credentials as an entry `source`.
 There is no git, registry or remote catalog fetch.
 
 `install` and `update` leave `.git` (any depth, any case, directory or file) out of what they take

@@ -280,6 +280,19 @@ describe("mcp tools", () => {
     expect(repaired.data).toEqual({ repaired: w.name, scope: "user" });
   });
 
+  it("shows an old relative recorded source in the hub_repair dialog as recorded", async () => {
+    const w = world();
+    const { approveOs, requests } = osRecorder();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    writeFileSync(lockFile, readFileSync(lockFile, "utf8").replace(JSON.stringify(w.skill), JSON.stringify("recorded/demo")));
+    expect((await hub.call("hub_repair", { name: w.name })).ok).toBe(true);
+    expect(requests.at(-1)?.verb).toBe("repair");
+    expect(requests.at(-1)?.detail).toContain("source: recorded/demo");
+    expect(requests.at(-1)?.detail).not.toContain(`source: ${canonical("recorded/demo")}`);
+  });
+
   // D-79/D-33: a destination the hub never wrote refuses with exit 5 and names the CLI --force; a
   // force flag sent on the wire is ignored, because it is never the person's confirmation.
   it("refuses a foreign destination and names the CLI force, ignoring a wire force", async () => {
