@@ -191,7 +191,7 @@ export function buildMatrix(
           // Ownership is by destination and health by digest: shared bases and same-name foreign
           // directories keep the meaning they had before memoization (findings 6, 7).
           const owned = scope === "project"
-            ? trusted && recordIndex.committedTargets.has(destKey(path))
+            ? trusted && (recordIndex.committedTargets.has(destKey(path)) || recordIndex.committedTargets.has(canonical(path)))
             : recordIndex.committedTargets.has(destKey(path)) || (!recordIndex.anyTargets.has(destKey(path)) && !!entry && digest === entry.digest);
           const link = entry ? "drift" : "symlink";
           const state: RowState =

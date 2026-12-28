@@ -236,6 +236,19 @@ describe("linked skill roots (D-223)", () => {
     expect(readTrustedState(surface, "project").state.pending).toBeUndefined();
     expect((await installServer(adapters, surface, "project", { dir: w.skill, name: "srv", server: { command: "node" }, targets: ["cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
   });
+
+  it("keeps a per-skill link under a real skills root owned by the hub in a project listing", async () => {
+    const { w, surface, request, ok } = linked("project");
+    await ok(installArtifact(adapters, surface, "project", { ...request, targets: ["claude-code"] }));
+    await ok(installArtifact(adapters, surface, "project", { ...request, targets: ["codex"] }));
+    // Root link replaced by a real directory, with one per-skill link into the shared copy.
+    rmSync(join(w.projectRoot, ".claude", "skills"));
+    mkdirSync(join(w.projectRoot, ".claude", "skills"));
+    symlinkSync(join("..", "..", ".agents", "skills", "demo"), join(w.projectRoot, ".claude", "skills", "demo"));
+    const row = matrixRows(adapters, surface, readRoots(surface), "project").find((r) => r.name === "demo" && r.harness === "claude-code");
+    expect(row?.path).toBe(join(w.projectRoot, ".claude", "skills", "demo"));
+    expect(row?.origin).toBe("hub");
+  });
 });
 
 describe("Python cache (D-228)", () => {
