@@ -5,7 +5,7 @@ import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
-import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigOrigin } from "./config.js";
+import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigExpectation, type ConfigOrigin } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
@@ -704,6 +704,8 @@ function refusePartialInstallContentChange(
 interface TxEntryInput extends Omit<PendingEntry, "stageSlot" | "backupSlot" | "restoreSlot" | "trashSlot"> {
   files?: TreeFile[];
   bytes?: string;
+  /** D-39: a config entry's own before and after digests, which the approval binds. */
+  sides?: { before: string | null; after: string | null };
 }
 
 interface TxPlan {
@@ -798,8 +800,24 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
   };
 }
 
+/**
+ * D-39: what a person approves for one destination. A config file belongs to someone else and changes
+ * while the dialog is open, so it is bound by this server's entry; a skill by its whole tree.
+ */
+function approvedSides(entry: TxEntryInput): Pick<TransactionReplacement, "before" | "after" | "beforeDigest" | "afterDigest"> {
+  if (entry.sides) {
+    const { before, after } = entry.sides;
+    return { before: before === null ? "absent" : "entry", after: after === null ? "absent" : "entry", beforeDigest: before, afterDigest: after };
+  }
+  return {
+    before: entry.before.kind,
+    after: entry.after.kind,
+    beforeDigest: entry.before.kind === "absent" ? null : entry.before.digest,
+    afterDigest: entry.after.kind === "absent" ? null : entry.after.digest,
+  };
+}
+
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
-  const beforeName = (entry: TxEntryInput): string => entry.before.kind;
   const written = plan.entries.flatMap((entry) => entry.files ?? []);
   const files = [...new Set(written.map((f) => f.path))];
   const executables = [...new Set(written.filter((f) => f.executable).map((f) => f.path))];
@@ -815,16 +833,10 @@ function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
     ...(plan.journal.source !== undefined ? { source: plan.journal.source } : {}),
     ...(plan.journal.digest !== undefined ? { digest: plan.journal.digest } : {}),
     force: plan.force ?? false,
-    replacements: plan.entries.map((entry) => ({
-      target: entry.target,
-      adapterId: entry.adapterId,
-      targetKind: entry.targetKind,
-      before: beforeName(entry),
-      after: entry.after.kind,
-      beforeDigest: entry.before.kind === "absent" ? null : entry.before.digest,
-      afterDigest: entry.after.kind === "absent" ? null : entry.after.digest,
-      summary: `${beforeName(entry)} -> ${entry.after.kind}`,
-    })),
+    replacements: plan.entries.map((entry) => {
+      const sides = approvedSides(entry);
+      return { target: entry.target, adapterId: entry.adapterId, targetKind: entry.targetKind, ...sides, summary: `${sides.before} -> ${sides.after}` };
+    }),
   };
   return { ...info, planDigest: planDigest(info) };
 }
@@ -1184,6 +1196,12 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
     syncParent(entry.target);
   };
 
+  // A config this transaction never replaced (its stage still waits, or no backup was taken yet) holds
+  // someone else's edit: there is nothing to undo.
+  const there = (slot: string | null): boolean => slot !== null && kindOf(slot).present;
+  if (entry.targetKind === "config" && (there(entry.stageSlot) || (!beforeAbsent && !there(entry.backupSlot)))
+    && !pathMatchesAfter(entry, hashPath(entry.target))) return;
+
   if (beforeAbsent) {
     const info = hashPath(entry.target);
     if (!info.present) return;
@@ -1341,14 +1359,15 @@ async function transact(
     const plan = await prepare(trusted.state, lockBefore, trusted.identity, key);
     const info = transactionPlanInfo(plan, scope);
     if (options.expectedPlanDigest !== undefined && options.expectedPlanDigest !== info.planDigest) {
-      throw new DecisionError({ code: EXIT.needsHuman, lines: ["the plan changed since it was previewed; rerun the command to preview the current plan"] });
+      // A named error, so every verb's catch answers it as a refusal.
+      throw new StoreError("the plan changed since it was previewed; rerun the command to preview the current plan");
     }
     const at = new Date().toISOString();
     const tx = randomUUID();
     // Ordinary user-private paths keep the spelling the person gave; shared/project roots are canonical.
     const txPath = (path: string): string => trusted.identity.authScope === "project" || trusted.identity.requested === "project" || trusted.identity.shared ? canonicalTarget(path) : path;
     const pendingEntries: PendingEntry[] = plan.entries.map((input, i) => {
-      const { files: _files, bytes: _bytes, ...rest } = input;
+      const { files: _files, bytes: _bytes, sides: _sides, ...rest } = input;
       const target = txPath(input.target);
       return {
         ...rest,
@@ -1888,6 +1907,10 @@ function requiresClaims(surface: Surface, scope: Scope): boolean {
 }
 function siteKey(site: ConfigTarget): string { return canonicalPath(site.file); }
 function valueDigest(value: unknown): string { return sha256Hex(stable(value)); }
+/** The expectation is this transaction's own read of the entry, so it is the "before" value. */
+function entrySides(before: ConfigExpectation, after?: Record<string, unknown>): NonNullable<TxEntryInput["sides"]> {
+  return { before: "expected" in before ? valueDigest(before.expected) : null, after: after ? valueDigest(after) : null };
+}
 function coveredClaim(adapterList: readonly Adapter[], surface: Surface, scope: Scope, targets: readonly string[], claim: ServerClaim): boolean {
   if (!targets.includes(claim.adapterId)) return false;
   const adapter = adapterList.find((a) => a.id === claim.adapterId);
@@ -2021,9 +2044,11 @@ export async function installServer(
               claimsAfter,
               configOrigins,
               entries: existing.map(({ id, site, expectation }) => {
-                const rendered = renderConfigWrite(site, name, site.entry(freshServer), expectation);
+                const value = site.entry(freshServer);
+                const rendered = renderConfigWrite(site, name, value, expectation);
                 if (rendered.origin) configOrigins[siteKey(site)] = rendered.origin;
                 return {
+                  sides: entrySides(expectation, value),
                   artifact: { name, kind: "mcp_server" as const }, adapterId: id, target: site.file, targetKind: "config" as const,
                   before: configBeforeInput(rendered), after: { kind: "file" as const, digest: rendered.afterDigest, mode: rendered.mode },
                   bytes: rendered.next,
@@ -2512,7 +2537,7 @@ export async function removeServer(
         if (!rendered.removed) throw new ConfigError(`${site.file} does not hold a ${name} entry`);
         if (rendered.emptied) configOrigins[siteKey(site)] = null;
         return { artifact: { name, kind: "mcp_server" as const }, adapterId: id!, target: site.file, targetKind: "config" as const,
-          before: configBeforeInput(rendered)!,
+          sides: entrySides({ expected: value }), before: configBeforeInput(rendered)!,
           ...(rendered.next === null
             ? { after: { kind: "absent" as const } }
             : { after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next }) };
@@ -2622,7 +2647,7 @@ async function repairServer(
         const adapterId = entry.targets.find((id) => adapterList.find((a) => a.id === id)?.config?.(scope, opts)?.file === site.file) ?? "";
         if (!adapterId) throw new ConfigError(`no harness in the lock owns the config file ${site.file}`);
         return { artifact: { name, kind: "mcp_server" as const }, adapterId, target: site.file, targetKind: "config" as const,
-          before: configBeforeInput(rendered)!, after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
+          sides: entrySides(expectation, value), before: configBeforeInput(rendered)!, after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
       });
       return { artifactKind: "mcp_server", force, lockAfter: current, recordsAfter: state.records, claimsAfter, configOrigins, entries,
         journal: { verb: "repair", name, targets: doorTargets, digest: entry.digest, source: entry.source } };

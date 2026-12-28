@@ -697,6 +697,9 @@ stored grant.
   records, per config path, what a removal cannot read back from the file (the file was absent or
   blank, the container key was absent, the whitespace inside an empty object), so `install` then
   `remove` returns the file byte for byte.
+  For a harness config file the digest binds the file path and this server's entry before and
+  after, not the whole file, and the write goes into a fresh read taken under the writer lock: an
+  unrelated change made while the dialog is open is kept, a change to the entry refuses the plan.
 - **CLI.** `--confirm` only requests the dialog. It never authorizes a write by itself, and there
   is no stdin or TTY `yes` prompt. Without `--confirm` a write prints its preview and exits `5`.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first

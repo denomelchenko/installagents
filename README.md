@@ -214,6 +214,9 @@ files and executable files a skill write puts down, replacements and the first n
 `mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
 the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
 and the refusal says why.
+For a harness config file the digest binds the file path and this server's entry before and after,
+not the whole file: a harness may rewrite the rest while the dialog is open. The write goes into a
+fresh read of the file; a change to this entry refuses it.
 Planning is recovery-first: if a previously interrupted transaction is already on disk, it is
 recovered before the prompt and the preview carries a recovery note. Apart from that recovery and
 hub-private lock or state bookkeeping needed to plan, no target, lock, state or store content

@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { installServer, remove, updateArtifact } from "../src/usecases.js";
+import { installServer, remove, repair, updateArtifact, type Decision } from "../src/usecases.js";
 import { readTrustedState } from "../src/state.js";
+import { Store } from "../src/store.js";
 import { renderConfigRemoval, renderConfigWrite } from "../src/config.js";
 
 // One destination whose next rename fails, so a rollback can be driven after an earlier cutover.
@@ -229,6 +230,104 @@ describe("config origins in state.json", () => {
     mkdirSync(join(w.surface.home, ".installagents"), { recursive: true });
     writeFileSync(join(w.surface.home, ".installagents", "state.json"), JSON.stringify({ version: 1, records: [], configOrigins: { [w.file("cursor")]: { inner: '"x":1' } } }));
     expect(() => readTrustedState(w.surface, "user")).toThrow(/configOrigins/);
+  });
+});
+
+describe("an approval binds this entry, not the whole file (D-39)", () => {
+  const BASE = '{\n  "numStartups": 1,\n  "mcpServers": {}\n}\n';
+  const bump = (body: string) => body.replace('"numStartups": 1', '"numStartups": 2');
+  const STALE = "the plan changed since it was previewed";
+  type Run = (w: ReturnType<typeof world>, extra: { planOnly?: boolean; expectedPlanDigest?: string }) => Promise<Decision>;
+  /** Preview, let someone else edit the file while the dialog is open, then run the approved plan. */
+  const approveAfter = async (w: ReturnType<typeof world>, run: Run, edit: (body: string) => string) => {
+    const preview = await run(w, { planOnly: true });
+    expect(preview.code, preview.lines.join("\n")).toBe(EXIT.clean);
+    w.put("claude-code", edit(w.get("claude-code")!));
+    const edited = w.get("claude-code")!;
+    const answer = await run(w, { expectedPlanDigest: preview.plan!.planDigest });
+    return { answer, edited };
+  };
+  const verbs: Record<string, { setup: (w: ReturnType<typeof world>) => Promise<void>; run: Run; own: (body: string) => string }> = {
+    install: {
+      setup: async (w) => { w.put("claude-code", BASE); },
+      run: (w, extra) => { const { dir, server } = w.source("files"); return installServer(adapters, w.surface, "user", { name: "files", dir, server, targets: ["claude-code"], approved: true, force: false, ...extra }); },
+      own: (body) => body.replace('"mcpServers": {}', '"mcpServers": { "files": { "command": "theirs" } }'),
+    },
+    remove: {
+      setup: async (w) => { w.put("claude-code", BASE); await w.install("files", ["claude-code"]); },
+      run: (w, extra) => remove(adapters, w.surface, "user", { name: "files", approved: true, force: false, ...extra }),
+      own: (body) => body.replace('"s.js"', '"theirs.js"'),
+    },
+    update: {
+      setup: async (w) => { w.put("claude-code", BASE); await w.install("files", ["claude-code"]); w.source("files", ["new.js"]); },
+      run: (w, extra) => updateArtifact(adapters, w.surface, "user", { name: "files", approved: true, force: true, ...extra }),
+      own: (body) => body.replace('"s.js"', '"theirs.js"'),
+    },
+    repair: {
+      setup: async (w) => { w.put("claude-code", BASE); await w.install("files", ["claude-code"]); w.put("claude-code", w.get("claude-code")!.replace('"s.js"', '"drifted.js"')); },
+      run: (w, extra) => repair(adapters, w.surface, "user", { name: "files", approved: true, force: true, ...extra }),
+      own: (body) => body.replace('"drifted.js"', '"theirs.js"'),
+    },
+  };
+
+  for (const [verb, { setup, run, own }] of Object.entries(verbs)) {
+    it(`${verb}: an unrelated key that changed is kept and the write goes ahead`, async () => {
+      const w = world();
+      await setup(w);
+      const { answer } = await approveAfter(w, run, bump);
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+      expect(w.get("claude-code")).toContain('"numStartups": 2');
+    });
+    it(`${verb}: this entry that changed is refused and nothing is written`, async () => {
+      const w = world();
+      await setup(w);
+      const { answer, edited } = await approveAfter(w, run, own);
+      expect(answer.code).not.toBe(EXIT.clean);
+      if (verb !== "install") expect(answer.lines.join("\n")).toContain(verb === "remove" ? "differs from the recorded entry" : STALE);
+      expect(w.get("claude-code")).toBe(edited);
+    });
+  }
+
+  it("install: a config another program created while the dialog was open is merged into", async () => {
+    const w = world();
+    const { run } = verbs.install!;
+    const preview = await run(w, { planOnly: true });
+    w.put("claude-code", BASE);
+    const answer = await run(w, { expectedPlanDigest: preview.plan!.planDigest });
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(w.get("claude-code")).toContain('"numStartups": 1');
+  });
+
+  it("a rollback restores the fresh read, so the edit made during approval survives", async () => {
+    const w = world();
+    w.put("claude-code", BASE);
+    w.put("cursor", BASE);
+    const { dir, server } = w.source("files");
+    const request = { name: "files", dir, server, targets: ["claude-code", "cursor"], approved: true, force: false };
+    const preview = await installServer(adapters, w.surface, "user", { ...request, planOnly: true });
+    w.put("claude-code", bump(BASE));
+    failing.target = w.file("cursor");
+    await expect(installServer(adapters, w.surface, "user", { ...request, expectedPlanDigest: preview.plan!.planDigest })).rejects.toThrow("injected");
+    expect(w.get("claude-code")).toBe(bump(BASE));
+    expect(w.get("cursor")).toBe(BASE);
+    expect(readTrustedState(w.surface, "user").state.pending).toBeUndefined();
+  });
+
+  it("an edit between the fresh read and the write refuses, keeps the edit and leaves nothing pending", async () => {
+    const w = world();
+    w.put("claude-code", BASE);
+    const put = Store.prototype.putTree;
+    const spy = vi.spyOn(Store.prototype, "putTree").mockImplementation(function (this: Store, files) {
+      w.put("claude-code", bump(BASE));
+      return put.call(this, files);
+    });
+    const { dir, server } = w.source("files");
+    const answer = await installServer(adapters, w.surface, "user", { name: "files", dir, server, targets: ["claude-code"], approved: true, force: false });
+    spy.mockRestore();
+    expect(answer.lines.join("\n")).toContain("destination changed during transaction");
+    expect(w.get("claude-code")).toBe(bump(BASE));
+    expect(readTrustedState(w.surface, "user").state.pending).toBeUndefined();
+    await w.install("files", ["claude-code"]);
   });
 });
 it.each(["a\n#tok", "a\n[x]", "a\n[x]\n#b", "a\n\n# c"])("removes a TOML entry whose value spans lines: %j", (value) => {
