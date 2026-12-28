@@ -6,12 +6,12 @@ import { dirname, join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
 import { WHOLESALE_REPLACEMENT } from "../../cli/src/site.js";
 import { adapters } from "../../adapters/src/registry.js";
-import { canonical, runOsApproval } from "../../core/src/approval.js";
+import { canonical, formatOsApprovalText, runOsApproval } from "../../core/src/approval.js";
 import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
 import { unlockBreakPath, unlockCommand, WRITER } from "../../core/src/lock.js";
 import { parseManifest } from "../../core/src/manifest.js";
 import { createHubTools, MCP_APPROVAL_TIMEOUT_MS, TOOLS } from "../src/tools.js";
-import { planDigest, updateArtifact } from "../../core/src/usecases.js";
+import { installArtifact, planDigest, updateArtifact } from "../../core/src/usecases.js";
 
 const approveAll: OsApprover = async () => ({ approved: true });
 
@@ -577,6 +577,38 @@ describe("mcp tools", () => {
     const error = (answer.data as { error: string }).error;
     for (const adapter of adapters) expect(error).toContain(adapter.id);
     expect(readFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("names the files in the dialog, last, and keeps a long list short (D-41)", async () => {
+    const w = world();
+    // Sorts first, and each mark escapes to six characters: it must not hide the names after it.
+    writeFileSync(join(w.skill, `!${"\u202e".repeat(50)}`), "x");
+    for (let i = 0; i < 40; i++) writeFileSync(join(w.skill, `note-${String(i).padStart(2, "0")}.md`), "x");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_install", { path: w.skill, target: "codex" });
+    const detail = os.requests[0]!.detail!;
+    expect(detail).toContain("files: 42");
+    expect(detail.at(-1)).toMatch(/^file names: \.\.\..*, SKILL\.md, note-00\.md, .*, and \d+ more$/);
+    expect(detail.at(-1)!.length).toBeLessThan(200);
+    expect(formatOsApprovalText(os.requests[0]!)).toContain("file names: ");
+  });
+
+  it("names the files once, last, when one dialog covers two roots (D-41)", async () => {
+    const w = world();
+    for (let i = 0; i < 12; i++) writeFileSync(join(w.skill, `note-${i}.md`), "x");
+    for (const scope of ["user", "project"] as const) {
+      expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, scope, { dir: w.skill, name: w.name, targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    }
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_update", { name: w.name });
+    const detail = os.requests[0]!.detail!;
+    for (const scope of ["user", "project"]) expect(detail).toContain(`scope ${scope} files: 13`);
+    expect(detail.filter((line) => line.startsWith("file names: "))).toHaveLength(1);
+    expect(detail.at(-1)).toMatch(/^file names: SKILL\.md, /);
+    expect(formatOsApprovalText(os.requests[0]!)).toContain(join(w.projectRoot, ".agents", "skills", w.name));
   });
 
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is

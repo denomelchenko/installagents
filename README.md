@@ -100,6 +100,13 @@ only: install and update record a lock entry with `source: "local"` and the sour
 lock reader also accepts a canonical `https://` URL without credentials as a stored reference.
 There is no git, registry or remote catalog fetch.
 
+`install` and `update` leave `.git` (any depth, any case, directory or file) out of what they take
+from the source, and refuse a source holding a name that may hold a secret: `.env*` except
+`.env.example` and `.env.sample`, `.npmrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, and `id_rsa`,
+`id_dsa`, `id_ecdsa`, `id_ed25519`, each also with `_sk`. The match ignores case and applies to
+directories too. The refusal names the path. `repair` replays the stored record, so an install made
+before this rule gets its `.git` and secret files back; `update` from a clean source replaces them.
+
 `--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
 the preview names the key and the length of its value in bytes, never the value itself, and a tool
 surface has no such flag at all.
@@ -192,7 +199,8 @@ Ownership is per artifact kind:
 Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and every MCP
 write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
 approval at action time. The dialog shows a concise action summary and the full plan digest, plus
-bounded detail lines for targets, destinations, source, `from`/`to`, `force` and replacements. For an
+bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
+files a skill write puts down, replacements and the first file names. For an
 `mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
 the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
 and the refusal says why.

@@ -684,7 +684,8 @@ stored grant.
   with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
   `hub_repair`), requests one native OS approval at action time. The dialog shows a concise action
   summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
-  `from`/`to`, `force` and replacements. An `mcp_server` also names its launch: the command and
+  `from`/`to`, `force`, the number of files a skill write puts down,
+  replacements and the first file names. An `mcp_server` also names its launch: the command and
   arguments, escaped, and each env key by name; env values never appear, and a launch too long for
   the dialog is refused with its reason. Planning is recovery-first: an interrupted transaction
   already on disk is recovered before the prompt and the preview carries a recovery note. Apart
@@ -719,6 +720,9 @@ stored grant.
   killed, and the call answers `cancelled`, checked again before each write and between roots of
   `hub_update` and `hub_remove`. Residual: an abort that arrives inside a write's `transact` does
   not stop that write.
+- **Source intake.** `install` and `update` leave `.git` out of the source tree and refuse `.env*`
+  (not `.env.example` or `.env.sample`), `.npmrc` and key files. Installed and stored trees are
+  read whole, so older installs still verify and can be removed.
 - **Loader variables.** `install` and `update` refuse an `mcp_server` whose env sets
   `NODE_OPTIONS`, `PATH`, `BASH_ENV`, `PYTHONPATH`, `LD_*` or `DYLD_*`, because the dialog names env
   keys only. The check is at intake: `repair` replays a stored record as it is.

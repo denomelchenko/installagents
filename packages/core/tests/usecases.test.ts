@@ -61,6 +61,74 @@ describe("loader env refusal (D-38)", () => {
   });
 });
 
+describe("source intake (D-41)", () => {
+  const request = (dir: string) => ({ dir, name: "demo", targets: ["codex"], approved: true, force: false });
+
+  it("leaves .git out at any depth and in any case, as a directory or a file", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    mkdirSync(join(w.skill, ".git"));
+    writeFileSync(join(w.skill, ".git", "config"), "url = https://token@example/x");
+    mkdirSync(join(w.skill, "sub", "deep"), { recursive: true });
+    writeFileSync(join(w.skill, "sub", ".GIT"), "gitdir: /elsewhere");
+    writeFileSync(join(w.skill, "sub", "deep", "note.md"), "x");
+    writeFileSync(join(w.skill, ".gitignore"), "dist");
+    expect((await installArtifact(adapters, surface, "user", request(w.skill))).code).toBe(EXIT.clean);
+    const copy = join(w.home, ".agents", "skills", "demo");
+    expect(existsSync(join(copy, ".git"))).toBe(false);
+    expect(existsSync(join(copy, "sub", ".GIT"))).toBe(false);
+    expect(existsSync(join(copy, "sub", "deep", "note.md"))).toBe(true);
+    expect(existsSync(join(copy, ".gitignore"))).toBe(true);
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    expect((await updateArtifact(adapters, surface, "user", { name: "demo", approved: true })).update?.unchanged).toBe(true);
+  });
+
+  it.each([".env", ".ENV.local", ".envrc", ".env.template", ".npmrc", "server.pem", "tls.KEY", "cert.p12", "cert.pfx", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_ed25519_sk", ".env\nx"])("refuses %s, names it and writes nothing", async (name) => {
+    const w = world();
+    mkdirSync(join(w.skill, "conf"));
+    writeFileSync(join(w.skill, "conf", name), "secret");
+    const answer = await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request(w.skill))
+      .catch((error: Error) => ({ code: EXIT.needsHuman, lines: [error.message] }));
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(join(w.skill, "conf", name).replace("\n", "\\u000a"));
+    expect(existsSync(join(w.home, ".agents"))).toBe(false);
+  });
+
+  it("refuses a source inside a .git directory", async () => {
+    const w = world();
+    const inside = join(w.skill, ".git", "modules", "x");
+    mkdirSync(inside, { recursive: true });
+    writeFileSync(join(inside, "SKILL.md"), "x");
+    const answer = await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request(inside))
+      .catch((error: Error) => ({ code: EXIT.needsHuman, lines: [error.message] }));
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("is inside a .git directory");
+    expect(existsSync(join(w.home, ".agents"))).toBe(false);
+  });
+
+  it.each([".env.example", ".env.sample", "id_rsa.pub", "keys.md", "environment.ts"])("installs %s", async (name) => {
+    const w = world();
+    writeFileSync(join(w.skill, name), "x");
+    expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request(w.skill))).code).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo", name))).toBe(true);
+  });
+
+  it("refuses an mcp server source and an update that gained a secret", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", request(w.skill))).code).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, ".env"), "TOKEN=1");
+    const update = await updateArtifact(adapters, surface, "user", { name: "demo", approved: true });
+    expect(update.code).toBe(EXIT.needsHuman);
+    expect(update.lines.join("\n")).toContain(".env may hold a secret");
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: w.skill }, digest: "a".repeat(64), server: { command: "node" } }));
+    const server = await installServer(adapters, surface, "user", { name: "srv", dir: w.skill, server: { command: "node" }, targets: ["cursor"], approved: true, force: false });
+    expect(server.code).toBe(EXIT.needsHuman);
+    expect(server.lines.join("\n")).toContain(".env may hold a secret");
+    expect(existsSync(join(w.home, ".cursor"))).toBe(false);
+  });
+});
+
 describe("installArtifact", () => {
   // A3.6: this is the surface a second caller reaches with no argv, so the guards the CLI case
   // carried have to live here. Today only `packages/cli/src/index.ts` calls it, which is exactly why
@@ -2264,7 +2332,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(pending.committedAt).toBeUndefined();
     const stateBefore = readFileSync(stateAt(w, "user"), "utf8");
     const lockBefore = readFileSync(lockAt(w, "user"), "utf8");
-    const blocked = await installArtifact(adapters, surface, "user", { ...request, dir: w.home, name: "other", targets: ["cursor"] });
+    const blocked = await installArtifact(adapters, surface, "user", { ...request, name: "other", targets: ["cursor"] });
     expect(blocked.code).toBe(EXIT.needsHuman);
     expect(blocked.lines.join("\n")).toContain("unlock");
     expect(readFileSync(stateAt(w, "user"), "utf8")).toBe(stateBefore);

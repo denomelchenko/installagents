@@ -515,6 +515,9 @@ export function createHubTools(deps: HubDeps) {
           from, to,
           plans: moving.map((m) => ({ ...m.plan, scope: m.scope })),
         };
+        const roots = moving.map((m) => ({ m, detail: osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? [] }));
+        // The names go once, last: a long list must not hide a line of either root.
+        const isList = (line: string): boolean => /^(executable files|file names): /.test(line);
         const verdict = await askOs({
           verb: "update", name, scope: osScope, digest: aggregate,
           summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
@@ -525,10 +528,11 @@ export function createHubTools(deps: HubDeps) {
             `destinations: ${preview.destinations.join(", ") || "none"}`,
             `from: ${from.join(", ") || "absent"}`,
             `to: ${to.join(", ") || "absent"}`,
-            ...moving.flatMap((m) => [
+            ...roots.flatMap(({ m, detail }) => [
               `scope ${m.scope}: plan digest ${m.plan.planDigest}`,
-              ...(osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? []).map((line) => `scope ${m.scope} ${line}`),
+              ...detail.filter((line) => !isList(line)).map((line) => `scope ${m.scope} ${line}`),
             ]),
+            ...new Set(roots.flatMap((r) => r.detail.filter(isList))),
           ],
         }, signal);
         if (!verdict.approved) {

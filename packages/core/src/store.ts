@@ -3,6 +3,7 @@ import { chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsy
 import type { Dirent, Stats } from "node:fs";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { Metadata } from "./manifest.js";
+import { previewSafe } from "./authorise.js";
 
 export type Digest = string;
 export type TreeFile = { path: string; mode: "file" | "symlink"; content?: Uint8Array; target?: string };
@@ -83,17 +84,26 @@ export function assertRegularFile(path: string, noun = "blob"): void {
   if (!stats.isFile()) throw new StoreError(`cannot read ${path}: it is a ${specialKind(stats)}, and only a regular file is a ${noun}`);
 }
 
+/** Names that may hold a secret. Refused in a source, never in a tree already installed or stored (D-41). */
+const SECRET_NAME = /^(\.env(?!\.(example|sample)$).*|\.npmrc|.*\.(pem|key|p12|pfx)|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/s;
+
 /**
  * The one tree reader. A link is recorded as a link with its target and never followed, so the bytes
  * a link points at are not what an install copies (finding 4).
+ *
+ * `source` is for the directory an install or update takes from: `.git` is left out and a secret name is
+ * refused. An installed or stored tree is read whole, so an older install still verifies and removes.
  */
-export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
+export function readTree(dir: string, ceiling = Infinity, source = false): TreeFile[] {
   const files: TreeFile[] = [];
   let total = 0;
   const fail = (path: string, error: unknown): never => {
     const cause = (error as NodeJS.ErrnoException).code ?? "unknown";
     throw new StoreError(`cannot read ${path} in the tree at ${dir}: ${cause}`);
   };
+  if (source && existsSync(dir) && realpathSync(dir).split(sep).some((part) => part.toLowerCase() === ".git")) {
+    throw new StoreError(`refused: ${previewSafe(dir)} is inside a .git directory and is not installed`);
+  }
   const walk = (current: string): void => {
     const here = relative(dir, current) || ".";
     const entries = ((): Dirent[] => {
@@ -102,6 +112,12 @@ export function readTree(dir: string, ceiling = Infinity): TreeFile[] {
     for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : 1))) {
       const p = join(current, entry.name);
       const path = relative(dir, p);
+      if (source) {
+        // Lower-cased: macOS is case-insensitive, so git reads `.GIT` as `.git`.
+        const name = entry.name.toLowerCase();
+        if (name === ".git") continue;
+        if (SECRET_NAME.test(name)) throw new StoreError(`refused: ${previewSafe(p)} may hold a secret (.env*, a key file or .npmrc) and is not installed; move it out of ${previewSafe(dir)}`);
+      }
       if (entry.isDirectory()) walk(p);
       else if (entry.isSymbolicLink()) {
         try { files.push({ path, mode: "symlink", target: readlinkSync(p) }); } catch (error) { fail(path, error); }

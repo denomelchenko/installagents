@@ -6,7 +6,7 @@ import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
-import { askDoor, previewLaunch, previewLines, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
+import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
@@ -740,6 +740,8 @@ export interface TransactionPlanInfo {
   scope: Scope;
   targets: string[];
   destinations: string[];
+  /** Paths a skill tree would write; absent when the plan writes no tree. */
+  files?: string[];
   source?: string;
   digest?: string;
   force: boolean;
@@ -754,6 +756,19 @@ export function planDigest(plan: TransactionPlanInfo | unknown): string {
 export const RECOVERED_NOTE = "note: recovered previously interrupted work before this plan; the recovered state is already on disk";
 
 export type PlanInfo = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
+
+/** A bounded dialog line of names. These lines go last, so a long tree cannot hide any other line. */
+function nameList(label: string, names: readonly string[]): string {
+  const shown: string[] = [];
+  for (const raw of names) {
+    const safe = previewSafe(raw);
+    const name = safe.length > 60 ? `...${safe.slice(-57)}` : safe;
+    if ([...shown, name].join(", ").length > 160) break;
+    shown.push(name);
+  }
+  const rest = names.length - shown.length;
+  return `${label}: ${[...shown, ...(rest ? [`and ${rest} more`] : [])].join(", ")}`;
+}
 
 /** The native OS dialog's request for a planned transaction: summary, digest and bounded detail. */
 export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], canonicalSource?: string, server?: McpServer, includeRecoveredNote = false): OsApprovalRequest {
@@ -770,7 +785,9 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
       `source: ${canonicalSource ?? plan.source ?? "not applicable"}`,
       ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
       `force: ${plan.force}`,
+      ...(plan.files?.length ? [`files: ${plan.files.length}`] : []),
       ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+      ...(plan.files?.length ? [nameList("file names", plan.files)] : []),
     ],
     ...(server ? { launch: [launchEntry(server, plan.scope)] } : {}),
   };
@@ -778,6 +795,7 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
   const beforeName = (entry: TxEntryInput): string => entry.before.kind;
+  const files = [...new Set(plan.entries.flatMap((entry) => (entry.files ?? []).map((f) => f.path)))];
   const info: TransactionPlanInfo = {
     verb: plan.journal.verb,
     kind: plan.artifactKind,
@@ -785,6 +803,7 @@ function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
     scope,
     targets: [...new Set(plan.journal.targets)],
     destinations: plan.entries.map((entry) => entry.target),
+    ...(files.length ? { files } : {}),
     ...(plan.journal.source !== undefined ? { source: plan.journal.source } : {}),
     ...(plan.journal.digest !== undefined ? { digest: plan.journal.digest } : {}),
     force: plan.force ?? false,
@@ -1631,6 +1650,9 @@ export async function remove(
   return { code: EXIT.clean, lines: [...lines, `removed ${name} from: ${[...destinations.map((d) => d.dest), ...stale].join(", ")}`] };
 }
 
+/** The tree an install or update takes from its source directory. */
+const readSource = (dir: string): TreeFile[] => readTree(dir, TREE_CEILING, true);
+
 export interface InstallRequest {
   dir: string;
   name: string;
@@ -1681,7 +1703,7 @@ export async function installArtifact(
   // S1.5: a preview that cannot say what it will write is the defect this reads the tree for, and
   // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
   // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
-  const files = readTree(dir, TREE_CEILING);
+  const files = readSource(dir);
   // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
   // install leaves the caller's home untouched and the preview names the same bytes the lock will.
   const digest = treeDigest(files);
@@ -1786,7 +1808,7 @@ export async function installArtifact(
             })),
             journal: { verb: verb === "update" ? "update" as const : "install" as const, name, digest, source: "local", targets: effectiveTargets },
             verifySource: () => {
-              if (treeDigest(readTree(dir, TREE_CEILING)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
+              if (treeDigest(readSource(dir)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
             },
             writeStore: () => { const store = new Store(join(stateRoot(surface, scope), "store")); store.putTree(files); store.putMeta(digest, meta); },
           };
@@ -1916,7 +1938,7 @@ export async function installServer(
               const expectation = Object.hasOwn(entries, name) ? { expected: entries[name] } : { absent: true as const };
               return { id, site, entries, expectation };
             });
-            const files = readTree(dir, TREE_CEILING);
+            const files = readSource(dir);
             digest = treeDigest(files);
             refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
             const meta = readMetadata(files);
@@ -1979,7 +2001,7 @@ export async function installServer(
               }),
               journal: { verb: verb === "update" ? "update" as const : "install" as const, name, source: "local", targets: effectiveTargets },
               verifySource: () => {
-                if (treeDigest(readTree(dir, TREE_CEILING)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
+                if (treeDigest(readSource(dir)) !== digest) throw new StoreError("the source changed during " + verb + ": " + dir);
               },
               writeStore: () => { const store = new Store(join(stateRoot(surface, scope), "store")); store.putTree(files); store.putMeta(digest, meta); },
             };
@@ -2090,7 +2112,7 @@ export async function updateArtifact(
   const union = [...new Set([...entry.targets, ...requested.filter((id) => !entry.targets.includes(id))])];
   let files: TreeFile[];
   try {
-    files = readTree(entry.ref, TREE_CEILING);
+    files = readSource(entry.ref);
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
     const cause = error.message.match(/: ([A-Z][A-Z0-9_]*)$/)?.[1] ?? error.message;
