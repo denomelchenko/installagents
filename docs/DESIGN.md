@@ -704,7 +704,8 @@ stored grant.
   is no stdin or TTY `yes` prompt. Without `--confirm` a write prints its preview and exits `5`.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
-  digest. `hub_install` asks
+  digest. `hub_remove`, `hub_repair` and `hub_update` recover both roots before they look the name
+  up, and a call that recovered says so in its answer, a refusal included. `hub_install` asks
   once. `hub_remove` plans every affected physical root and asks once with an aggregate digest
   bound to each planned affected root's digest; after approval it re-plans each of them and
   refuses if any digest changed. `hub_update` plans every physical root but asks once only when at

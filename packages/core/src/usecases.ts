@@ -923,8 +923,8 @@ export async function recoverPendingUnderLock(
 export async function recoverBeforeRead(adapterList: readonly Adapter[], surface: Surface, scope: Scope): Promise<boolean> {
   if (!existsSync(resolveAuthIdentity(surface, scope).stateRoot)) return false;
   if (!readTrustedState(surface, scope).state.pending) return false;
-  await withScopeWriterLock(lockPath(surface, scope), scope, () => recoverPendingUnderLock(adapterList, surface, scope));
-  return true;
+  // False again when a live writer finished the record while this call waited for the lock.
+  return withScopeWriterLock(lockPath(surface, scope), scope, () => recoverPendingUnderLock(adapterList, surface, scope));
 }
 
 /** Run a verb after recovery, and say in its answer that recovery ran, preview or not. */

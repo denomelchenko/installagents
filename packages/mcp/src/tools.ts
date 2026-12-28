@@ -44,6 +44,8 @@ export const TOOLS: ToolSpec[] = [
 ];
 
 type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
+/** What one tool call did before its answer; per call, because calls overlap. */
+type Told = { recovered: boolean };
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
 /** How long the MCP dialog waits. A client may stop waiting at its own timeout (D-206); CLI keeps 120 s. */
 export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
@@ -132,17 +134,18 @@ export function createHubTools(deps: HubDeps) {
     }
   }
 
-  const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] => {
+  // One physical root is one directory, whichever spelling of home or project names it.
+  const physicalRoots = (): Scope[] => {
     const seen = new Set<string>();
-    return scopes("all").flatMap((s) => {
-      const dir = stateDir(s);
-      // One physical root is one directory, whichever spelling of home or project names it.
-      const physical = canonicalPath(dir);
-      if (seen.has(physical)) return [];
+    return scopes("all").filter((s) => {
+      const physical = canonicalPath(stateDir(s));
+      if (seen.has(physical)) return false;
       seen.add(physical);
-      return entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry }));
+      return true;
     });
   };
+  const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] =>
+    physicalRoots().flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {
@@ -168,26 +171,27 @@ export function createHubTools(deps: HubDeps) {
   }
 
   /**
-   * D-227: a killed write can leave the lock behind it (a removed entry still named, an installed one not
-   * yet), and with no entry no verb reaches core to finish it. So an unknown name recovers both roots and is
-   * looked up again before it is refused. `recovered` puts the note into the dialog core no longer can.
+   * D-227: a killed write can leave the lock of either root behind it (a removed entry still named, an
+   * installed one not yet), so a write verb finishes both roots before it reads them. A root that cannot
+   * recover stops the verb only through a name it holds, or when no root holds the name.
    */
-  const lookUp = async (name: string): Promise<{ found: { scope: Scope; entry: LockEntry }[]; recovered: boolean; refusal?: ToolResult }> => {
-    let found = foundFor(name);
-    let recovered = false;
-    if (found.length) return { found, recovered };
-    const decision = await safe(async () => {
-      for (const s of scopes("all")) recovered = (await recoverBeforeRead(adapters, surface, s)) || recovered;
-      found = foundFor(name);
-      const line = "not ours: " + name;
-      return { code: EXIT.needsHuman, lines: recovered ? [RECOVERED_NOTE, line] : [line] };
-    });
-    if (found.length) return { found, recovered };
-    return { found, recovered, refusal: { ok: false, exit: decision.code, data: { error: decision.lines.join("; "), name }, lines: decision.lines } };
+  const lookUp = async (name: string, told: Told): Promise<{ found: { scope: Scope; entry: LockEntry }[]; refusal?: ToolResult }> => {
+    const failed: string[] = [];
+    for (const s of physicalRoots()) {
+      // Whatever the failure, it must not stop a verb whose name is in the other root.
+      try { told.recovered = (await recoverBeforeRead(adapters, surface, s)) || told.recovered; }
+      catch (error) { failed.push(error instanceof Error ? error.message : String(error)); }
+    }
+    const found = foundFor(name);
+    if (found.length) return { found };
+    const lines = ["not ours: " + name, ...failed];
+    return { found, refusal: { ok: false, exit: EXIT.needsHuman, data: { error: lines.join("; "), name }, lines } };
   };
 
-  async function run(name: ToolName, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
+  async function run(name: ToolName, args: Record<string, unknown>, told: Told, signal?: AbortSignal): Promise<ToolResult> {
     const lines: string[] = [];
+    // Core marks a plan it recovered for; here the recovery ran before the plan, so the plan is marked by hand.
+    const marked = (plan: Plan): Plan => (told.recovered ? { ...plan, recovered: true } : plan);
     // Writes are authorised only by the native OS dialog asked at call time. A wire argument is
     // never approval, and force is never taken from the call.
     switch (name) {
@@ -226,6 +230,8 @@ export function createHubTools(deps: HubDeps) {
         const name = basename(dir);
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
+        // D-227: finished here rather than inside the plan, so a refusal discloses it too.
+        told.recovered = await recoverBeforeRead(adapters, surface, scope);
         // D-20: one name lives in one root.
         const elsewhere = scopes("all").find(
           (s) => s !== scope && canonicalPath(stateDir(s)) !== canonicalPath(stateDir(scope)) && entries(s).some((e) => e.name === name),
@@ -263,7 +269,7 @@ export function createHubTools(deps: HubDeps) {
         };
         const planned = await planInstall();
         const planDecision = planned.decision;
-        const plan = planDecision.plan;
+        const plan = planDecision.plan && marked(planDecision.plan);
         if (planDecision.code !== EXIT.clean || !plan) {
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `install exited ${planDecision.code}` }, lines: planDecision.lines };
         }
@@ -313,7 +319,7 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
-        const { found, recovered, refusal } = await lookUp(name);
+        const { found, refusal } = await lookUp(name, told);
         // D-124 (F7): the CLI remove answers exit 5 with this sentence for a name the lock does not know.
         if (refusal) return refusal;
         // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
@@ -326,7 +332,7 @@ export function createHubTools(deps: HubDeps) {
           if (decision.code !== EXIT.clean || !decision.plan) {
             return { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `remove exited ${decision.code}`, name, scope }, lines: decision.lines };
           }
-          planned.push({ scope, plan: decision.plan, lines: decision.lines });
+          planned.push({ scope, plan: marked(decision.plan), lines: decision.lines });
         }
         const aggregate = planDigest({ verb: "remove", name, plans: planned.map((p) => ({ scope: p.scope, planDigest: p.plan.planDigest })) });
         const osScope: Scope | "all" = planned.length > 1 ? "all" : planned[0]!.scope;
@@ -340,7 +346,7 @@ export function createHubTools(deps: HubDeps) {
           verb: "remove", name, scope: osScope, digest: aggregate,
           summary: `remove ${planned[0]!.plan.kind} ${name} in ${osScope}`,
           detail: [
-            ...(recovered || planned.some((p) => p.plan.recovered) ? [RECOVERED_NOTE] : []),
+            ...(planned.some((p) => p.plan.recovered) ? [RECOVERED_NOTE] : []),
             `targets: ${unionTargets.join(", ") || "none"}`,
             `destinations: ${unionDestinations.join(", ") || "none"}`,
             ...planned.flatMap((p) => [
@@ -418,7 +424,7 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         const explicit = args["project"] === true;
         const scope: Scope = explicit ? "project" : "user";
-        const { found, recovered, refusal } = await lookUp(name);
+        const { found, refusal } = await lookUp(name, told);
         // D-124 (F7): as in hub_remove, an unknown name mirrors the CLI exit 5 and sentence.
         if (refusal) return refusal;
         const named = found.find((f) => f.scope === scope);
@@ -431,12 +437,12 @@ export function createHubTools(deps: HubDeps) {
         const target = named ?? found[0]!;
         // Plan only: a drift, manifest or casing refusal answers before any OS dialog is shown.
         const planDecision = await safe(() => repair(adapters, surface, target.scope, { name, approved: false, force: false, planOnly: true }));
-        const plan = planDecision.plan;
+        const plan = planDecision.plan && marked(planDecision.plan);
         if (planDecision.code !== EXIT.clean || !plan) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(recovered ? { ...plan, recovered: true } : plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
+        const verdict = await askOs(osRequestForPlan(plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
@@ -470,7 +476,7 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
-        const { found, recovered, refusal } = await lookUp(name);
+        const { found, refusal } = await lookUp(name, told);
         if (refusal) return refusal;
         const rawTargets = args["targets"];
         if (rawTargets !== undefined && (!Array.isArray(rawTargets) || rawTargets.some((t) => typeof t !== "string"))) {
@@ -516,7 +522,7 @@ export function createHubTools(deps: HubDeps) {
             };
           }
           if (decision.update.unchanged) planned.push({ scope, unchanged: true, outcome: decision.update, lines: decision.lines });
-          else planned.push({ scope, unchanged: false, plan: decision.plan!, update: decision.update, lines: decision.lines, server: decision.server });
+          else planned.push({ scope, unchanged: false, plan: marked(decision.plan!), update: decision.update, lines: decision.lines, server: decision.server });
         }
         const moving = planned.filter((p): p is Moving => !p.unchanged);
         const from = planned.map((p) => (p.unchanged ? p.outcome.from : p.update.from));
@@ -542,7 +548,7 @@ export function createHubTools(deps: HubDeps) {
           summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
           launch: moving.flatMap((m) => (m.server ? [launchEntry(m.server, m.scope)] : [])),
           detail: [
-            ...(recovered || moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
+            ...(moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
             `targets: ${preview.targets.join(", ") || "none"}`,
             `destinations: ${preview.destinations.join(", ") || "none"}`,
             `from: ${from.join(", ") || "absent"}`,
@@ -715,12 +721,16 @@ export function createHubTools(deps: HubDeps) {
    * (finding 11).
    */
   async function call(name: ToolName, args: Record<string, unknown> = {}, signal?: AbortSignal): Promise<ToolResult> {
+    // D-227: a call that recovered says so in whatever it answers, refusals and errors included.
+    const told: Told = { recovered: false };
+    const disclose = (result: ToolResult): ToolResult =>
+      told.recovered && !result.lines.includes(RECOVERED_NOTE) ? { ...result, lines: [RECOVERED_NOTE, ...result.lines] } : result;
     try {
-      return await run(name, args, signal);
+      return disclose(await run(name, args, told, signal));
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       const errorText = code ? `${code}: ${(error as Error).message}` : error instanceof Error ? error.message : String(error);
-      return { ok: false, exit: EXIT.needsHuman, data: { error: errorText }, lines: [errorText] };
+      return disclose({ ok: false, exit: EXIT.needsHuman, data: { error: errorText }, lines: [errorText] });
     }
   }
   return { tools: TOOLS, call };

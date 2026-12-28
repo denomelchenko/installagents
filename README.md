@@ -36,7 +36,8 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
   Narrowing means removing the harness first. The tool never passes `--force`.
 - `hub_remove`, `hub_repair`, `hub_install` and `hub_update` never take `confirmed` or
   `force` from wire arguments. Each plans first (recovering a previously interrupted transaction
-  if one is already on disk and disclosing that in the preview), asks the native OS approval dialog at
+  if one is already on disk and disclosing that in the preview and in the answer; `hub_remove`,
+  `hub_repair` and `hub_update` recover both roots), asks the native OS approval dialog at
   call time with a concise action summary and the full plan digest, rechecks the digest, and only
   then executes. A refused dialog or changed plan applies no new changes to installed targets or
   lock, state or store content: MCP records only a refusal journal entry when the state root

@@ -218,7 +218,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   };
   /** D3: the preview names the artifact's canonical source directory, not the journal's "local" tag. */
   const lockedSource = (name: string): string | undefined => {
-    const entry = locks[scope].entries.find((e) => e.name === name);
+    // Read again, not from `locks`: the plan before this dialog may have recovered an interrupted write.
+    const entry = readLock(lockPath(deps, scope))?.entries.find((e) => e.name === name);
     return entry ? recordedSource(entry.ref) : undefined;
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
