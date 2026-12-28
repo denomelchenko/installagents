@@ -11,7 +11,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEventLocked, MAX_TARGET_COUNT } from "../../core/src/journal.js";
 import { previewLaunch } from "../../core/src/authorise.js";
-import { diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, readRoots, RECOVERED_NOTE, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, readRoots, RECOVERED_NOTE, recoverBeforeRead, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -167,6 +167,25 @@ export function createHubTools(deps: HubDeps) {
     }
   }
 
+  /**
+   * D-227: a killed write can leave the lock behind it (a removed entry still named, an installed one not
+   * yet), and with no entry no verb reaches core to finish it. So an unknown name recovers both roots and is
+   * looked up again before it is refused. `recovered` puts the note into the dialog core no longer can.
+   */
+  const lookUp = async (name: string): Promise<{ found: { scope: Scope; entry: LockEntry }[]; recovered: boolean; refusal?: ToolResult }> => {
+    let found = foundFor(name);
+    let recovered = false;
+    if (found.length) return { found, recovered };
+    const decision = await safe(async () => {
+      for (const s of scopes("all")) recovered = (await recoverBeforeRead(adapters, surface, s)) || recovered;
+      found = foundFor(name);
+      const line = "not ours: " + name;
+      return { code: EXIT.needsHuman, lines: recovered ? [RECOVERED_NOTE, line] : [line] };
+    });
+    if (found.length) return { found, recovered };
+    return { found, recovered, refusal: { ok: false, exit: decision.code, data: { error: decision.lines.join("; "), name }, lines: decision.lines } };
+  };
+
   async function run(name: ToolName, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {
     const lines: string[] = [];
     // Writes are authorised only by the native OS dialog asked at call time. A wire argument is
@@ -294,9 +313,9 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_remove": {
         const name = String(args["name"] ?? "");
-        const found = foundFor(name);
+        const { found, recovered, refusal } = await lookUp(name);
         // D-124 (F7): the CLI remove answers exit 5 with this sentence for a name the lock does not know.
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
+        if (refusal) return refusal;
         // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
         const askedRaw = args["targets"] as string[] | undefined;
         const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
@@ -321,7 +340,7 @@ export function createHubTools(deps: HubDeps) {
           verb: "remove", name, scope: osScope, digest: aggregate,
           summary: `remove ${planned[0]!.plan.kind} ${name} in ${osScope}`,
           detail: [
-            ...(planned.some((p) => p.plan.recovered) ? [RECOVERED_NOTE] : []),
+            ...(recovered || planned.some((p) => p.plan.recovered) ? [RECOVERED_NOTE] : []),
             `targets: ${unionTargets.join(", ") || "none"}`,
             `destinations: ${unionDestinations.join(", ") || "none"}`,
             ...planned.flatMap((p) => [
@@ -399,9 +418,9 @@ export function createHubTools(deps: HubDeps) {
         const name = String(args["name"] ?? "");
         const explicit = args["project"] === true;
         const scope: Scope = explicit ? "project" : "user";
-        const found = foundFor(name);
+        const { found, recovered, refusal } = await lookUp(name);
         // D-124 (F7): as in hub_remove, an unknown name mirrors the CLI exit 5 and sentence.
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
+        if (refusal) return refusal;
         const named = found.find((f) => f.scope === scope);
         // An explicit scope with no entry refuses here: falling back to found[0] would repair the
         // other root the caller did not name. The default call keeps the fallback.
@@ -417,7 +436,7 @@ export function createHubTools(deps: HubDeps) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
+        const verdict = await askOs(osRequestForPlan(recovered ? { ...plan, recovered: true } : plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
@@ -451,8 +470,8 @@ export function createHubTools(deps: HubDeps) {
       }
       case "hub_update": {
         const name = String(args["name"] ?? "");
-        const found = foundFor(name);
-        if (!found.length) return { ok: false, exit: EXIT.needsHuman, data: { error: "not ours: " + name, name }, lines: ["not ours: " + name] };
+        const { found, recovered, refusal } = await lookUp(name);
+        if (refusal) return refusal;
         const rawTargets = args["targets"];
         if (rawTargets !== undefined && (!Array.isArray(rawTargets) || rawTargets.some((t) => typeof t !== "string"))) {
           const error = "update targets must be an array of harness ids";
@@ -523,7 +542,7 @@ export function createHubTools(deps: HubDeps) {
           summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
           launch: moving.flatMap((m) => (m.server ? [launchEntry(m.server, m.scope)] : [])),
           detail: [
-            ...(moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
+            ...(recovered || moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
             `targets: ${preview.targets.join(", ") || "none"}`,
             `destinations: ${preview.destinations.join(", ") || "none"}`,
             `from: ${from.join(", ") || "absent"}`,

@@ -916,6 +916,29 @@ export async function recoverPendingUnderLock(
   return true;
 }
 
+/**
+ * D-227: a verb finishes or rolls back a killed write before it reads the lock or a config file that write
+ * left half done. Takes the writer lock only when a record is pending; true when it recovered one.
+ */
+export async function recoverBeforeRead(adapterList: readonly Adapter[], surface: Surface, scope: Scope): Promise<boolean> {
+  if (!existsSync(resolveAuthIdentity(surface, scope).stateRoot)) return false;
+  if (!readTrustedState(surface, scope).state.pending) return false;
+  await withScopeWriterLock(lockPath(surface, scope), scope, () => recoverPendingUnderLock(adapterList, surface, scope));
+  return true;
+}
+
+/** Run a verb after recovery, and say in its answer that recovery ran, preview or not. */
+async function afterRecovery(adapterList: readonly Adapter[], surface: Surface, scope: Scope, verb: () => Promise<Decision>): Promise<Decision> {
+  let recovered: boolean;
+  try { recovered = await recoverBeforeRead(adapterList, surface, scope); }
+  catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [(error as Error).message] };
+  }
+  return markRecoveredAnswer(await verb(), recovered);
+}
+
 function sha256Hex(data: string | Uint8Array): string {
   return createHash("sha256").update(data).digest("hex");
 }
@@ -1590,6 +1613,15 @@ export async function remove(
   scope: Scope,
   request: RemoveRequest,
 ): Promise<Decision> {
+  return afterRecovery(adapterList, surface, scope, () => removeRecovered(adapterList, surface, scope, request));
+}
+
+async function removeRecovered(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: RemoveRequest,
+): Promise<Decision> {
   const lines: string[] = [];
   const { name, approved, force, targets } = request;
   const planOnly = request.planOnly === true;
@@ -2175,20 +2207,12 @@ export async function updateArtifact(
     requested.push(id);
   }
   if (request.targets !== undefined && requested.length === 0) return { code: EXIT.needsHuman, lines: ["update needs at least one harness target"] };
-  const identity = resolveAuthIdentity(surface, scope);
-  let recovered = false;
-  if (existsSync(identity.stateRoot)) {
-    try {
-      const trusted = readTrustedState(surface, scope);
-      if (trusted.state.pending) {
-        await withScopeWriterLock(lockPath(surface, scope), scope, () => recoverPendingUnderLock(adapterList, surface, scope));
-        recovered = true;
-      }
-    } catch (error) {
-      const code = exitFor(error);
-      if (code === null) throw error;
-      return { code, lines: [(error as Error).message] };
-    }
+  let recovered: boolean;
+  try { recovered = await recoverBeforeRead(adapterList, surface, scope); }
+  catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [(error as Error).message] };
   }
   const lock = readLock(lockPath(surface, scope));
   const entry = lock?.entries.find((e) => e.name === name);
@@ -2723,6 +2747,15 @@ export interface RepairRequest {
  * runs inside the writer lock before the first write in both shapes, as in every other writer.
  */
 export async function repair(
+  adapterList: readonly Adapter[],
+  surface: Surface,
+  scope: Scope,
+  request: RepairRequest,
+): Promise<Decision> {
+  return afterRecovery(adapterList, surface, scope, () => repairRecovered(adapterList, surface, scope, request));
+}
+
+async function repairRecovered(
   adapterList: readonly Adapter[],
   surface: Surface,
   scope: Scope,
