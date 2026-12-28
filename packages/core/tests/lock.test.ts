@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -260,6 +260,22 @@ describe("D1 readLock schema and bounds", () => {
 });
 
 describe("D4 manual unlock and owner publication", () => {
+  // D-226: `ps -o lstart=` prints in the caller's time zone and locale; the stored identity must not.
+  it.skipIf(process.platform !== "darwin")("reads the same process start whatever TZ the caller has", async () => {
+    const before = process.env.TZ;
+    const startIn = async (zone: string) => {
+      process.env.TZ = zone;
+      vi.resetModules();   // a fresh module has an empty start cache
+      return (await import("../src/lock.js")).processStart(process.pid);
+    };
+    try {
+      expect(await startIn("Asia/Tokyo")).toBe(await startIn("America/Lima"));
+    } finally {
+      if (before === undefined) delete process.env.TZ; else process.env.TZ = before;
+      vi.resetModules();
+    }
+  });
+
   // D-44: there is no `installagents` on a clone's PATH; the text is pasted into a shell as it is.
   it("prints a quoted command for this build, with cd for the project scope", () => {
     const bin = fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url));
@@ -270,7 +286,7 @@ describe("D4 manual unlock and owner publication", () => {
   const childScript = [
     'const {writeFileSync}=require("fs");const {execFileSync}=require("child_process");',
     'const [ownerPath,ready]=process.argv.slice(1);',
-    'let started=null;try{const o=execFileSync("ps",["-o","lstart=","-p",String(process.pid)],{encoding:"utf8",stdio:["ignore","pipe","ignore"]}).trim().replace(/\\s+/g," ");if(o)started=o;}catch{}',
+    'let started=null;try{const o=execFileSync("ps",["-o","lstart=","-p",String(process.pid)],{encoding:"utf8",stdio:["ignore","pipe","ignore"],env:{...process.env,LC_ALL:"C",TZ:"UTC"}}).trim().replace(/\\s+/g," ");if(o)started=o;}catch{}',
     'if(started===null){const {createHash}=require("crypto");const o=execFileSync("lsof",["-p",String(process.pid),"-a","-d","cwd,txt","-Fn"],{encoding:"utf8",stdio:["ignore","pipe","ignore"],maxBuffer:1024*1024});const paths=o.split("\\n").filter((l)=>l.startsWith("n")).map((l)=>l.slice(1)).sort();if(paths.length===0)throw new Error("no start");started="lsof-sha256:"+createHash("sha256").update(paths.join("\\n")).digest("hex");}',
     'writeFileSync(ownerPath,JSON.stringify({version:2,token:"child-token",pid:process.pid,started})+"\\n");',
     'writeFileSync(ready,"ready");setInterval(()=>{},1000);',

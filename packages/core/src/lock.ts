@@ -329,7 +329,8 @@ export function processStart(pid: number): string | null {
     } catch { started = null; }
   } else {
     try {
-      const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      // The text follows the caller's locale and zone, and another process compares it as text.
+      const out = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C", TZ: "UTC" } });
       const normalized = normalizeStart(out);
       if (normalized.length > 0) started = normalized;
     } catch { started = null; }
