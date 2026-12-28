@@ -2193,7 +2193,7 @@ export async function updateArtifact(
     const project = scope === "project" ? " --project" : "";
     return { code: EXIT.needsHuman, lines: [
       `cannot update ${name}: the lock records its source as ${previewSafe(entry.ref)}, which is not an absolute path`,
-      `install it again from its directory: installagents install <dir> --name ${name} --target ${entry.targets.join(",")}${project} --confirm`,
+      `install it again from its directory${scope === "project" ? ", run from the project root" : ""}: installagents install <dir> --name ${name} --target ${entry.targets.join(",")}${project} --confirm`,
     ] };
   }
   const union = [...new Set([...entry.targets, ...requested.filter((id) => !entry.targets.includes(id))])];

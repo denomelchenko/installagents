@@ -158,6 +158,18 @@ describe("source path in the lock (D-224)", () => {
     expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
     expect(refs(w.home)).toEqual([w.skill]);
   });
+
+  it("tells a project reinstall to run from the project root", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "project", request)).code).toBe(EXIT.clean);
+    const lockFile = join(w.projectRoot, ".installagents", "lock.json");
+    writeFileSync(lockFile, readFileSync(lockFile, "utf8").replace(JSON.stringify(w.skill), JSON.stringify("skill")));
+    const answer = await updateArtifact(adapters, surface, "project", { name: "demo", approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("install it again from its directory, run from the project root: installagents install <dir> --name demo --target codex --project --confirm");
+  });
 });
 
 describe("executable bit (D-46)", () => {
