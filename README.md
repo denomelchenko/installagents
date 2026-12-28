@@ -114,7 +114,7 @@ bit and `repair` restores it (for a project install, only the CLI with
 exFAT and FAT report every file that way; `verify` then cannot tell all from none. An artifact with
 only some executable files is refused on a file system that does not keep the bit. An install made by
 an earlier build carries no bit: `update` adds it (if every file is executable, run `install` again),
-`install` for only some of its targets is refused, and a server claimed from the user and project
+`install` for only some of the targets of a skill with a mix of executable and other files is refused, and a server claimed from the user and project
 roots in two config files must be removed and installed again. `remove` works on it as before.
 
 `--show-env` prints the value of each `env` key an `mcp_server` install would register. Without it
