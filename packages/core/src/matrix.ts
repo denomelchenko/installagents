@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
@@ -85,6 +85,8 @@ export function buildMatrix(
     if (found === undefined) { found = canonicalPath(path); canon.set(path, found); }
     return found;
   };
+  // A record names one spelling of a destination; a linked skills root gives it a second one.
+  const destKey = (path: string): string => join(canonical(dirname(path)), basename(path));
   // Indexes are built once per request: a shared root or a shared config file is read once, not once
   // per adapter, and lock lookups no longer scan every entry for every name.
   const lockByName = new Map<Scope, Map<string, LockLike["entries"][number]>>();
@@ -98,9 +100,9 @@ export function buildMatrix(
     const anyTargets = new Set<string>();
     const projectDigests = new Map<string, Set<string>>();
     for (const record of dated?.records ?? []) {
-      anyTargets.add(record.target);
+      anyTargets.add(destKey(record.target));
       if (record.state !== "committed") continue;
-      committedTargets.add(record.target);
+      committedTargets.add(destKey(record.target));
       if (scope === "project" && record.digest !== undefined) {
         const key = canonical(record.target);
         let digests = projectDigests.get(key);
@@ -170,7 +172,7 @@ export function buildMatrix(
           const isLink = stat.isSymbolicLink();
           if (!isLink && !stat.isDirectory()) {
             if (!stat.isFile()) {
-              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: recordIndex.committedTargets.has(path) ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
+              rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: recordIndex.committedTargets.has(destKey(path)) ? "hub" : "foreign", scope, reason: `cannot read ${path}: it is a ${specialKind(stat)}, and only a directory or a link is an artifact`, conformance: adapter.conformance });
             }
             continue;
           }
@@ -189,8 +191,8 @@ export function buildMatrix(
           // Ownership is by destination and health by digest: shared bases and same-name foreign
           // directories keep the meaning they had before memoization (findings 6, 7).
           const owned = scope === "project"
-            ? trusted && recordIndex.committedTargets.has(canonical(path))
-            : recordIndex.committedTargets.has(path) || (!recordIndex.anyTargets.has(path) && !!entry && digest === entry.digest);
+            ? trusted && recordIndex.committedTargets.has(destKey(path))
+            : recordIndex.committedTargets.has(destKey(path)) || (!recordIndex.anyTargets.has(destKey(path)) && !!entry && digest === entry.digest);
           const link = entry ? "drift" : "symlink";
           const state: RowState =
             reason !== undefined

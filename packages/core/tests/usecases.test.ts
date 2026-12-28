@@ -172,6 +172,71 @@ describe("source path in the lock (D-224)", () => {
   });
 });
 
+describe("linked skill roots (D-223)", () => {
+  // `.claude/skills` is a link to `.agents/skills`: one directory read by claude-code and codex.
+  const linked = (kind: "user" | "project" | "home") => {
+    const w = world();
+    if (kind === "home") w.projectRoot = w.home; else mkdirSync(w.projectRoot);
+    const scope = kind === "user" ? "user" as const : "project" as const;
+    const base = scope === "user" ? w.home : w.projectRoot;
+    mkdirSync(join(base, ".agents", "skills"), { recursive: true });
+    mkdirSync(join(base, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(base, ".claude", "skills"));
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", approved: true, force: false };
+    const ok = async (decision: Promise<{ code: number; lines: string[] }>) => {
+      const answer = await decision;
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    };
+    const locked = () => (JSON.parse(readFileSync(join(base, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] }).entries;
+    const shared = join(base, ".agents", "skills");
+    return { w, scope, surface, request, ok, locked, shared };
+  };
+
+  it.each(["user", "project", "home"] as const)("%s: installs both at once, updates, and removing one harness takes the shared copy from both", async (kind) => {
+    const { w, scope, surface, request, ok, locked, shared } = linked(kind);
+    await ok(installArtifact(adapters, surface, scope, { ...request, targets: ["claude-code", "codex"] }));
+    expect(locked()[0]!.targets).toEqual(["claude-code", "codex"]);
+    expect(verify(adapters, surface, readRoots(surface), scope).code).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    await ok(updateArtifact(adapters, surface, scope, { name: "demo", approved: true }));
+    expect(readFileSync(join(shared, "demo", "SKILL.md"), "utf8")).toBe("# demo v2");
+    await ok(remove(adapters, surface, scope, { name: "demo", targets: ["codex"], approved: true, force: false }));
+    expect(locked()).toEqual([]);
+    expect(readdirSync(shared)).toEqual([]);
+  });
+
+  it.each(["user", "project", "home"] as const)("%s: installs one harness at a time, then updates and removes both", async (kind) => {
+    const { w, scope, surface, request, ok, locked, shared } = linked(kind);
+    await ok(installArtifact(adapters, surface, scope, { ...request, targets: ["claude-code"] }));
+    await ok(installArtifact(adapters, surface, scope, { ...request, targets: ["codex"] }));
+    // One record, spelled through one of the two roots: the edited copy is the hub's under both.
+    writeFileSync(join(shared, "demo", "SKILL.md"), "# edited");
+    expect(list(adapters, surface, readRoots(surface), scope).data.map((r) => r.origin)).toEqual(["hub", "hub", "hub"]);
+    writeFileSync(join(shared, "demo", "SKILL.md"), "# demo");
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    await ok(updateArtifact(adapters, surface, scope, { name: "demo", approved: true }));
+    expect(readFileSync(join(shared, "demo", "SKILL.md"), "utf8")).toBe("# demo v2");
+    await ok(remove(adapters, surface, scope, { name: "demo", approved: true, force: false }));
+    expect(locked()).toEqual([]);
+    expect(readdirSync(shared)).toEqual([]);
+    expect(readTrustedState(surface, scope).state.pending).toBeUndefined();
+  });
+
+  it("refuses two writes to one file before the pending record, so nothing locks", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: w.skill }, server: { command: "node" } }));
+    const twin = { ...adapters.find((a) => a.id === "cursor")!, id: "twin" };
+    const answer = await installServer([...adapters, twin], surface, "project", { dir: w.skill, name: "srv", server: { command: "node" }, targets: ["cursor", "twin"], approved: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("write the same file");
+    expect(readTrustedState(surface, "project").state.pending).toBeUndefined();
+    expect((await installServer(adapters, surface, "project", { dir: w.skill, name: "srv", server: { command: "node" }, targets: ["cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
+  });
+});
+
 describe("executable bit (D-46)", () => {
   const exec = (path: string) => (statSync(path).mode & 0o100) !== 0;
   const script = (w: ReturnType<typeof world>) => { writeFileSync(join(w.skill, "run.sh"), "#!/bin/sh\n"); chmodSync(join(w.skill, "run.sh"), 0o755); };

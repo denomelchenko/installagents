@@ -818,6 +818,13 @@ function approvedSides(entry: TxEntryInput): Pick<TransactionReplacement, "befor
 }
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
+  // Two entries on one path are signed and then refused on every recovery, which locks the scope.
+  const seen = new Set<string>();
+  for (const entry of plan.entries) {
+    const key = canonicalTarget(entry.target);
+    if (seen.has(key)) throw new StoreError(`refused: two harnesses write the same file through a link at ${entry.target}; name one of them`);
+    seen.add(key);
+  }
   const written = plan.entries.flatMap((entry) => entry.files ?? []);
   const files = [...new Set(written.map((f) => f.path))];
   const executables = [...new Set(written.filter((f) => f.executable).map((f) => f.path))];
@@ -1778,8 +1785,9 @@ export async function installArtifact(
   for (const p of planned) {
     for (const t of p.targets) {
       const dest = join(t.base, name);
-      if (seenDest.has(dest)) continue;
-      seenDest.add(dest);
+      const key = canonicalTarget(dest);   // two roots can be one directory through a link
+      if (seenDest.has(key)) continue;
+      seenDest.add(key);
       writes.push({ id: p.id, adapter: p.adapter, target: t, dest });
     }
   }
@@ -2417,7 +2425,7 @@ export function resolveRemoveTargets(
         if (!(error instanceof LockError)) throw error;
         return { ok: false, lines: [error.message] };
       }
-      if (destinations.some((d) => d.dest === dest)) continue;
+      if (destinations.some((d) => canonicalTarget(d.dest) === canonicalTarget(dest))) continue;
       // Ownership is a destination, not a name; absent bytes are skipped, and bytes that match the
       // lock's digest are the hub's evidence even when the dated record is gone (rule 25, D-57).
       // D-79: the record alone no longer proves it - the disk must still hash to the digest it carries.
@@ -2458,12 +2466,12 @@ export function resolveRemoveTargets(
   // lines, journal and lock write; a request resolving to nothing refuses before any of them.
   // A shared destination belongs to every harness that resolves it: removing the copy for one
   // takes it from the others too, so the lock must not keep an id whose copy just went away.
-  const removedDests = new Set(destinations.map((d) => d.dest));
+  const removedDests = new Set(destinations.map((d) => canonicalTarget(d.dest)));
   const effective = [...new Set([
     ...destinations.map((d) => d.adapter.id),
     ...entry.targets.filter((id) => {
       const ad = byId(id);
-      return ad !== undefined && ad.targets(scope, opts).some((t) => removedDests.has(join(t.base, name)));
+      return ad !== undefined && ad.targets(scope, opts).some((t) => removedDests.has(canonicalTarget(join(t.base, name))));
     }),
   ])];
   if (!effective.length) {
@@ -2505,7 +2513,7 @@ export function resolveRemoveTargets(
       return false;
     });
   for (const record of staleRecords) {
-    if (stale.includes(record.target)) continue;
+    if (stale.some((target) => canonicalTarget(target) === canonicalTarget(record.target))) continue;
     const verdict = canReplaceWithoutForce(record.digest, record.target, entry.digest, force, removingByDigest);
     lines.push(...verdict.lines);
     if (!verdict.ok) return { ok: false, lines };
