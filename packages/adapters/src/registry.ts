@@ -12,6 +12,8 @@ const plain = (s: McpServer) => ({ command: s.command, ...(s.args ? { args: s.ar
 export const claudeCode = makeDirAdapter({
   id: "claude-code", userDir: ".claude/skills", projectDir: ".claude/skills",
   sourceUrl: "https://code.claude.com/docs/en/skills", conformance: "declared",
+  // https://code.claude.com/docs/en/claude-directory; `.claude.json` moves even for the value ~/.claude.
+  moved: { env: "CLAUDE_CONFIG_DIR", skills: "skills", config: ".claude.json" },
   // claude-code, https://code.claude.com/docs/en/mcp
   config: {
     user: ".claude.json", project: ".mcp.json", format: "json", key: "mcpServers",
@@ -26,6 +28,9 @@ export const claudeCode = makeDirAdapter({
 export const codex = makeDirAdapter({
   id: "codex", userDir: ".agents/skills", projectDir: ".agents/skills",
   sourceUrl: "https://learn.chatgpt.com/docs/customization/overview", conformance: "declared",
+  // https://github.com/openai/codex/blob/main/codex-rs/utils/home-dir/src/lib.rs. Skills stay in
+  // ~/.agents/skills: https://github.com/openai/codex/blob/main/codex-rs/ext/skills/src/host_roots.rs
+  moved: { env: "CODEX_HOME", config: "config.toml" },
   // codex, https://learn.chatgpt.com/docs/extend/mcp
   config: {
     user: ".codex/config.toml", project: ".codex/config.toml", format: "toml", key: "mcp_servers",
@@ -46,6 +51,8 @@ export const cursor = makeDirAdapter({
 export const opencode = makeDirAdapter({
   id: "opencode", userDir: ".config/opencode/skills", projectDir: ".opencode/skills",
   sourceUrl: "https://opencode.ai/docs/skills", conformance: "declared",
+  // https://github.com/anomalyco/opencode/blob/dev/packages/util/src/global-roots.ts
+  moved: { env: "XDG_CONFIG_HOME", skills: "opencode/skills", config: "opencode/opencode.json" },
   // opencode, https://opencode.ai/docs/mcp-servers/
   config: {
     user: ".config/opencode/opencode.json", project: "opencode.json", format: "jsonc", key: "mcp",
@@ -63,6 +70,8 @@ export const dsh = makeDirAdapter({
 export const windsurfDevin = makeDirAdapter({
   id: "windsurf-devin", userDir: ".config/devin/skills", projectDir: ".devin/skills",
   sourceUrl: "https://docs.windsurf.com/windsurf/cascade/skills", conformance: "declared",
+  // https://docs.devin.ai/windsurf/plugins/cascade/mcp names $XDG_CONFIG_HOME/devin/mcp_config.json.
+  moved: { env: "XDG_CONFIG_HOME", skills: "devin/skills", config: "devin/mcp_config.json" },
   // windsurf-devin, https://docs.devin.ai/desktop/cascade/mcp
   config: {
     user: ".config/devin/mcp_config.json", project: ".devin/mcp_config.json", format: "json", key: "mcpServers",

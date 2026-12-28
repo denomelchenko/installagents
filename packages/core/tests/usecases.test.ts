@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
 import { canonical } from "../src/approval.js";
@@ -2787,5 +2787,115 @@ describe("2026-12-22 audit regressions", () => {
     expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("\"v2\"");
     expect(readFileSync(join(w.home, ".cursor", "mcp.json"), "utf8")).toContain("\"v2\"");
     expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+});
+
+// D-42: a harness variable that moves where the harness reads refuses the write it would hide.
+// The environment is always injected, so the runner's own variables never reach these cases.
+describe("a harness directory variable (D-42)", () => {
+  const manifest = JSON.stringify({ kind: "mcp_server", name: "files", digest: "a".repeat(64), source: { kind: "local", ref: "files" }, server: { command: "node" } });
+  const setup = () => {
+    const w = world();
+    const serverDir = join(dirname(w.skill), "files");
+    mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), manifest);
+    const at = (env: Record<string, string>) => ({ home: w.home, projectRoot: w.projectRoot, env });
+    const skill = (env: Record<string, string>, id: string, scope: "user" | "project" = "user") =>
+      installArtifact(adapters, at(env), scope, { dir: w.skill, name: "demo", targets: [id], approved: true, force: false });
+    const server = (env: Record<string, string>, id: string, scope: "user" | "project" = "user") =>
+      installServer(adapters, at(env), scope, { name: "files", dir: serverDir, server: { command: "node" }, targets: [id], approved: true });
+    return { ...w, sourceDir: w.skill, at, skill, server };
+  };
+
+  it.each([
+    ["claude-code", "CLAUDE_CONFIG_DIR", "skill"], ["claude-code", "CLAUDE_CONFIG_DIR", "server"],
+    ["codex", "CODEX_HOME", "server"],
+    ["opencode", "XDG_CONFIG_HOME", "skill"], ["opencode", "XDG_CONFIG_HOME", "server"],
+    ["windsurf-devin", "XDG_CONFIG_HOME", "skill"], ["windsurf-devin", "XDG_CONFIG_HOME", "server"],
+  ] as const)("refuses %s when %s points elsewhere (%s)", async (id, variable, kind) => {
+    const w = setup();
+    const answer = await w[kind]({ [variable]: join(w.home, "elsewhere") }, id);
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`refused: ${variable} is set to ${join(w.home, "elsewhere")}, so ${id} reads `);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+  });
+
+  it("decides per kind: CLAUDE_CONFIG_DIR=~/.claude keeps skills and moves .claude.json", async () => {
+    const w = setup();
+    const env = { CLAUDE_CONFIG_DIR: join(w.home, ".claude") };
+    expect((await w.skill(env, "claude-code")).code).toBe(EXIT.clean);
+    expect((await w.server(env, "claude-code")).code).toBe(EXIT.needsHuman);
+  });
+
+  it("keeps a codex skill install under CODEX_HOME, and accepts CODEX_HOME=~/.codex", async () => {
+    const w = setup();
+    expect((await w.skill({ CODEX_HOME: join(w.home, "elsewhere") }, "codex")).code).toBe(EXIT.clean);
+    expect((await w.server({ CODEX_HOME: `${join(w.home, ".codex")}/` }, "codex")).code).toBe(EXIT.clean);
+  });
+
+  it.each([
+    ["the default spelled out", (home: string) => join(home, ".config")],
+    ["an empty value", () => ""],
+    ["a value relative to the working directory", (home: string, cwd: string) => relative(cwd, join(home, ".config"))],
+    ["a link to the default", (home: string) => {
+      mkdirSync(join(home, ".config"), { recursive: true });
+      symlinkSync(join(home, ".config"), join(home, "xdg"));
+      return join(home, "xdg");
+    }],
+  ])("accepts XDG_CONFIG_HOME as %s", async (_label, value) => {
+    const w = setup();
+    expect((await w.skill({ XDG_CONFIG_HOME: value(w.home, w.projectRoot) }, "opencode")).code).toBe(EXIT.clean);
+  });
+
+  it("refuses only the harness the variable moves, and only at user scope", async () => {
+    const w = setup();
+    const env = { XDG_CONFIG_HOME: join(w.home, "elsewhere") };
+    expect((await w.skill(env, "cursor")).code).toBe(EXIT.clean);
+    const other = setup();
+    mkdirSync(other.projectRoot, { recursive: true });
+    expect((await other.skill({ XDG_CONFIG_HOME: join(other.home, "elsewhere") }, "opencode", "project")).code).toBe(EXIT.clean);
+  });
+
+  it("refuses a relative value and an unexpanded ~ that lead elsewhere", async () => {
+    const w = setup();
+    for (const value of ["elsewhere", "~/.config"]) {
+      expect((await w.skill({ XDG_CONFIG_HOME: value }, "opencode")).code, value).toBe(EXIT.needsHuman);
+    }
+  });
+
+  it("refuses an affected harness added to an install, by install and by update", async () => {
+    const w = setup();
+    const env = { CLAUDE_CONFIG_DIR: join(w.home, "elsewhere") };
+    expect((await w.skill(env, "codex")).code).toBe(EXIT.clean);
+    expect((await w.skill(env, "claude-code")).code).toBe(EXIT.needsHuman);
+    expect((await updateArtifact(adapters, w.at(env), "user", { name: "demo", targets: ["claude-code"], approved: true })).code).toBe(EXIT.needsHuman);
+    expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
+  });
+
+  it("refuses the repair of a server entry, and never blocks its removal", async () => {
+    const w = setup();
+    const env = { CODEX_HOME: join(w.home, "elsewhere") };
+    expect((await w.server({}, "codex")).code).toBe(EXIT.clean);
+    const repaired = await repair(adapters, w.at(env), "user", { name: "files", approved: true, force: true });
+    expect(repaired.code).toBe(EXIT.needsHuman);
+    expect(repaired.lines.join("\n")).toContain("CODEX_HOME");
+    expect((await remove(adapters, w.at(env), "user", { name: "files", approved: true, force: false })).code).toBe(EXIT.clean);
+  });
+
+  it("refuses update and repair, and never blocks remove", async () => {
+    const w = setup();
+    const env = { CLAUDE_CONFIG_DIR: join(w.home, "elsewhere") };
+    expect((await w.skill({}, "claude-code")).code).toBe(EXIT.clean);
+    writeFileSync(join(w.sourceDir, "SKILL.md"), "# demo v2");
+    const updated = await updateArtifact(adapters, w.at(env), "user", { name: "demo", approved: true });
+    expect(updated.code).toBe(EXIT.needsHuman);
+    expect(updated.lines.join("\n")).toContain("CLAUDE_CONFIG_DIR");
+    const repaired = await repair(adapters, w.at(env), "user", { name: "demo", approved: true, force: true });
+    expect(repaired.code).toBe(EXIT.needsHuman);
+    expect(repaired.lines.join("\n")).toContain("CLAUDE_CONFIG_DIR");
+    expect(readFileSync(join(w.home, ".claude", "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+    const removed = await remove(adapters, w.at(env), "user", { name: "demo", approved: true, force: false });
+    expect(removed.code).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
   });
 });

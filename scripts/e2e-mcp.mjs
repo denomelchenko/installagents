@@ -80,7 +80,9 @@ const journalRefusals = (homeDir, name) => {
 // The temp HOME must not hide the corepack cache that holds the pinned pnpm shim.
 const toolEnv = { ...process.env, COREPACK_ENABLE_NETWORK: "0", COREPACK_HOME: process.env.COREPACK_HOME ?? join(homedir(), ".cache", "node", "corepack") };
 const runtimeEnv = (homeDir, extra = {}) => {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => key !== "NODE_PATH" && value !== undefined));
+  // The runner's own harness variables would make the bins refuse; a check that wants one passes it in `extra`.
+  const dropped = ["NODE_PATH", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"];
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key, value]) => !dropped.includes(key) && value !== undefined));
   return { ...env, HOME: homeDir, ...extra };
 };
 
@@ -196,6 +198,10 @@ async function checkReadOnlyBins() {
   let listJson = null;
   try { listJson = JSON.parse(listRun.stdout); } catch { listJson = null; }
   check("packed CLI list --json exits 0 and prints only {rows}", listRun.status === 0 && listJson !== null && Object.keys(listJson).join(",") === "rows" && Array.isArray(listJson.rows) && listJson.rows.length === 0, `exit=${listRun.status} keys=${listJson ? Object.keys(listJson).join(",") : "unparsable"}`);
+
+  // D-42: only a real bin reads the process environment. A preview writes nothing and opens no dialog.
+  const moved = spawnSync(process.execPath, [cliBin, "install", skillDir, "--target", "claude-code"], { cwd: work, env: runtimeEnv(home, { CLAUDE_CONFIG_DIR: join(work, "elsewhere") }), encoding: "utf8" });
+  check("packed CLI refuses a harness whose directory variable points elsewhere", moved.status === 5 && moved.stdout.includes("refused: CLAUDE_CONFIG_DIR is set to "), `exit=${moved.status} ${firstLine(moved.stdout)}`);
 
   const transport = new StdioClientTransport({
     command: process.execPath,

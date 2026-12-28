@@ -388,7 +388,11 @@ export type SurfaceName = "cli" | "mcp";
  * Where one scope's state lives. These three lived in the CLI, so a use case outside it could not
  * name the file it was reading; `A3.1` needs them beside the readers that open them.
  */
-export type Surface = { home: string; projectRoot: string; by?: SurfaceName };
+export type Surface = {
+  home: string; projectRoot: string; by?: SurfaceName;
+  /** The process environment, handed in by `bin.ts`; core never reads `process.env` for it. */
+  env?: Readonly<Record<string, string | undefined>>;
+};
 
 export type AuthScope = "user" | "project";
 

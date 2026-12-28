@@ -1769,6 +1769,8 @@ export async function installArtifact(
     if (!adapter) { lines.push(`unknown harness: ${id}`); return { code: EXIT.needsHuman, lines }; }
     planned.push({ id, adapter, targets: adapter.targets(scope, opts) });
   }
+  const moved = movedRefusal(adapterList, surface, scope, targets, "skill");
+  if (moved) return { code: EXIT.needsHuman, lines: [...lines, moved] };
   // Two harnesses can share one skills root (codex and openhands both use .agents/skills).
   // The lock keeps both ids, but the physical destination is written once.
   const writes: { id: string; adapter: Adapter; target: InstallTarget; dest: string }[] = [];
@@ -1901,6 +1903,26 @@ export interface InstallServerRequest {
  * dispatch — and prints the lines this decides.
  */
 type SiteRef = { id: string; site: ConfigTarget };
+
+/** D-42: the refusal when a harness variable makes it read somewhere this write would not go, or null. */
+function movedRefusal(adapterList: readonly Adapter[], surface: Surface, scope: Scope, ids: readonly string[], kind: "skill" | "mcp_server"): string | null {
+  if (scope !== "user") return null;   // no variable here moves a project root
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  for (const id of ids) {
+    const adapter = adapterList.find((a) => a.id === id);
+    const moved = adapter?.moved;
+    const value = moved && surface.env?.[moved.env];
+    const relative = kind === "skill" ? moved?.skills : moved?.config;
+    if (!adapter || !moved || !value || !relative) continue;
+    const written = kind === "skill" ? adapter.targets(scope, opts)[0]?.base : adapter.config?.(scope, opts)?.file;
+    const read = resolve(surface.projectRoot, value, relative);
+    if (written && canonicalPath(read) !== canonicalPath(written)) {
+      return `refused: ${moved.env} is set to ${value}, so ${id} reads ${read}, but the hub writes ${written}; nothing was written. The hub does not write there: use project scope, or unset ${moved.env} for both ${id} and the hub`;
+    }
+  }
+  return null;
+}
+
 function requiresClaims(surface: Surface, scope: Scope): boolean {
   const identity = resolveAuthIdentity(surface, scope);
   return identity.authScope === "project" || identity.shared || resolveAuthIdentity(surface, "project").shared;
@@ -1958,6 +1980,8 @@ export async function installServer(
     if (!site) { lines.push(`${id} has no MCP config file this hub can write`); return { code: EXIT.needsHuman, lines }; }
     sites.push({ id, site });
   }
+  const moved = movedRefusal(adapterList, surface, scope, targets, "mcp_server");
+  if (moved) return { code: EXIT.needsHuman, lines: [...lines, moved] };
   const destinations = sites.map((s) => s.site.file);
   const source = canonical(resolve(dir));
   const lockFile = lockPath(surface, scope);
@@ -2710,6 +2734,9 @@ export async function repair(
   if (known.length === 0) {
     return { code: EXIT.needsHuman, lines: [`repair cannot use ${name}: the lock names unknown harness ${entry.targets.join(", ")}; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
   }
+
+  const moved = movedRefusal(adapterList, surface, scope, known, entry.kind);
+  if (moved) return { code: EXIT.needsHuman, lines: [moved] };
 
   if (entry.kind === "mcp_server") {
     try { return await repairServer(adapterList, surface, scope, name, entry, approved, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }

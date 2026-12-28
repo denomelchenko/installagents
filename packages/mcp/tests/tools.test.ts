@@ -74,6 +74,16 @@ describe("mcp tools", () => {
     expect(inspect.lines).toEqual([note]);
   });
 
+  // D-42: `createHubTools` builds its own surface, so the injected environment has to reach it.
+  it("refuses hub_install before the dialog when a harness variable moves the target", async () => {
+    const w = world();
+    const os = osRecorder();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, env: { CLAUDE_CONFIG_DIR: join(w.home, "elsewhere") }, approveOs: os.approveOs });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "claude-code" });
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("refused: CLAUDE_CONFIG_DIR is set to ");
+    expect(os.requests).toHaveLength(0);
+  });
   it("caps hub_install targets after trimming and deduplicating them", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });

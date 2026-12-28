@@ -28,8 +28,12 @@ export interface ConfigTarget {
  */
 export type Conformance = "declared" | "structurally-compatible";
 
+/** The variable that moves where a harness reads at user scope; `skills` and `config` are relative to it. */
+export interface Moved { env: string; skills?: string; config?: string }
+
 export interface Adapter {
   readonly id: HarnessId;
+  readonly moved?: Moved;
   /**
    * The URL of this row's primary source: the document its roots and file shape were read from.
    * Required, because AGENTS.md §Constraints refuses a row without it, and it lives here so a test

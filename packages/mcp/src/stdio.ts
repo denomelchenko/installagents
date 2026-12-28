@@ -4,7 +4,7 @@ import { z } from "zod";
 import { createHubTools, TOOLS } from "./tools.js";
 import type { OsApprover } from "../../core/src/approval.js";
 
-export interface McpDeps { home: string; projectRoot: string; approveOs?: OsApprover }
+export interface McpDeps { home: string; projectRoot: string; env?: Readonly<Record<string, string | undefined>>; approveOs?: OsApprover }
 
 /**
  * The declared shape of every tool: which fields a caller must send, and whether the tool writes.

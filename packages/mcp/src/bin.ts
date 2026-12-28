@@ -10,5 +10,5 @@ if (!home) {
   process.stderr.write(`${NO_HOME}\n`);
   process.exitCode = EXIT.needsHuman;
 } else {
-  await runStdio({ home, projectRoot: process.cwd() });
+  await runStdio({ home, projectRoot: process.cwd(), env: process.env });
 }

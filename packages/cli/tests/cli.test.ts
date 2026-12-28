@@ -3701,3 +3701,12 @@ describe("mcp repair and update dialogs", () => {
     expect(requests[0]!.launch?.[0]).toMatchObject({ command: "node", args: ["server-v2.js"] });
   });
 });
+
+describe("a harness directory variable (D-42)", () => {
+  it("refuses the CLI preview and names the variable", async () => {
+    const w = world();
+    const env = { CLAUDE_CONFIG_DIR: join(w.home, "elsewhere") };
+    expect(await runCli(["install", w.skill, "--target", "claude-code"], { ...deps(w), env })).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("refused: CLAUDE_CONFIG_DIR is set to ");
+  });
+});

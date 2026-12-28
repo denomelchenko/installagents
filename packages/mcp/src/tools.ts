@@ -19,7 +19,7 @@ export type ToolName =
 
 export interface ToolSpec { name: ToolName; description: string }
 export interface ToolResult { ok: boolean; exit: number; data: unknown; lines: string[] }
-export interface HubDeps { home: string; projectRoot: string; approveOs?: OsApprover }
+export interface HubDeps { home: string; projectRoot: string; env?: Readonly<Record<string, string | undefined>>; approveOs?: OsApprover }
 
 const INSTALLED_LOCK_NOTE = "note: installed lock only; source catalog/search not implemented; hub_install requires an existing local dir + explicit targets";
 
@@ -69,7 +69,7 @@ function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>
 export function createHubTools(deps: HubDeps) {
   // A3.3 §1: the surface every use case below answers from, filled once. A tool call has nothing else
   // to say who wrote the line, so `by` is set here and the journal records `mcp` for every verb.
-  const surface: Surface = { home: deps.home, projectRoot: deps.projectRoot, by: "mcp" };
+  const surface: Surface = { home: deps.home, projectRoot: deps.projectRoot, by: "mcp", ...(deps.env ? { env: deps.env } : {}) };
   const approveOs = deps.approveOs ?? ((request: OsApprovalRequest, signal?: AbortSignal) => runOsApproval(request, { timeoutMs: MCP_APPROVAL_TIMEOUT_MS, signal }));
   // A client that stopped waiting (its cancel, or its stdin closed) must not get a write: an approval
   // that arrives after the abort is answered as cancelled.

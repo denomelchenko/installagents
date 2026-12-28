@@ -1,6 +1,6 @@
 import { chmodSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Scope } from "../../core/src/adapter.js";
+import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Moved, Scope } from "../../core/src/adapter.js";
 import type { ConfigFormat } from "../../core/src/config.js";
 import type { McpServer } from "../../core/src/manifest.js";
 
@@ -20,6 +20,7 @@ export interface DirAdapterSpec {
   sourceUrl: string;
   conformance: Conformance;
   config?: ConfigSpec;
+  moved?: Moved;
 }
 
 export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
@@ -29,6 +30,7 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
     // holding only an `Adapter` must be able to read them.
     sourceUrl: spec.sourceUrl,
     conformance: spec.conformance,
+    ...(spec.moved ? { moved: spec.moved } : {}),
     targets(scope: Scope, opts): InstallTarget[] {
       const base = scope === "user" ? join(opts.home, spec.userDir) : join(opts.projectRoot ?? process.cwd(), spec.projectDir);
       return [{ harness: spec.id, scope, base, kind: "dir" }];

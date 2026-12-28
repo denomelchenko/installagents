@@ -11,5 +11,6 @@ const out = (line: string): void => { process.stdout.write(`${line}\n`); };
 process.exitCode = await main(process.argv.slice(2), {
   home: process.env["HOME"] ?? "",
   projectRoot: process.cwd(),
+  env: process.env,
   out,
 });

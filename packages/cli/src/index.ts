@@ -16,6 +16,7 @@ import { adapters } from "../../adapters/src/registry.js";
 export interface CliDeps {
   home: string;
   projectRoot: string;
+  env?: Readonly<Record<string, string | undefined>>;
   out: (line: string) => void;
   /** Test seam: production asks the native OS dialog through requestOsApproval. */
   approveOs?: OsApprover;

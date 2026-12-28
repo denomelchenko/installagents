@@ -140,6 +140,16 @@ and writes nothing. A cloud or container harness (one whose "home directory" is 
 rather than a directory this process can write) is out of scope until an adapter names one; the
 hub's every guarantee is a statement about files it can read back and hash.
 
+The hub writes only the paths in the table. At user scope, `install`, `update` and `repair` are
+refused for a harness whose directory variable makes it read somewhere else: `CLAUDE_CONFIG_DIR`
+(`claude-code`), `CODEX_HOME` (`codex` MCP entries; its skills stay in `~/.agents/skills`) and
+`XDG_CONFIG_HOME` (`opencode`, `windsurf-devin`). An empty value counts as unset, and a value that
+resolves to the path above passes. `CLAUDE_CONFIG_DIR=~/.claude` passes for skills and refuses MCP
+entries, because Claude Code then reads `~/.claude/.claude.json`. Project scope and `remove` are
+never refused. `hub_update` takes no scope and stops at the first refused root: for a name installed
+in both, update the project copy with the CLI, `update <name> --project`. The check sees only the
+variables of the hub process.
+
 Plugin artifacts are not supported: `parseManifest` refuses `kind: "plugin"` on every install
 path with `manifest kind plugin is not supported`, and state records accept only skill records or
 the legacy `kind: "skill"` spelling.
@@ -349,7 +359,12 @@ or in `~/.codex/config.toml`:
 [mcp_servers.installagents]
 command = "node"
 args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
+env_vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"]
 ```
+
+Codex hands an MCP server only a few environment variables. Without `env_vars` the hub cannot see
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` and cannot refuse on them; add the line by hand after
+`codex mcp add`.
 
 ## Installing an MCP server
 
