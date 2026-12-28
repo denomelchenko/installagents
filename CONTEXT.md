@@ -48,8 +48,12 @@ _Avoid_: installation, deploy
 The full cycle: find the source, put the content in the store, materialise it at the chosen targets, record it in the state.
 _Avoid_: materialisation, download
 
+**Remove**:
+Deleting a recorded artifact from the places the hub wrote it. The MCP tool removes it from every state root that records it; the CLI removes it from exactly one.
+_Avoid_: uninstall, delete
+
 **Update**:
-Re-installing a recorded artifact from its local source through the same core as install. The MCP tool adds the requested harnesses to the recorded ones (additive union, never narrowing); the CLI updates exactly one scope using the recorded targets. Narrowing requires an explicit remove and reinstall.
+Re-installing a recorded artifact from its local source through the same core as install. The MCP tool adds the requested harnesses to the recorded ones (additive union, never narrowing); and it updates every state root that records the artifact; the CLI updates exactly one scope using the recorded targets. Narrowing requires an explicit remove and reinstall.
 _Avoid_: upgrade, refresh
 
 **Activation**:
