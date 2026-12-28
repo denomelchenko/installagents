@@ -284,8 +284,8 @@ describe("recovery before a write verb (D-227 follow-up)", () => {
     expect(damaged.why).toContain("untrusted");
     const healthy = await call(w, "hub_remove");
     expect(healthy.ok, healthy.why).toBe(true);
-    // The other root could not be checked, and the answer that did not need it says so.
-    expect(healthy.lines[0], healthy.why).toMatch(/^note: could not check the other root for an interrupted write: .*untrusted/);
+    // The project root could not be checked, and the answer that did not need it says so.
+    expect(healthy.lines[0], healthy.why).toMatch(/^note: could not check the project root for an interrupted write: .*untrusted/);
     // The healthy root recovers and says so even though the other one fails.
     await crash(w, "hub_install", false, { scope: "user", committed: false, locked: false });
     const both = await call(w, "hub_remove", { name: "typo" });

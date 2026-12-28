@@ -45,8 +45,7 @@ export const TOOLS: ToolSpec[] = [
 
 type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
 /** What one tool call did before its answer; per call, because calls overlap. */
-type Told = { recovered: boolean; unchecked: string[] };
-const UNCHECKED_NOTE = "note: could not check the other root for an interrupted write: ";
+type Told = { recovered: boolean; unchecked: { scope: Scope; error: string }[] };
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
 /** How long the MCP dialog waits. A client may stop waiting at its own timeout (D-206); CLI keeps 120 s. */
 export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
@@ -177,16 +176,16 @@ export function createHubTools(deps: HubDeps) {
    * recover stops the verb only through a name it holds, or when no root holds the name.
    */
   const lookUp = async (name: string, told: Told): Promise<{ found: { scope: Scope; entry: LockEntry }[]; refusal?: ToolResult }> => {
-    const failed: string[] = [];
+    const failed: { scope: Scope; error: string }[] = [];
     for (const s of physicalRoots()) {
       // Whatever the failure, it must not stop a verb whose name is in the other root.
       try { told.recovered = (await recoverBeforeRead(adapters, surface, s)) || told.recovered; }
-      catch (error) { failed.push(error instanceof Error ? error.message : String(error)); }
+      catch (error) { failed.push({ scope: s, error: error instanceof Error ? error.message : String(error) }); }
     }
     const found = foundFor(name);
     // A refusal below already lists the errors, so they are noted on the found path only.
     if (found.length) { told.unchecked.push(...failed); return { found }; }
-    const lines = ["not ours: " + name, ...failed];
+    const lines = ["not ours: " + name, ...failed.map((f) => f.error)];
     return { found, refusal: { ok: false, exit: EXIT.needsHuman, data: { error: lines.join("; "), name }, lines } };
   };
 
@@ -728,7 +727,7 @@ export function createHubTools(deps: HubDeps) {
     const disclose = (result: ToolResult): ToolResult => {
       const notes = [
         ...(told.recovered && !result.lines.includes(RECOVERED_NOTE) ? [RECOVERED_NOTE] : []),
-        ...told.unchecked.map((error) => UNCHECKED_NOTE + error),
+        ...told.unchecked.map((u) => `note: could not check the ${u.scope} root for an interrupted write: ${u.error}`),
       ];
       return notes.length ? { ...result, lines: [...notes, ...result.lines] } : result;
     };
