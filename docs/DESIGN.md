@@ -693,6 +693,10 @@ stored grant.
   before approval, and the plan digest is rechecked immediately before execution. A changed plan
   applies no new changes to installed targets or lock, state or store content. Denials and
   changed-plan refusals are detailed under Denied cases fail closed.
+- **Harness config files.** The hub splices its own server entry and touches no other byte. State
+  records, per config path, what a removal cannot read back from the file (the file was absent or
+  blank, the container key was absent, the whitespace inside an empty object), so `install` then
+  `remove` returns the file byte for byte.
 - **CLI.** `--confirm` only requests the dialog. It never authorizes a write by itself, and there
   is no stdin or TTY `yes` prompt. Without `--confirm` a write prints its preview and exits `5`.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first

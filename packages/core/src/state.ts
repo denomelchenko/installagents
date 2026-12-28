@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import type { Adapter, Scope } from "./adapter.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import { stable } from "./manifest.js";
+import { isConfigOrigin, type ConfigOrigin } from "./config.js";
 import { ADAPTER_ID, assertUniqueCaseInsensitive, isArtifactName, isInstant, validateLock, type Lockfile } from "./lock.js";
 import { canonical } from "./approval.js";
 import { basename, dirname } from "node:path";
@@ -84,7 +85,8 @@ export interface StatePending {
   entries: PendingEntry[];
 }
 
-export interface UserState { version: 1; records: StateRecord[]; serverClaims?: ServerClaim[]; pending?: StatePending; auth?: StateAuth }
+/** `configOrigins` is keyed by canonical config path: what a removal restores there. */
+export interface UserState { version: 1; records: StateRecord[]; serverClaims?: ServerClaim[]; configOrigins?: Record<string, ConfigOrigin>; pending?: StatePending; auth?: StateAuth }
 
 const DIGEST = /^[0-9a-f]{64}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -226,6 +228,10 @@ export function readState(path: string): UserState | null {
   validateRecords(state.records, bad);
   if (Object.hasOwn(state, "serverClaims") && state.serverClaims !== undefined) validateClaims(state.serverClaims, bad);
   if (Object.hasOwn(state, "pending") && state.pending !== undefined) validatePending(state.pending, bad);
+  if (state.configOrigins !== undefined && (!state.configOrigins || typeof state.configOrigins !== "object" || Array.isArray(state.configOrigins)
+    || !Object.entries(state.configOrigins).every(([file, origin]) => isNormalizedAbsolutePath(file) && isConfigOrigin(origin)))) {
+    throw bad("configOrigins must map absolute paths to whitespace-only origins");
+  }
   return state as UserState;
 }
 

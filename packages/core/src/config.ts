@@ -18,6 +18,27 @@ export interface ConfigSite { file: string; format: ConfigFormat; key: string }
 export type ConfigExpectation = { expected: unknown } | { absent: true };
 export class ConfigError extends Error {}
 
+/**
+ * What the file held before the hub's first entry in it: the facts a removal cannot read back.
+ * Whitespace only, never file content, so no secret reaches the hub's state.
+ */
+export interface ConfigOrigin {
+  /** null: the file did not exist. A string: the blank text it held. */
+  file?: string | null;
+  /** The hub added the container key. */
+  key?: true;
+  /** What stood between the braces of the empty object the hub wrote into. */
+  inner?: string;
+}
+
+const BLANK = /^[ \t\r\n]*$/;
+const isBlank = (value: unknown): boolean => typeof value === "string" && BLANK.test(value);
+
+export function isConfigOrigin(value: unknown): value is ConfigOrigin {
+  return !!value && typeof value === "object" && !Array.isArray(value) && Object.entries(value).every(([field, v]) =>
+    field === "key" ? v === true : field === "inner" ? isBlank(v) : field === "file" && (v === null || isBlank(v)));
+}
+
 const read = (file: string): string | null => {
   try {
     return readFileSync(file, "utf8");
@@ -167,7 +188,8 @@ function parseToml(body: string): unknown {
 }
 
 function parseDocument(body: string, site: ConfigSite): Record<string, unknown> {
-  if (body.trim() === "") return {};
+  // Not trim(): it also takes a byte order mark or a no-break space for blank.
+  if (isBlank(body)) return {};
   let value: unknown;
   if (site.format === "toml") {
     try { value = parseToml(body); }
@@ -213,15 +235,126 @@ export function readConfigEntries(site: ConfigSite): Record<string, unknown> {
   return body === null ? {} : tableOf(parseDocument(body, site), site);
 }
 
-function jsonBody(before: string | null, site: ConfigSite, name: string, value: unknown, remove: boolean): string {
-  if (before === null) {
-    if (remove) return "{}\n";
-    return `${JSON.stringify({ [site.key]: { [name]: value } }, null, 2)}\n`;
+const eolOf = (text: string): string => (text.includes("\r\n") ? "\r\n" : "\n");
+const lineIndent = (text: string, offset: number): string => /^[ \t]*/.exec(text.slice(text.lastIndexOf("\n", offset - 1) + 1))![0];
+const startsLine = (text: string, offset: number): boolean => BLANK.test(text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset));
+const unitOf = (text: string): string => /\n([ \t]+)"/.exec(text)?.[1] ?? "  ";
+
+/** The value as this document would write it at `indent`; `indent` null keeps it on one line. */
+function render(text: string, value: unknown, indent: string | null): string {
+  return indent === null ? JSON.stringify(value) : JSON.stringify(value, null, unitOf(text)).replace(/\n/g, eolOf(text) + indent);
+}
+
+/** The last property of that name, which is the one every reader of the document sees. */
+function propertyOf(object: jsonc.Node | undefined, name: string): jsonc.Node | undefined {
+  return object?.children?.filter((property) => property.children?.[0]?.value === name).at(-1);
+}
+
+/** Offset of the comma that follows `offset` across blanks and comments, or -1. */
+function commaAfter(text: string, offset: number): number {
+  const scanner = jsonc.createScanner(text, true);
+  scanner.setPosition(offset);
+  scanner.scan();
+  return text[scanner.getTokenOffset()] === "," ? scanner.getTokenOffset() : -1;
+}
+
+/** Add one property without moving any other byte: after the last one, past its comma and comment. */
+function insertProperty(text: string, object: jsonc.Node, name: string, value: unknown): string {
+  const eol = eolOf(text);
+  const last = object.children?.at(-1);
+  const key = `${JSON.stringify(name)}: `;
+  if (!last) {
+    const close = object.offset + object.length - 1;
+    const inner = text.slice(object.offset + 1, close);
+    const closing = lineIndent(text, object.offset);
+    const indent = closing + unitOf(text);
+    const at = object.offset + 1 + inner.trimEnd().length;
+    const tail = isBlank(inner) && !inner.includes("\n") ? eol + closing : "";
+    return `${text.slice(0, at)}${eol}${indent}${key}${render(text, value, indent)}${tail}${text.slice(at)}`;
   }
-  const edits = jsonc.modify(before, [site.key, name], remove ? undefined : value, {
-    formattingOptions: { insertSpaces: !/\n\t/.test(before), tabSize: 2 },
-  });
-  return jsonc.applyEdits(before, edits);
+  const end = last.offset + last.length;
+  const comma = commaAfter(text, end);
+  if (!startsLine(text, last.offset)) {
+    const at = comma < 0 ? end : comma + 1;
+    return `${text.slice(0, at)}${comma < 0 ? "," : ""} ${key}${render(text, value, null)}${comma < 0 ? "" : ","}${text.slice(at)}`;
+  }
+  let at = comma < 0 ? end : comma + 1;
+  at += /^(?:[ \t]*(?:\/\*[\s\S]*?\*\/|\/\/[^\r\n]*))*/.exec(text.slice(at))![0].length;
+  const indent = lineIndent(text, last.offset);
+  return `${text.slice(0, end)}${comma < 0 ? "," : ""}${text.slice(end, at)}${eol}${indent}${key}${render(text, value, indent)}${comma < 0 ? "" : ","}${text.slice(at)}`;
+}
+
+/** Take one property and its comma, leaving every neighbour's bytes and comments where they are. */
+function removeProperty(text: string, object: jsonc.Node, property: jsonc.Node): string {
+  const index = object.children!.indexOf(property);
+  const previous = index > 0 ? object.children![index - 1]! : null;
+  let from = property.offset;
+  const end = property.offset + property.length;
+  const comma = commaAfter(text, end);
+  let to = comma < 0 ? end : comma + 1;
+  // A comment the person put before the comma stays.
+  const kept = isBlank(text.slice(end, to - 1)) ? "" : text.slice(end, to - 1);
+  // With a line comment above, joining the lines would comment out what follows on this one.
+  const above = text.slice(previous ? previous.offset + previous.length : object.offset + 1, from);
+  const joins = !/\/\/(?:(?!\*\/)[^\n])*\n[ \t]*$/.test(above) || /^[ \t]*(?:\r?\n|\/\/)/.test(kept + text.slice(to));
+  if (startsLine(text, from) && joins && !/^[ \t]*"/.test(text.slice(to))) {
+    from = text.lastIndexOf("\n", from - 1);
+    if (text[from - 1] === "\r") from -= 1;
+  } else if (previous && !startsLine(text, from)) {
+    while (text[from - 1] === " " || text[from - 1] === "\t") from -= 1;
+  } else {
+    while (text[to] === " " || text[to] === "\t") to += 1;
+  }
+  const cut = text.slice(0, from) + kept + text.slice(to);
+  const left = comma < 0 && previous ? commaAfter(text, previous.offset + previous.length) : -1;
+  return left < 0 ? cut : cut.slice(0, left) + cut.slice(left + 1);
+}
+
+/** An object this removal emptied gets back what stood between its braces. */
+function emptied(text: string, path: string[], inner: string): string {
+  const root = jsonc.parseTree(text)!;
+  const node = path.length ? propertyOf(root, path[0]!)!.children![1]! : root;
+  const close = node.offset + node.length - 1;
+  if (node.children?.length || !isBlank(text.slice(node.offset + 1, close))) return text;
+  return text.slice(0, node.offset + 1) + inner + text.slice(close);
+}
+
+/** What a removal will need to know, measured before the hub writes into a file or container. */
+function originOf(before: string | null, site: ConfigSite): ConfigOrigin | undefined {
+  if (before === null) return { file: null };
+  if (isBlank(before)) return { file: before };
+  if (site.format === "toml") return undefined;
+  const root = jsonc.parseTree(before)!;
+  const container = propertyOf(root, site.key)?.children?.[1];
+  const target = container ?? root;
+  const inner = before.slice(target.offset + 1, target.offset + target.length - 1);
+  const empty = !target.children?.length && isBlank(inner);
+  if (!container) return { key: true, ...(empty ? { inner } : {}) };
+  return empty ? { inner } : undefined;
+}
+
+function jsonWrite(before: string | null, site: ConfigSite, name: string, value: unknown): string {
+  if (before === null || isBlank(before)) return `${JSON.stringify({ [site.key]: { [name]: value } }, null, 2)}\n`;
+  const root = jsonc.parseTree(before)!;
+  const container = propertyOf(root, site.key)?.children?.[1];
+  if (!container) return insertProperty(before, root, site.key, { [name]: value });
+  const property = propertyOf(container, name);
+  if (!property) return insertProperty(before, container, name, value);
+  const old = property.children![1]!;
+  const indent = before.slice(old.offset, old.offset + old.length).includes("\n") ? lineIndent(before, property.offset) : null;
+  return before.slice(0, old.offset) + render(before, value, indent) + before.slice(old.offset + old.length);
+}
+
+function jsonRemove(before: string, site: ConfigSite, name: string, origin: ConfigOrigin): string {
+  const root = jsonc.parseTree(before)!;
+  const container = propertyOf(root, site.key)!.children![1]!;
+  const dropKey = origin.key === true || origin.file !== undefined;
+  const next = emptied(removeProperty(before, container, propertyOf(container, name)!), [site.key], dropKey ? "" : origin.inner ?? "");
+  if (!dropKey) return next;
+  const after = jsonc.parseTree(next)!;
+  const holder = propertyOf(after, site.key)!;
+  if (holder.children![1]!.length !== 2) return next;   // anything but `{}` still holds something of theirs
+  return emptied(removeProperty(next, after, holder), [], origin.inner ?? "");
 }
 
 const header = (key: string, name: string): string => `[${key}.${name}]`;
@@ -253,37 +386,56 @@ function ownsHeader(line: string, key: string, name: string): boolean {
 const tomlBlock = (site: ConfigSite, name: string, value: unknown): string =>
   String(TOML.stringify({ [site.key]: { [name]: value } } as unknown as Parameters<typeof TOML.stringify>[0])).trimEnd();
 
+/** Comments and every TOML string spelling, triple quotes first so `"""` is not read as `""` and a quote. */
+const TOML_TOKEN = /"""(?:\\[\s\S]|(?!""")[\s\S])*"{3,5}|'''(?:(?!''')[\s\S])*'{3,5}|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*/g;
+
+/** Same length and lines, but no line inside a multi-line string can read as a header or a comment. */
+const maskMultiline = (body: string): string =>
+  body.replace(TOML_TOKEN, (token) => (token.startsWith('"""') || token.startsWith("'''") ? token.replace(/[[#]/g, "x") : token));
+
+/** Splice one table by line, so every line outside it keeps its own bytes and ending. */
 function tomlBody(before: string, site: ConfigSite, name: string, value: unknown, remove: boolean): string {
-  // A CRLF file stays CRLF: the block arrives from TOML.stringify with `\n` lines, so both halves of
-  // the splice are joined with the separator the file already uses. A file mixing both is written all
-  // CRLF, which is the only choice that leaves no line ambiguous.
-  const eol = before.includes("\r\n") ? "\r\n" : "\n";
-  const lines = before.split(/\r?\n/);
-  const kept = lines.join(eol);   // identical to `before` for a file with one ending; normalises a mixed one
-  const block = (): string[] => tomlBlock(site, name, value).split("\n");
+  const eol = eolOf(before);
+  const lines = before.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const shape = maskMultiline(before).match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const block = (): string => tomlBlock(site, name, value).split("\n").join(eol);
   // C2.5: `TOML.stringify` quotes a key containing a dot, so the block it writes is
   // `[mcp_servers."my.server"]` while `header()` spells `[mcp_servers.my.server]`. Comparing the two
   // forms verbatim meant the writer's own entry was invisible to the reader: `remove` was a no-op with
   // exit 0 and `repair` appended a second block. One accepted form covers both.
-  const start = lines.findIndex((line) => sameHeader(line.trim(), site.key, name));
+  const start = shape.findIndex((line) => sameHeader(line.trim(), site.key, name));
   if (start === -1) {
     if (remove) return before;
-    const lead = before === "" || before.endsWith("\n") ? "" : eol;
-    return `${kept}${lead}${eol}${block().join(eol)}${eol}`;
+    if (before === "") return block() + eol;
+    // A file with no final newline keeps none, so the removal can tell the two apart.
+    return before.endsWith("\n") ? `${before}${eol}${block()}${eol}` : `${before}${eol}${eol}${block()}`;
   }
   let end = start + 1;
-  while (end < lines.length && (!/^\s*\[/.test(lines[end]!) || ownsHeader(lines[end]!, site.key, name))) end++;
-  const replacement = remove ? [] : block();
-  return [...lines.slice(0, start), ...replacement, ...lines.slice(end)].join(eol);
+  while (end < lines.length && (!/^\s*\[/.test(shape[end]!) || ownsHeader(shape[end]!, site.key, name))) end++;
+  // Blank and comment lines below the last value belong to what follows.
+  while (end > start + 1 && /^\s*(#|$)/.test(shape[end - 1]!)) end--;
+  const closed = lines[end - 1]!.endsWith("\n");
+  const tail = lines.slice(end).join("");
+  if (!remove) return lines.slice(0, start).join("") + block() + (closed ? eol : "") + tail;
+  // The blank line above the block is the one the append wrote.
+  const head = lines.slice(0, start > 0 && lines[start - 1]!.trim() === "" ? start - 1 : start).join("");
+  return (closed ? head : head.replace(/\r?\n$/, "")) + tail;
 }
 
-function verified<T>(site: ConfigSite, before: string | null, next: string, after: (doc: Record<string, unknown>) => T): T {
+function verified<T>(site: ConfigSite, name: string, before: string | null, next: string, after: (doc: Record<string, unknown>) => T): T {
   const original = before === null ? {} : parseDocument(before, site);
   const doc = parseDocument(next, site);
   const result = after(doc);
   for (const key of Object.keys(original)) {
     if (key === site.key) continue;
     if (!sameJson(original[key], doc[key])) throw new ConfigError(`cannot write the config at ${site.file}: ${key} would change`);
+  }
+  const added = Object.keys(doc).find((key) => key !== site.key && !Object.hasOwn(original, key));
+  if (added !== undefined) throw new ConfigError(`cannot write the config at ${site.file}: ${added} would appear`);
+  // Every other entry in the container survives too: the splice is by offset, so prove it.
+  const written = tableOf(doc, site);
+  for (const [key, value] of Object.entries(tableOf(original, site))) {
+    if (key !== name && !sameJson(value, written[key])) throw new ConfigError(`cannot write the config at ${site.file}: ${key} would change`);
   }
   return result;
 }
@@ -324,6 +476,8 @@ export interface RenderedConfigWrite {
   mode: number;
   beforeDigest: string | null;
   afterDigest: string;
+  /** Set when this write is the hub's first into the file or container. */
+  origin?: ConfigOrigin;
 }
 
 /** Pure preparation for the transaction engine: never writes, refuses a link, non-file or unreadable config. */
@@ -338,18 +492,22 @@ export function renderConfigWrite(site: ConfigSite, name: string, value: Record<
     throw new ConfigError(Object.hasOwn(want, "absent") ? `refused: ${site.file} already holds ${name}` : `refused: ${site.file} holds a different ${name} than expected`);
   }
   const mode = before === null ? 0o600 : modeOf(site.file);
-  const next = site.format === "toml" ? tomlBody(before ?? "", site, name, value, false) : jsonBody(before, site, name, value, false);
-  verified(site, before, next, (parsed) => {
+  // An entry that already holds this value is not rewritten: its formatting is the person's.
+  const next = before !== null && Object.hasOwn(table, name) && sameJson(table[name], value) ? before
+    : site.format === "toml" ? tomlBody(before ?? "", site, name, value, false) : jsonWrite(before, site, name, value);
+  verified(site, name, before, next, (parsed) => {
     const written = tableOf(parsed, site);
     if (!Object.hasOwn(written, name) || !sameJson(written[name], value)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not land`);
   });
-  return { before, next, mode, beforeDigest: before === null ? null : createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: createHash("sha256").update(next, "utf8").digest("hex") };
+  const origin = Object.hasOwn(table, name) ? undefined : originOf(before, site);
+  return { before, next, mode, beforeDigest: before === null ? null : createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: createHash("sha256").update(next, "utf8").digest("hex"), ...(origin ? { origin } : {}) };
 }
 
-export interface RenderedConfigRemoval { removed: boolean; before: string | null; next: string | null; mode: number; beforeDigest: string | null; afterDigest: string | null }
+/** `removed` with a null `next` means the file goes: the hub created it and nothing else is in it. */
+export interface RenderedConfigRemoval { removed: boolean; before: string | null; next: string | null; mode: number; beforeDigest: string | null; afterDigest: string | null; emptied?: boolean }
 
 /** Pure preparation for removing one named entry by atomic rewrite (never unlink) through the transaction engine. */
-export function renderConfigRemoval(site: ConfigSite, name: string, expectation: ConfigExpectation): RenderedConfigRemoval {
+export function renderConfigRemoval(site: ConfigSite, name: string, expectation: ConfigExpectation, origin: ConfigOrigin = {}): RenderedConfigRemoval {
   const want = configExpectation(expectation);
   assertNoLink(site.file, "a config the hub edits at its own path");
   assertConfigFile(site.file);
@@ -363,12 +521,14 @@ export function renderConfigRemoval(site: ConfigSite, name: string, expectation:
   if (!matches(table, name, want)) throw new ConfigError(`refused: ${site.file} holds a different ${name} than expected`);
   if (!Object.hasOwn(table, name)) return { removed: false, before, next: null, mode: modeOf(site.file), beforeDigest: createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: null };
   const mode = modeOf(site.file);
-  const next = site.format === "toml" ? tomlBody(before, site, name, null, true) : jsonBody(before, site, name, null, true);
-  verified(site, before, next, (parsed) => {
+  let next: string | null = site.format === "toml" ? tomlBody(before, site, name, null, true) : jsonRemove(before, site, name, origin);
+  verified(site, name, before, next, (parsed) => {
     if (Object.hasOwn(tableOf(parsed, site), name)) throw new ConfigError(`cannot write the config at ${site.file}: the entry did not leave`);
   });
+  // The file the hub created, or found blank, goes back to that once nothing but the empty document is left.
+  if (origin.file !== undefined && next.trim() === (site.format === "toml" ? "" : "{}")) next = origin.file;
   const digest = (body: string) => createHash("sha256").update(body, "utf8").digest("hex");
-  return { removed: true, before, next, mode, beforeDigest: digest(before), afterDigest: digest(next) };
+  return { removed: true, before, next, mode, beforeDigest: digest(before), afterDigest: next === null ? null : digest(next), emptied: Object.keys(table).length === 1 };
 }
 
 export function writeConfigEntry(site: ConfigSite, name: string, value: Record<string, unknown>, expectation: ConfigExpectation): () => void {

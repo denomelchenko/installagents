@@ -376,9 +376,11 @@ node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --
 The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
 MCP entry file, so an MCP install for them refuses and writes nothing.
 
-The entry is merged, never rewritten: every other key and comment in the file stays. No permanent
-backup file is kept; the write lands through a private sibling slot and an atomic rename, and on
-failure the original bytes are restored. That installs a registration, not the server's code: the
+The hub adds, replaces or removes only this server's entry: every other byte of the file, its
+formatting and comments included, stays. `install` followed by `remove` returns the file byte for
+byte, and removes a file the hub created; directories created for it stay. No permanent backup file
+is kept; the write lands through a private sibling slot and an atomic rename, and on failure the
+original bytes are restored. That installs a registration, not the server's code: the
 harness runs the command with its own privileges. The OS approval dialog names that command, its
 arguments and its env key names, with the source root; that approval is not a boundary against other
 code running as the same OS user (see "OS approval").

@@ -696,7 +696,7 @@ describe("repair effective targets", () => {
     const removed = await remove(adapters, surface, "user", { name: "srv", targets: ["codex"], approved: true, force: false });
     expect(removed.code).toBe(EXIT.clean);
     expect(removed.lines.join("\n")).toContain("removed srv from");
-    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);   // the hub created this file, so the removal took it
     expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; targets: string[] }[] };
     expect(lock.entries.find((e) => e.name === "srv")?.targets).toEqual(["claude-code"]);
@@ -730,7 +730,7 @@ describe("repair effective targets", () => {
     expect(out).toContain("removed srv from");
     expect(out).not.toMatch(/dsh|bogus/);
     expect(JSON.parse(readFileSync(lockPath, "utf8")).entries.find((e: { name: string }) => e.name === "srv")).toBeUndefined();
-    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);   // the hub created this file, so the removal took it
     expect(journalOf(w.home).at(-1)).toMatchObject({ verb: "remove", targets: ["codex"] });
   });
 });
@@ -1585,7 +1585,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const finalState = JSON.parse(readFileSync(statePath, "utf8")) as { serverClaims?: unknown[]; records: unknown[]; auth?: { scope?: string }; pending?: unknown };
     expect(finalState.serverClaims).toEqual([]); expect(finalState.records).toEqual([]); expect(finalState.pending).toBeUndefined(); expect(finalState.auth?.scope).toBe("user");
     expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toEqual([]);
-    expect(readFileSync(join(w.root, ".claude.json"), "utf8")).not.toContain("srv");
+    expect(existsSync(join(w.root, ".claude.json"))).toBe(false);   // the hub created this file, so the removal took it
   });
 
   it("refuses differing-digest shared-root claims before mutation and permits same-digest additive claims", async () => {
@@ -2168,7 +2168,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(finalState.serverClaims).toEqual([]);
     expect(finalState.records).toEqual([]);
     expect(finalState.pending).toBeUndefined();
-    expect(readFileSync(join(w.root, ".codex", "config.toml"), "utf8")).not.toContain("srv");
+    expect(existsSync(join(w.root, ".codex", "config.toml"))).toBe(false);   // the hub created this file, so the removal took it
     expect(JSON.parse(readFileSync(lockAt(w, "user"), "utf8")).entries).toEqual([]);
   });
 
@@ -2465,7 +2465,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
       name: "srv", targets: ["codex"], approved: true, force: false, expectedPlanDigest: preview.plan!.planDigest,
     });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
-    expect(readFileSync(codexPath, "utf8")).not.toContain("srv");
+    expect(existsSync(codexPath)).toBe(false);   // the hub created this file, so the removal took it
     expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
     const after = readTrustedState(surface, "project").state;
     expect(after.serverClaims).toEqual([cursorClaim]);
@@ -2480,7 +2480,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
 
     const rest = await remove(adapters, surface, "project", { name: "srv", targets: ["cursor"], approved: true, force: false });
     expect(rest.code, rest.lines.join("\n")).toBe(EXIT.clean);
-    expect(readFileSync(cursorPath, "utf8")).not.toContain("srv");
+    expect(existsSync(cursorPath)).toBe(false);   // the hub created this file, so the removal took it
     const cleared = JSON.parse(readFileSync(stateAt(w, "project"), "utf8")) as UserState;
     expect(cleared.serverClaims).toEqual([]);
     expect(cleared.records).toEqual([]);

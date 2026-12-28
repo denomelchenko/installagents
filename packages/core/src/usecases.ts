@@ -5,7 +5,7 @@ import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
-import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson } from "./config.js";
+import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigOrigin } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
@@ -713,6 +713,8 @@ interface TxPlan {
   lockAfter: Lockfile;
   recordsAfter: StateRecord[];
   claimsAfter: ServerClaim[];
+  /** Config origins this transaction records, or drops with null; saved only on commit. */
+  configOrigins?: Record<string, ConfigOrigin | null>;
   entries: TxEntryInput[];
   journal: { verb: "install" | "remove" | "repair" | "update"; name: string; targets: readonly string[]; digest?: string; source?: string };
   /** Re-hash captured input bytes before anything is staged; a source changed mid-install refuses. */
@@ -1449,7 +1451,12 @@ async function transact(
             if (entry.before.digest === null) throw new StoreError("unhashed config cannot be backed up: " + entry.target);
             const bytes = readFileNoFollow(entry.target);
             if (sha256Hex(bytes) !== entry.before.digest) throw new StoreError("config changed during transaction: " + entry.target);
-            writeSlotFile(entry.backupSlot, bytes, 0o600);
+            // A removal that deletes the file stages nothing, so this is its first write beside it.
+            try { writeSlotFile(entry.backupSlot, bytes, 0o600); }
+            catch (error) {
+              const code = (error as NodeJS.ErrnoException).code ?? "EIO";
+              throw new StoreError("cannot write the config for " + entry.artifact.name + " at " + plan.entries[i]!.target + " (" + code + ")");
+            }
             syncParent(entry.backupSlot);
           }
         }
@@ -1458,6 +1465,9 @@ async function transact(
         else if (kindOf(entry.target).present) throw new StoreError("destination changed during transaction: " + entry.target);
         if (entry.after.kind !== "absent") {
           renameSync(entry.stageSlot!, entry.target);
+          syncParent(entry.target);
+        } else if (entry.targetKind === "config") {
+          unlinkSync(entry.target);
           syncParent(entry.target);
         }
         const afterInfo = hashPath(entry.target);
@@ -1470,6 +1480,13 @@ async function transact(
       const fullEvent = transactionJournalEvent(surface, scope, plan.journal, at, tx);
       const committedPending: StatePending = { ...pendingState, committedAt: at, journalEvent: { event: fullEvent, tx } };
       const committedState: UserState = { ...baseState, version: 1, records: recordsAfter, serverClaims: claimsAfter, pending: committedPending };
+      const origins = { ...baseState.configOrigins };
+      for (const [file, origin] of Object.entries(plan.configOrigins ?? {})) {
+        if (origin) origins[file] = origin;
+        else delete origins[file];
+      }
+      if (Object.keys(origins).length) committedState.configOrigins = origins;
+      else delete committedState.configOrigins;
       writeTrustedState(surface, scope, committedState, { identity: trusted.identity, key });
       committed = true;
       writeLock(lockFile, plan.lockAfter);
@@ -1995,14 +2012,17 @@ export async function installServer(
             const claimsAfter: ServerClaim[] = managed
               ? [...claims.filter((c) => c.name !== name), ...uncovered, ...existing.map(({ id, site }) => makeClaim(name, digest, id, site, site.entry(freshServer), at))]
               : claims;
+            const configOrigins: Record<string, ConfigOrigin> = {};
             return {
               artifactKind: "mcp_server" as const,
               force,
               lockAfter: { version: 1, entries: [...current.entries.filter((e) => e.name !== name), entry] },
               recordsAfter: state.records,
               claimsAfter,
+              configOrigins,
               entries: existing.map(({ id, site, expectation }) => {
                 const rendered = renderConfigWrite(site, name, site.entry(freshServer), expectation);
+                if (rendered.origin) configOrigins[siteKey(site)] = rendered.origin;
                 return {
                   artifact: { name, kind: "mcp_server" as const }, adapterId: id, target: site.file, targetKind: "config" as const,
                   before: configBeforeInput(rendered), after: { kind: "file" as const, digest: rendered.afterDigest, mode: rendered.mode },
@@ -2486,14 +2506,18 @@ export async function removeServer(
         const remaining = e.targets.filter((id) => !effective.includes(id) && hasConfig(id));
         return remaining.length ? [{ ...e, targets: remaining }] : [];
       }) };
+      const configOrigins: Record<string, null> = {};
       const entries = scoped.filter((row, index) => scoped.findIndex((other) => siteKey(other.site) === siteKey(row.site)) === index).map(({ id, site, value }) => {
-        const rendered = renderConfigRemoval(site, name, { expected: value });
-        if (!rendered.removed || rendered.next === null) throw new ConfigError(`${site.file} does not hold a ${name} entry`);
+        const rendered = renderConfigRemoval(site, name, { expected: value }, state.configOrigins?.[siteKey(site)]);
+        if (!rendered.removed) throw new ConfigError(`${site.file} does not hold a ${name} entry`);
+        if (rendered.emptied) configOrigins[siteKey(site)] = null;
         return { artifact: { name, kind: "mcp_server" as const }, adapterId: id!, target: site.file, targetKind: "config" as const,
           before: configBeforeInput(rendered)!,
-          after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
+          ...(rendered.next === null
+            ? { after: { kind: "absent" as const } }
+            : { after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next }) };
       });
-      return { artifactKind: "mcp_server", force, lockAfter, recordsAfter: state.records, claimsAfter, entries,
+      return { artifactKind: "mcp_server", force, lockAfter, recordsAfter: state.records, claimsAfter, configOrigins, entries,
         journal: { verb: "remove", name, targets: effective, digest: entry.digest, source: entry.source } };
     }, { planOnly, expectedPlanDigest: options.expectedPlanDigest }));
     if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info };
@@ -2591,14 +2615,16 @@ async function repairServer(
           return match ? { ...cl, artifactDigest: entry.digest, expectedFragmentDigest: valueDigest(match.value), state: "committed" as const, at } : cl;
         });
       }
+      const configOrigins: Record<string, ConfigOrigin> = {};
       const entries = todo.map(({ site, value, expectation }) => {
         const rendered = renderConfigWrite(site, name, value, expectation);
+        if (rendered.origin) configOrigins[siteKey(site)] = rendered.origin;
         const adapterId = entry.targets.find((id) => adapterList.find((a) => a.id === id)?.config?.(scope, opts)?.file === site.file) ?? "";
         if (!adapterId) throw new ConfigError(`no harness in the lock owns the config file ${site.file}`);
         return { artifact: { name, kind: "mcp_server" as const }, adapterId, target: site.file, targetKind: "config" as const,
           before: configBeforeInput(rendered)!, after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };
       });
-      return { artifactKind: "mcp_server", force, lockAfter: current, recordsAfter: state.records, claimsAfter, entries,
+      return { artifactKind: "mcp_server", force, lockAfter: current, recordsAfter: state.records, claimsAfter, configOrigins, entries,
         journal: { verb: "repair", name, targets: doorTargets, digest: entry.digest, source: entry.source } };
     }, { planOnly, expectedPlanDigest: options.expectedPlanDigest }));
     if (planOnly) return { code: EXIT.clean, lines: [...lines, ...planPreviewLines(result.info)], plan: result.info, server };

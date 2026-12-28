@@ -352,7 +352,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     const name = artifact.split("/").filter(Boolean).pop()!;
     expect(await runCli(["install", artifact, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(await runCli(["remove", name, "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(join(w.home, ".codex", "config.toml"), "utf8")).not.toMatch(new RegExp(name));
+    expect(existsSync(join(w.home, ".codex", "config.toml"))).toBe(false);   // the hub created this file, so the removal took it
     const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string }[] };
     expect(lock.entries.some((e) => e.name === name)).toBe(false);
   });
@@ -1094,7 +1094,7 @@ describe("cli", () => {
     expect(readFileSync(config, "utf8")).toContain('my.server');
     // The entry the hub wrote must be the entry it can find, or the remove is a silent no-op.
     expect(await runCli(["remove", name, "--confirm"], d)).toBe(EXIT.clean);
-    expect(readFileSync(config, "utf8")).not.toContain("my.server");
+    expect(existsSync(config)).toBe(false);   // the hub created this file, so the removal took it
   });
 
   // C2.10: a kill between `materialize` and `commitIntent` leaves bytes on disk and an `intent` record
@@ -3319,7 +3319,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     writeFileSync(statePathNow, stateText);
     w.lines = [];
     expect(await runCli(["remove", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(config, "utf8")).not.toContain("srv");
+    expect(existsSync(config)).toBe(false);   // the hub created this file, so the removal took it
     expect(readLock(projectRoot).entries).toEqual([]);
     const finalState = readStateFile(projectRoot);
     expect(finalState.records).toEqual([]);
@@ -3414,7 +3414,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     expect(await runCli(["remove", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(readLock(root).entries[0]!.targets).toEqual(["claude-code"]);
     expect(adaptersOf()).toEqual(["claude-code"]);
-    expect(readFileSync(codexClaim.siteFile, "utf8")).not.toContain("srv");
+    expect(existsSync(codexClaim.siteFile)).toBe(false);   // the hub created this file, so the removal took it
     expect(readFileSync(claudeConfig, "utf8")).toContain("\"srv\"");
     w.lines = [];
     expect(await runCli(["remove", "srv", "--confirm"], deps(w))).toBe(EXIT.clean);
@@ -3423,7 +3423,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     expect(state.serverClaims).toEqual([]);
     expect(state.records).toEqual([]);
     expect(state.pending).toBeUndefined();
-    expect(readFileSync(claudeConfig, "utf8")).not.toContain("\"srv\"");
+    expect(existsSync(claudeConfig)).toBe(false);   // the hub created this file, so the removal took it
   });
 
   it("removes only the requested shared-root server target and keeps every other claim, config, lock record and manifest", async () => {
@@ -3457,7 +3457,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
 
     w.lines = [];
     expect(await runCli(["remove", "srv", "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(codexPath, "utf8")).not.toContain("srv");
+    expect(existsSync(codexPath)).toBe(false);   // the hub created this file, so the removal took it
     expect(readFileSync(cursorPath, "utf8")).toBe(cursorBytes);
     const after = readTrustedState(deps(w), "project").state;
     expect(after.serverClaims).toEqual([cursorClaim]);
@@ -3471,7 +3471,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
 
     w.lines = [];
     expect(await runCli(["remove", "srv", "--target", "cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(readFileSync(cursorPath, "utf8")).not.toContain("srv");
+    expect(existsSync(cursorPath)).toBe(false);   // the hub created this file, so the removal took it
     const cleared = readStateFile(root);
     expect(cleared.serverClaims).toEqual([]);
     expect(cleared.records).toEqual([]);

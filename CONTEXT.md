@@ -91,7 +91,7 @@ The list of installed artifacts, their digests, sources and targets, kept as `lo
 _Avoid_: state, database
 
 **State**:
-The signed ownership record beside the lock in the same root, kept as `state.json`. Its whole document (skill records, server claims, legacy intent fields and any pending transaction) is authenticated with HMAC-SHA256 bound to the scope and project root. A config-only MCP server install leaves a committed signed state with `records: []`.
+The signed ownership record beside the lock in the same root, kept as `state.json`. Its whole document (skill records, server claims, config origins, legacy intent fields and any pending transaction) is authenticated with HMAC-SHA256 bound to the scope and project root. A config-only MCP server install leaves a committed signed state with `records: []`.
 _Avoid_: database, config
 
 **Server claim**:
