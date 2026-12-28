@@ -480,7 +480,7 @@ divergence).
 | `EX-11` | Export, success line | `exported {count} files to {outDir}` | 90 | 34 | 5 |
 | `EX-12` | Export preview, first plan line | `plan: export {scope} to {outDir}` | 90 | 32 | 5 |
 | `EX-13` | Export preview or export, symlink or non-directory output | `export output must be a real directory` | 90 | 38 | 7 |
-| `EX-14` | Stale writer lock after a crash, retry guidance | `the {scope} writer lock at {path} belongs to a dead writer (pid {pid}, started {started}); run '{command}' to clear it, then retry` | 180 | 130 | 22 |
+| `EX-14` | Stale writer lock after a crash, retry guidance | `the {scope} writer lock at {path} belongs to a dead writer (pid {pid}, started {started}); to clear it, then retry, run: {command}` | 180 | 130 | 22 |
 | `EX-15` | Manual unlock, holder still alive | `refused to unlock {scope} scope: the writer lock at {path} holder pid {pid} is still running; it was left intact` | 180 | 112 | 20 |
 | `EX-16` | Manual unlock, unreadable or unknown owner | `refused to unlock {scope} scope: the writer lock at {path} has an unreadable or unknown owner ({reason}); it was left intact; inspect it by hand, then retry` | 200 | 156 | 27 |
 | `EX-17` | Manual unlock, break file already held | `another unlock is already in progress for {scope} scope; if no unlock is running, inspect and remove {breakPath} by hand, then retry` | 180 | 132 | 22 |
@@ -540,8 +540,9 @@ divergence).
   interrupted swap or removes a stage and the directories it created, including a parent created
   before the marker was updated (tracked conservatively as not yet created, so recovery leaves a
   surviving empty parent in place rather than removing a directory someone else may now use).
-- A crashed writer leaves a stale writer lock. `installagents unlock` clears the user lock and
-  `installagents unlock --project` clears the project lock, refusing a live or unknown owner and
+- A crashed writer leaves a stale writer lock. `node dist/cli/src/bin.js unlock` clears the user
+  lock and `node <clone>/dist/cli/src/bin.js unlock --project`, run in the project directory, clears the
+  project lock, refusing a live or unknown owner and
   holding the exact break file `<stateRoot>/lock.json.writer.unlock` while it works. If an unlock
   itself crashed and the break file remains, `EX-17` names it: inspect that no unlock is running,
   remove that exact break file by hand, then retry the unlock and then the export. The next

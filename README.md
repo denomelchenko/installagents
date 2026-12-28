@@ -316,9 +316,11 @@ exit `5` and apply no new changes. Anything else is a CLI error rather than a he
 One writer at a time holds `<stateRoot>/lock.json.writer` per scope and state root. The owner file
 is published atomically and complete; a crash before publication leaves only a non-authoritative
 temp. A confirmed-dead owner is never taken over automatically: the next writer fails fast, names
-the holder pid and start time, and tells you to run `installagents unlock` (user default) or
-`installagents unlock --project`. You can also `--scope project`. A live holder is waited on; an
-empty, malformed, unreadable or unknown owner is treated as busy, inspected only by hand, and never
+the holder pid and start time, and prints the command that clears it, with the full path of this
+build and, for a project lock, a `cd` into the project. By hand it is
+`node dist/cli/src/bin.js unlock` from the clone (user default) or, from the project directory,
+`node /absolute/path/to/installagents/dist/cli/src/bin.js unlock --project`. You can also `--scope project`. A live holder is
+waited on; an empty, malformed, unreadable or unknown owner is treated as busy, inspected only by hand, and never
 evicted automatically.
 
 `unlock` refuses a live holder, refuses an unreadable or unknown owner (inspect those by hand),

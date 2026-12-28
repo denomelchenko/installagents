@@ -203,6 +203,16 @@ async function checkReadOnlyBins() {
   const moved = spawnSync(process.execPath, [cliBin, "install", skillDir, "--target", "claude-code"], { cwd: work, env: runtimeEnv(home, { CLAUDE_CONFIG_DIR: join(work, "elsewhere") }), encoding: "utf8" });
   check("packed CLI refuses a harness whose directory variable points elsewhere", moved.status === 5 && moved.stdout.includes("refused: CLAUDE_CONFIG_DIR is set to "), `exit=${moved.status} ${firstLine(moved.stdout)}`);
 
+  // D-44: the printed unlock command has to run as printed, from another directory, with a space in the path.
+  const project = join(work, "my project");
+  mkdirSync(join(project, ".installagents"), { recursive: true });
+  const writer = join(project, ".installagents", "lock.json.writer");
+  writeFileSync(writer, String(spawnSync(process.execPath, ["-e", ""]).pid));
+  const doctor = spawnSync(process.execPath, [cliBin, "doctor", "--project"], { cwd: project, env: runtimeEnv(home), encoding: "utf8" });
+  const command = /clear it with: (.*)$/m.exec(doctor.stdout)?.[1] ?? "";
+  const unlocked = spawnSync("sh", ["-c", command], { cwd: work, env: runtimeEnv(home), encoding: "utf8" });
+  check("the printed unlock command clears a dead project writer as printed", command.includes("unlock --project") && unlocked.status === 0 && !existsSync(writer), `exit=${unlocked.status} command=${command}`);
+
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [mcpBin],

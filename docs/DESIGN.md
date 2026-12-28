@@ -957,7 +957,8 @@ staged tree and the desired registry entry.
    deleted last, after the registry entry, stage, backup and any rollback cleanup of `created:true`
    directories are complete.
 6. **Crash handoff.** A killed writer leaves a stale lock that the next writer does not take over.
-   A person runs `installagents unlock` (user default) or `installagents unlock --project`; unlock
+   A person runs the printed command, `node dist/cli/src/bin.js unlock` (user default) or, from the
+   project directory, `node <clone>/dist/cli/src/bin.js unlock --project`; unlock
    clears only a confirmed-dead owner and holds the break file
    `<stateRoot>/lock.json.writer.unlock` while working. If unlock itself crashed, inspect that no
    unlock is running, remove that exact break file by hand, then retry unlock. After the writer is

@@ -5,6 +5,7 @@ import {
   renameSync, unlinkSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import type { Scope } from "./adapter.js";
 import type { Kind } from "./manifest.js";
@@ -220,9 +221,17 @@ export class UnlockError extends LockError {
   }
 }
 
-/** The exact command a human runs to clear a dead owner of this scope. */
-export function unlockCommand(scope: Scope = "user"): string {
-  return scope === "project" ? "installagents unlock --project" : "installagents unlock";
+/** The CLI built beside this module: the same three levels up from `src/` and from `dist/`. */
+const CLI_BIN = fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url));
+const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** The command a person pastes into a shell to clear a dead owner of this scope's lock. */
+export function unlockCommand(lockFile: string, scope: Scope = "user"): string {
+  const run = `node ${shellQuote(CLI_BIN)} unlock`;
+  if (scope !== "project") return run;
+  // `unlock --project` takes the project from the working directory.
+  // shortcut: the project is two levels above its lock file; wrong when `.installagents` is a link.
+  return `cd ${shellQuote(dirname(dirname(resolve(lockFile))))} && ${run} --project`;
 }
 
 export interface WriterOwner { version: 2; token: string; pid: number; started: string }
@@ -462,7 +471,7 @@ export async function withWriterLock<T>(lockFile: string, body: () => Promise<T>
     } else if (state.liveness === "dead") {
       const pid = state.kind === "legacy" ? state.pid : state.owner.pid;
       const started = state.kind === "legacy" ? "unknown (legacy pid file)" : state.owner.started;
-      throw new StaleLockError(`the ${scope} writer lock at ${path} belongs to a dead writer (pid ${pid}, started ${started}); run '${unlockCommand(scope)}' to clear it, then retry`, pid, started);
+      throw new StaleLockError(`the ${scope} writer lock at ${path} belongs to a dead writer (pid ${pid}, started ${started}); to clear it, then retry, run: ${unlockCommand(lockFile, scope)}`, pid, started);
     } else if (state.liveness === "unknown") {
       if (Date.now() >= deadline) {
         throw new LockError(`another install may be running: cannot confirm whether the ${scope} writer lock at ${path} holder is still alive (pid ${state.kind === "legacy" ? state.pid : state.owner.pid}); inspect ${path} by hand; it was not removed`);

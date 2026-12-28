@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LockError, StaleLockError, UnlockError, WRITER, assertArtifactName, assertNoDates, assertUniqueCaseInsensitive, findCaseCollision, inspectWriterLock, nameKey, processStart, publishExclusiveOwner, readLock, unlockBreakPath, unlockWriterLock, withWriterLock, writeLock, type LockEntry, type Lockfile, type WriterOwner } from "../src/lock.js";
+import { LockError, StaleLockError, UnlockError, WRITER, assertArtifactName, assertNoDates, assertUniqueCaseInsensitive, findCaseCollision, inspectWriterLock, nameKey, processStart, publishExclusiveOwner, readLock, unlockBreakPath, unlockCommand, unlockWriterLock, withWriterLock, writeLock, type LockEntry, type Lockfile, type WriterOwner } from "../src/lock.js";
 
 /**
  * A clean entry: the eleven fields `LockEntry` declares, none of them a time. The lock records intent;
@@ -259,6 +260,13 @@ describe("D1 readLock schema and bounds", () => {
 });
 
 describe("D4 manual unlock and owner publication", () => {
+  // D-44: there is no `installagents` on a clone's PATH; the text is pasted into a shell as it is.
+  it("prints a quoted command for this build, with cd for the project scope", () => {
+    const bin = fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url));
+    expect(unlockCommand("/s/lock.json")).toBe(`node '${bin}' unlock`);
+    expect(unlockCommand("/a b/it's/.installagents/lock.json", "project")).toBe(`cd '/a b/it'\\''s' && node '${bin}' unlock --project`);
+  });
+
   const childScript = [
     'const {writeFileSync}=require("fs");const {execFileSync}=require("child_process");',
     'const [ownerPath,ready]=process.argv.slice(1);',
@@ -295,7 +303,7 @@ describe("D4 manual unlock and owner publication", () => {
       expect(message).toContain("user writer lock");
       expect(message).toContain("pid " + pid);
       expect(message).toContain("started " + JSON.parse(observed).started);
-      expect(message).toContain("installagents unlock");
+      expect(message.endsWith(`run: ${unlockCommand(lockFile)}`), message).toBe(true);
       expect(message).not.toContain("--project");
       expect(readFileSync(ownerPath, "utf8")).toBe(observed);
       expect(unlockWriterLock(lockFile)).toEqual({ cleared: true });
@@ -321,7 +329,7 @@ describe("D4 manual unlock and owner publication", () => {
     expect(error).toBeInstanceOf(StaleLockError);
     expect((error as Error).message).toContain("project writer lock");
     expect((error as Error).message).toContain("pid " + pid);
-    expect((error as Error).message).toContain("installagents unlock --project");
+    expect((error as Error).message.endsWith(`run: ${unlockCommand(lockFile, "project")}`), (error as Error).message).toBe(true);
     expect(readFileSync(WRITER(lockFile), "utf8")).toBe(String(pid));
     expect(unlockWriterLock(lockFile, { scope: "project" })).toEqual({ cleared: true });
     expect(existsSync(WRITER(lockFile))).toBe(false);

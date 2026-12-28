@@ -2380,8 +2380,8 @@ describe("Stage 5 documentation matches the implemented contract", () => {
     expect(WHOLESALE_REPLACEMENT).toBe("the existing tree will be moved wholesale to backup and replaced; contents not enumerated");
     expect(WRITER("/state/lock.json")).toBe("/state/lock.json.writer");
     expect(unlockBreakPath("/state/lock.json")).toBe("/state/lock.json.writer.unlock");
-    expect(unlockCommand()).toBe("installagents unlock");
-    expect(unlockCommand("project")).toBe("installagents unlock --project");
+    expect(unlockCommand("/state/lock.json").endsWith("/dist/cli/src/bin.js' unlock")).toBe(true);
+    expect(unlockCommand("/p/.installagents/lock.json", "project").startsWith("cd '/p' && node '")).toBe(true);
     expect(EXIT).toEqual({ clean: 0, missing: 1, conflict: 2, drift: 3, needsHuman: 5 });
     const readme = doc("README.md");
     const context = doc("CONTEXT.md");
@@ -2393,7 +2393,7 @@ describe("Stage 5 documentation matches the implemented contract", () => {
     expect(context).toContain("<stateRoot>/lock.json.writer.unlock");
     expect(context).toContain("<stateRoot>/lock.json.writer`");
     expect(design).toContain("<stateRoot>/lock.json.writer.unlock");
-    for (const text of [readme, copy, design]) expect(text).toContain("installagents unlock --project");
+    for (const text of [readme, copy, design]) expect(text).toContain("dist/cli/src/bin.js unlock --project");
     for (const code of ["`0`", "`3`", "`1`", "`5`"]) expect(readme).toContain(code);
   });
 

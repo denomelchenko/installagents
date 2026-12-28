@@ -202,7 +202,7 @@ export function diagnose(
     if (state.liveness === "live") {
       lines.push(`writer lock: ${path} pid ${pid} live - ${state.kind === "legacy" ? "a legacy writer holds it" : "an install holds it"}`);
     } else if (state.liveness === "dead") {
-      note(`writer lock: ${path} pid ${pid} stale - a killed writer left it; run ${unlockCommand(which)} to clear it; no install clears it automatically`);
+      note(`writer lock: ${path} pid ${pid} stale - a killed writer left it; no install clears it automatically; clear it with: ${unlockCommand(lockPath(surface, which), which)}`);
     } else {
       note(`writer lock: ${path} pid ${pid} unknown - cannot confirm the holder is dead; it was not removed; inspect it by hand`);
     }

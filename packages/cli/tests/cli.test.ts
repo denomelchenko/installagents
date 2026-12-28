@@ -9,6 +9,7 @@ import { adapters } from "../../adapters/src/registry.js";
 import { WRITE_VERBS } from "../../core/src/authorise.js";
 import { canonical, type OsApprovalDecision, type OsApprovalRequest } from "../../core/src/approval.js";
 import { canonicalPath, readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
+import { unlockCommand } from "../../core/src/lock.js";
 import { readJournal } from "../../core/src/journal.js";
 import { EXIT, main, runCli } from "../src/index.js";
 
@@ -1701,7 +1702,7 @@ describe("cli", () => {
     utimesSync(writer, old, old);
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toMatch(/belongs to a dead writer/);
-    expect(w.lines.join("\n")).toContain("installagents unlock");
+    expect(w.lines.join("\n")).toContain(`run: ${unlockCommand(join(dir, "lock.json"))}`);
     expect(existsSync(writer)).toBe(true);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
@@ -3601,7 +3602,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     expect(existsSync(join(w.home, ".installagents", "lock.json.writer"))).toBe(false);
   });
 
-  it("requires installagents unlock after a SIGKILL-held lock before the next write can run", async () => {
+  it("requires unlock after a SIGKILL-held lock before the next write can run", async () => {
     const w = world();
     const dir = join(w.home, ".installagents");
     mkdirSync(dir, { recursive: true });
@@ -3618,7 +3619,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     w.lines = [];
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("belongs to a dead writer");
-    expect(w.lines.join("\n")).toContain("installagents unlock");
+    expect(w.lines.join("\n")).toContain(`run: ${unlockCommand(join(dir, "lock.json"))}`);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
     w.lines = [];
     expect(await runCli(["unlock"], deps(w))).toBe(EXIT.clean);

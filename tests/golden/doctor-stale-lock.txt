@@ -1,6 +1,6 @@
 $ installagents doctor
 --- stdout ---
-writer lock: $FIXTURE/doctor-stale-lock/home/.installagents/lock.json.writer pid 999999 stale - a killed writer left it; run installagents unlock to clear it; no install clears it automatically
+writer lock: $FIXTURE/doctor-stale-lock/home/.installagents/lock.json.writer pid 999999 stale - a killed writer left it; no install clears it automatically; clear it with: node '$REPO/dist/cli/src/bin.js' unlock
 directory (user): mode 0755 is wider than 0700; chmod 700 $FIXTURE/doctor-stale-lock/home/.installagents
 store (user): 0 bytes, 0 pruneable files (0 bytes)
 store (project): 0 bytes, 0 pruneable files (0 bytes)

@@ -10,6 +10,8 @@ import { runCli } from "../src/index.js";
 // satisfied by an empty comparison. One snapshot per verb, one world each: the fixture names the
 // world, `$FIXTURE` is that world's root, so a snapshot carries no machine path.
 const GOLDEN = fileURLToPath(new URL("../../../tests/golden/", import.meta.url));
+// The printed unlock command names this checkout's build.
+const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 
 // Confirmation snapshots stand on the OS approval seam: the injected approver approves and the
 // captured lines are what the command prints around the native dialog.
@@ -142,6 +144,7 @@ describe("golden CLI snapshots", () => {
         const got = render(argv, stdout, stderr, exit)
           .split(realpathSync(root)).join("$FIXTURE")
           .split(root).join("$FIXTURE")
+          .split(REPO).join("$REPO/")
           .replace(/^(  plan digest )[0-9a-f]{64}$/gm, "$1$PLAN_DIGEST");
         // `GOLDEN_WRITE=1` rewrites the snapshot instead of comparing it. It exists because a
         // snapshot nobody can regenerate is one people stop trusting; a review reads the diff.
