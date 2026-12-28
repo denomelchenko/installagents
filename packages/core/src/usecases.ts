@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
@@ -1836,7 +1836,7 @@ export async function installArtifact(
           }
           const meta = readMetadata(files);
           effectiveTargets = [...new Set([...(previous?.targets ?? []), ...targets])];
-          const entry: LockEntry = { name, kind: "skill", source: "local", ref: dir, digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: effectiveTargets, renderVersion: 1 };
+          const entry: LockEntry = { name, kind: "skill", source: "local", ref: resolve(dir), digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: effectiveTargets, renderVersion: 1 };
           const at = new Date().toISOString();
           const dests = new Set(writes.map((w) => canonicalPath(w.dest)));
           const recordsAfter: StateRecord[] = [
@@ -2051,7 +2051,7 @@ export async function installServer(
             }
             effectiveTargets = [...new Set([...(previous?.targets ?? []), ...targets])];
             const entry: LockEntry = {
-              name, kind: "mcp_server", source: "local", ref: dir, digest,
+              name, kind: "mcp_server", source: "local", ref: resolve(dir), digest,
               license: meta.license, licenseSource: meta.license ? "declared" : "unknown",
               targets: effectiveTargets, renderVersion: 1,
             };
@@ -2187,6 +2187,14 @@ export async function updateArtifact(
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
   if (entry.targets.length === 0) {
     return { code: EXIT.needsHuman, lines: [`update needs the harnesses ${name} was installed for, and the lock names none; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
+  }
+  // An older build stored the path as typed; read against this directory it can name another artifact.
+  if (!isAbsolute(entry.ref)) {
+    const project = scope === "project" ? " --project" : "";
+    return { code: EXIT.needsHuman, lines: [
+      `cannot update ${name}: the lock records its source as ${previewSafe(entry.ref)}, which is not an absolute path`,
+      `install it again from its directory: installagents install <dir> --name ${name} --target ${entry.targets.join(",")}${project} --confirm`,
+    ] };
   }
   const union = [...new Set([...entry.targets, ...requested.filter((id) => !entry.targets.includes(id))])];
   let files: TreeFile[];

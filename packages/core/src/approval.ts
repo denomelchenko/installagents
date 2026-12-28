@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, resolve } from "node:path";
 import type { Scope } from "./adapter.js";
 import type { McpServer } from "./manifest.js";
 
@@ -12,6 +12,9 @@ export function canonical(path: string): string {
     return resolve(path);
   }
 }
+
+/** A lock's `ref` as a dialog names it: a relative one, from an older build, would resolve against the wrong directory. */
+export const recordedSource = (ref: string): string => (isAbsolute(ref) ? canonical(ref) : ref);
 
 export type ApprovalReason = "cancelled" | "timeout" | "unavailable" | "error";
 

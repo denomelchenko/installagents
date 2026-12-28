@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { canonical } from "../src/approval.js";
+import { canonical, recordedSource } from "../src/approval.js";
 import type { Adapter, Artifact, InstallTarget } from "../src/adapter.js";
 import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate, readRoots, recoverPendingUnderLock, remove, repair, updateArtifact, verify } from "../src/usecases.js";
 import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
@@ -126,6 +126,37 @@ describe("source intake (D-41)", () => {
     expect(server.code).toBe(EXIT.needsHuman);
     expect(server.lines.join("\n")).toContain(".env may hold a secret");
     expect(existsSync(join(w.home, ".cursor"))).toBe(false);
+  });
+});
+
+describe("source path in the lock (D-224)", () => {
+  const refs = (home: string) => (JSON.parse(readFileSync(join(home, ".installagents", "lock.json"), "utf8")) as { entries: { ref: string }[] }).entries.map((e) => e.ref);
+
+  it("records a relative skill and server source as an absolute path", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const srv = join(dirname(w.skill), "srv");
+    mkdirSync(srv);
+    writeFileSync(join(srv, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: "srv" }, server: { command: "node" } }));
+    expect((await installArtifact(adapters, surface, "user", { dir: relative(process.cwd(), w.skill), name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installServer(adapters, surface, "user", { dir: relative(process.cwd(), srv), name: "srv", server: { command: "node" }, targets: ["cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect(refs(w.home)).toEqual([w.skill, srv]);
+  });
+
+  it("refuses to update from a relative ref an older build wrote, and reinstall repairs the record", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    writeFileSync(lockFile, readFileSync(lockFile, "utf8").replace(JSON.stringify(w.skill), JSON.stringify("skill")));
+    const answer = await updateArtifact(adapters, surface, "user", { name: "demo", approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("not an absolute path");
+    expect(answer.lines.join("\n")).toContain("install <dir> --name demo --target codex --confirm");
+    expect(recordedSource("skill")).toBe("skill");
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    expect(refs(w.home)).toEqual([w.skill]);
   });
 });
 

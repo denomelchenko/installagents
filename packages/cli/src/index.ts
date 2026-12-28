@@ -8,7 +8,7 @@ import { ConfigError } from "../../core/src/config.js";
 import { RecordError, lockPath, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { askDoor, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
-import { canonical, launchEntry, launchLines, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { canonical, launchEntry, launchLines, recordedSource, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import { appendEvent, appendEventLocked, openJournal } from "../../core/src/journal.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters } from "../../adapters/src/registry.js";
@@ -219,7 +219,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   /** D3: the preview names the artifact's canonical source directory, not the journal's "local" tag. */
   const lockedSource = (name: string): string | undefined => {
     const entry = locks[scope].entries.find((e) => e.name === name);
-    return entry ? canonical(entry.ref) : undefined;
+    return entry ? recordedSource(entry.ref) : undefined;
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
   const stateAt = (which: Scope): UserState | null | undefined => {

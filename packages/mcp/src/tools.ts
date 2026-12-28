@@ -5,7 +5,7 @@ import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type McpServer, type Metadata } from "../../core/src/manifest.js";
 import { canonicalPath, stateRoot, type Surface } from "../../core/src/state.js";
-import { canonical, launchEntry, runOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { canonical, launchEntry, recordedSource, runOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
@@ -417,7 +417,7 @@ export function createHubTools(deps: HubDeps) {
           // D-134: the joined error is the refusal lines themselves, without the `repair exited N:` prefix.
           return { ok: false, exit: planDecision.code, data: { error: planDecision.lines.join("; ") || `repair exited ${planDecision.code}`, needsConfirmation: planDecision.needsConfirmation === true, name, scope: target.scope }, lines: planDecision.lines };
         }
-        const verdict = await askOs(osRequestForPlan(plan, undefined, canonical(target.entry.ref), planDecision.server, true), signal);
+        const verdict = await askOs(osRequestForPlan(plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
           return {
@@ -515,7 +515,7 @@ export function createHubTools(deps: HubDeps) {
           from, to,
           plans: moving.map((m) => ({ ...m.plan, scope: m.scope })),
         };
-        const roots = moving.map((m) => ({ m, detail: osRequestForPlan(m.plan, m.update, canonical(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? [] }));
+        const roots = moving.map((m) => ({ m, detail: osRequestForPlan(m.plan, m.update, recordedSource(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? [] }));
         // The names go once, last: a long list must not hide a line of either root.
         const isList = (line: string): boolean => /^(executable files|file names): /.test(line);
         const verdict = await askOs({
