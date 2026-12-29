@@ -1737,6 +1737,7 @@ export async function remove(
   scope: Scope,
   request: RemoveRequest,
 ): Promise<Decision> {
+  if (request.targets && !request.targets.length) return { code: EXIT.needsHuman, lines: ["the target list is empty; name a harness, or leave it out to remove from all"] };
   return afterRecovery(adapterList, surface, scope, () => removeRecovered(adapterList, surface, scope, request));
 }
 

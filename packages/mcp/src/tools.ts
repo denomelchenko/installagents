@@ -323,13 +323,14 @@ export function createHubTools(deps: HubDeps) {
         const { found, refusal } = await lookUp(name, told);
         // D-124 (F7): the CLI remove answers exit 5 with this sentence for a name the lock does not know.
         if (refusal) return refusal;
-        // D-141: blank targets normalise away like the CLI, so [""] is no narrowing, not a refusal.
-        const askedRaw = args["targets"] as string[] | undefined;
-        const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : [];
+        // D-141 reversed: an empty or blank target list is a refusal, not a widening; only an
+        // absent list (a non-array) means every target.
+        const askedRaw = args["targets"];
+        const asked = Array.isArray(askedRaw) ? [...new Set(askedRaw.map((s) => String(s).trim()).filter(Boolean))] : undefined;
         // Plan every physical root before any dialog: a failure in any root refuses with no prompt and no journal.
         const planned: { scope: Scope; plan: Plan; lines: string[] }[] = [];
         for (const { scope } of found) {
-          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: false, force: false, planOnly: true, ...(asked.length ? { targets: asked } : {}) }));
+          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: false, force: false, planOnly: true, ...(asked ? { targets: asked } : {}) }));
           if (decision.code !== EXIT.clean || !decision.plan) {
             return { ok: false, exit: decision.code, data: { error: decision.lines.join("; ") || `remove exited ${decision.code}`, name, scope }, lines: decision.lines };
           }
@@ -368,7 +369,7 @@ export function createHubTools(deps: HubDeps) {
         // Re-plan every root after approval and require every digest to match before executing ANY.
         const fresh: { scope: Scope; decision: Decision }[] = [];
         for (const p of planned) {
-          const decision = await safe(() => remove(adapters, surface, p.scope, { name, approved: false, force: false, planOnly: true, ...(asked.length ? { targets: asked } : {}) }));
+          const decision = await safe(() => remove(adapters, surface, p.scope, { name, approved: false, force: false, planOnly: true, ...(asked ? { targets: asked } : {}) }));
           fresh.push({ scope: p.scope, decision });
         }
         const failedIndex = fresh.findIndex((f) => f.decision.code !== EXIT.clean || !f.decision.plan);
@@ -408,7 +409,7 @@ export function createHubTools(deps: HubDeps) {
             const line = cancelledLine(completed, pending);
             return { ok: false, exit: EXIT.needsHuman, data: { error: line, name, scope, completed, pending, ...(completed.length ? { partial: true } : { needsConfirmation: true, approval: "cancelled" }) }, lines: [...lines, ...refusal, line] };
           }
-          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked.length ? { targets: asked } : {}) }));
+          const decision = await safe(() => remove(adapters, surface, scope, { name, approved: true, force: false, expectedPlanDigest: fresh[i]!.decision.plan!.planDigest, ...(asked ? { targets: asked } : {}) }));
           lines.push(...decision.lines);
           if (decision.code !== EXIT.clean) {
             return {

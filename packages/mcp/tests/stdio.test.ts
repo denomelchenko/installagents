@@ -148,6 +148,31 @@ describe("mcp stdio server", () => {
     await deniedClient.close();
   });
 
+  it("refuses hub_remove with an empty target list over the wire before any dialog", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const { approveOs, requests } = approvals();
+    const server = createMcpServer({ home, projectRoot, approveOs });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    const installed = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
+    expect(installed.isError).toBeFalsy();
+    expect(requests).toHaveLength(1);
+    const removed = await client.callTool({ name: "hub_remove", arguments: { name: basename(skill), targets: [] } });
+    expect(removed.isError).toBe(true);
+    const payload = JSON.parse((removed.content as { type: string; text: string }[])[0]!.text) as { ok: boolean; exit: number; lines: string[] };
+    expect(payload.ok).toBe(false);
+    expect(payload.exit).toBe(5);
+    expect(payload.lines.join("\n")).toContain("the target list is empty; name a harness, or leave it out to remove from all");
+    expect(requests).toHaveLength(1);
+    expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(true);
+    await client.close();
+  });
+
   it("advertises the project argument and honours it over the wire", async () => {
     const home = mkdtempSync(join(tmpdir(), "home-"));
     const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));

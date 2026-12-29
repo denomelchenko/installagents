@@ -378,9 +378,10 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (!name) return EXIT.needsHuman;
       // A3.1/A3.6: the removal is a core use case, so `hub_remove` calls it instead of building argv
       // (D-9, 2026-12-09). The verb answers 0 or 5, and refuses before the first delete.
-      const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      const raw = flag("--target");
+      const targets = raw === undefined ? undefined : raw.split(",").map((s) => s.trim()).filter(Boolean);
       const force = bool("--force");
-      const planRequest = { name, force, ...(targets.length ? { targets } : {}) };
+      const planRequest = { name, force, ...(targets ? { targets } : {}) };
       if (confirmed) {
         const planned = await remove(adapters, deps, scope, { ...planRequest, approved: false, planOnly: true });
         if (!planned.plan) { for (const line of planned.lines) deps.out(line); return planned.code; }

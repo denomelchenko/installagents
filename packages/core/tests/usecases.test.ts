@@ -513,6 +513,16 @@ describe("remove", () => {
     expect(out).toMatch(/larger than/);
     expect(existsSync(dest)).toBe(true);
   });
+
+  it("refuses an empty target list and keeps the copy", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const answer = await remove(adapters, surface, "user", { name: "demo", targets: [], approved: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines).toEqual(["the target list is empty; name a harness, or leave it out to remove from all"]);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"))).toBe(true);
+  });
 });
 
 describe("diagnose", () => {

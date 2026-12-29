@@ -63,6 +63,27 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     expect(entry?.targets).toEqual(["claude-code"]);   // the entry survives, narrowed to what remains
   });
 
+  it("refuses an empty --target list on remove and keeps both copies", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex,cursor", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const codexDest = join(w.home, ".agents", "skills", w.name);
+    const cursorDest = join(w.home, ".cursor", "skills", w.name);
+    for (const argv of [["remove", w.name, "--target=", "--confirm"], ["remove", w.name, "--target", ",", "--confirm"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("the target list is empty; name a harness, or leave it out to remove from all");
+      expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);
+      expect(existsSync(join(cursorDest, "SKILL.md"))).toBe(true);
+    }
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--target", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(cursorDest, "SKILL.md"))).toBe(true);
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(codexDest, "SKILL.md"))).toBe(false);
+    expect(existsSync(join(cursorDest, "SKILL.md"))).toBe(false);
+  });
+
   it("names every destination a remove takes back (D-100)", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "claude-code,codex", "--confirm"], deps(w))).toBe(EXIT.clean);

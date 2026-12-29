@@ -1411,8 +1411,9 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
 
 
   // D-139 (C1): a no-grant narrowed remove previews only the narrowed destinations and
-  // authorises only them. D-141 (C3): blank targets normalise to no narrowing like the CLI.
-  it("narrows the remove preview and drops blank targets (D-139, D-141)", async () => {
+  // authorises only them. An empty or blank target list refuses before any dialog; only an
+  // absent list removes from every target.
+  it("narrows the remove preview, refuses an empty target list, and removes every target when absent (D-139)", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot , approveOs: approveAll });
     expect((await hub.call("hub_install", { path: w.skill, target: "codex,cursor" })).exit).toBe(EXIT.clean);
@@ -1429,8 +1430,16 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     expect(os.requests[0]!.detail).not.toContain("codex");
     expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
-    const blank = await hub.call("hub_remove", { name: w.name, targets: [""] });
-    expect(blank.ok).toBe(true); expect(blank.exit).toBe(EXIT.clean);
+    for (const targets of [[""], []]) {
+      const blank = await deniedHub.call("hub_remove", { name: w.name, targets });
+      expect(blank.ok).toBe(false); expect(blank.exit).toBe(EXIT.needsHuman);
+      expect(blank.lines.join("\n")).toContain("the target list is empty; name a harness, or leave it out to remove from all");
+      expect(os.requests).toHaveLength(1);
+      expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+      expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(true);
+    }
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok).toBe(true); expect(removed.exit).toBe(EXIT.clean);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
     expect(existsSync(join(w.home, ".cursor", "skills", w.name, "SKILL.md"))).toBe(false);
   });
