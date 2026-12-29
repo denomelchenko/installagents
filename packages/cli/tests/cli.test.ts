@@ -3784,4 +3784,19 @@ describe("verify with an untrusted project state (D-249)", () => {
     expect(w.lines.join("\n")).toContain("state.json was skipped: the auth key at ");
     expect(w.lines.join("\n")).not.toContain("ok:");
   });
+
+  it("never says ok when the project lock lists entries but state.json is gone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    rmSync(join(w.projectRoot, ".installagents", "state.json"));
+    for (const argv of [["verify"], ["verify", "--project"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("not verified: ");
+      expect(w.lines.join("\n")).toContain("no project state at ");
+      expect(w.lines.join("\n")).not.toContain("ok:");
+    }
+    w.lines = [];
+    expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);
+  });
 });

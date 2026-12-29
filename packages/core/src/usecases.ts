@@ -141,7 +141,13 @@ export function verify(
   // D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
   let skipped = false;
   if (scope !== "user") {
-    try { readTrustedState(surface, "project"); }
+    try {
+      const project = readTrustedState(surface, "project");
+      if (!project.exists && roots.locks.project?.entries.some((e) => onlyName === undefined || e.name === onlyName)) {
+        lines.push(`not verified: ${lockPath(surface, "project")} lists entries but there is no project state at ${statePath(surface, "project")}`);
+        skipped = true;
+      }
+    }
     catch (error) {
       const code = exitFor(error);
       if (code === null) throw error;
