@@ -3409,6 +3409,21 @@ describe("server claims seen from home and from a project (D-225)", () => {
     await t.ok(remove(adapters, t.fromHome, "user", removal));
   });
 
+  it("names the way out for a stale claim, and that way works", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
+    const state = readTrustedState(t.fromProject, "user").state;
+    writeTrustedState(t.fromProject, "user", { ...state, serverClaims: state.serverClaims!.map((c) => ({ ...c, expectedFragmentDigest: "0".repeat(64) })) });
+    const refusedRemove = await remove(adapters, t.fromHome, "user", removal);
+    expect(refusedRemove.code).toBe(EXIT.needsHuman);
+    expect(refusedRemove.lines.join("\n")).toContain("from another directory");
+    const refusedRepair = await repair(adapters, t.fromHome, "user", removal);
+    expect(refusedRepair.code).toBe(EXIT.needsHuman);
+    expect(refusedRepair.lines.join("\n")).toContain("from another directory");
+    await t.ok(repair(adapters, t.fromProject, "user", removal));
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+  });
+
   it("keeps an unclaimed harness in the lock when home removes a claimed one", async () => {
     const t = setup();
     await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));

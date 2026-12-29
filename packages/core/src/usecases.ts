@@ -2518,7 +2518,7 @@ export function resolveRemoveTargets(
       for (const claim of coveredClaims) {
         const match = expected.find(({ site }) => siteKey(site) === claim.siteFile);
         if (!match || claim.artifactDigest !== entry.digest || claim.expectedFragmentDigest !== valueDigest(match.value) || claim.state !== "committed") {
-          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${claim.siteFile} does not match the recorded artifact; refusing to remove`);
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${claim.siteFile} does not match the recorded artifact; refusing to remove${elsewhereHint(surface, scope, name)}`);
         }
         const fileExists = lstatSync(match.site.file, { throwIfNoEntry: false }) !== undefined;
         const entries = readConfigEntries(match.site);
@@ -2790,7 +2790,7 @@ async function repairServer(
       managedExpected = covered.map((cl) => {
         const match = expected.find(({ site }) => siteKey(site) === cl.siteFile && adapterList.find((a) => a.id === cl.adapterId)?.config?.(scope, opts)?.file === site.file);
         if (!match || cl.artifactDigest !== entry.digest || cl.expectedFragmentDigest !== valueDigest(match.value) || cl.state !== "committed") {
-          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${cl.siteFile} does not match the recorded artifact; repair is refused`);
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${cl.siteFile} does not match the recorded artifact; repair is refused${elsewhereHint(surface, scope, name)}`);
         }
         return match;
       });
