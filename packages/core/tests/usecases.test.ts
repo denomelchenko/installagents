@@ -3369,6 +3369,32 @@ describe("a repointed skill root (D-241)", () => {
     expect(lstatSync(join(t.mine, "demo"), { throwIfNoEntry: false })).toBeUndefined();
     expect(readTrustedState(t.surface, "user").state.records).toEqual([]);
   });
+
+  it.each([["codex,claude-code"], ["claude-code,codex"]])("refuses an install into a root the link moved to, after a partial remove: %s", async (order) => {
+    const t = await repointed(order.split(","), "../.agents/skills");
+    const cursor = join(t.w.home, ".cursor", "skills");
+    mkdirSync(join(cursor, "demo"), { recursive: true });
+    writeFileSync(join(cursor, "demo", "SKILL.md"), "FOREIGN");
+    t.repoint(cursor);
+    const removed = await remove(adapters, t.surface, "user", { ...removal, targets: ["codex"] });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const installing = await installArtifact(adapters, t.surface, "user", { ...t.request, targets: ["cursor"] });
+    expect(installing.code, installing.lines.join("\n")).toBe(EXIT.conflict);
+    expect(readFileSync(join(cursor, "demo", "SKILL.md"), "utf8")).toBe("FOREIGN");
+  });
+
+  it("lets the staying harness repair after a partial remove when its own directory holds the content", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "state.json"));
+    expect((await installArtifact(adapters, surface, "user", { ...request, targets: ["claude-code"] })).code).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false, targets: ["claude-code"] });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+  });
 });
 
 describe("a per-skill link under --force (D-240)", () => {

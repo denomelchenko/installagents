@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, digestWithoutCaches, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
@@ -584,7 +584,7 @@ export function findBlockingDest(
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
     // installs and a swapped destination still refuses. A destination in the state or vouched for
     // by the lock carries the predicate verdict so install prints fingerprint wording.
-    const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
+    const committed = committedAt(state, dest);
     if (!committed) {
       const previous = trustLock ? lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest) : undefined;
       if (!previous) {
@@ -1101,6 +1101,20 @@ function syncTree(path: string): void {
 /** A destination keeps its leaf name; aliases of its parent resolve to one canonical shared path. */
 function canonicalTarget(path: string): string {
   return join(canonicalPath(dirname(path)), basename(path));
+}
+
+/**
+ * D-241: the committed record at `dest` that was written there. A record that names another real
+ * directory was written through a link, so it says nothing about where `dest` leads now.
+ */
+function committedAt(state: UserState | null, dest: string): StateRecord | undefined {
+  return state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed" && (r.real === undefined || r.real === canonicalTarget(dest)));
+}
+
+/** D-241: a copy at a destination reached through a link may be another root's, so only a plain copy counts. */
+function holdsPlainBytes(surface: Surface, scope: Scope, dest: string, digest: string): boolean {
+  if (!pathPresent(dest) || canonicalTarget(dest) !== join(canonicalTarget(surface.home), relative(surface.home, dest))) return false;
+  try { return holdsBytes(dest, digest, join(stateRoot(surface, scope), "store")); } catch { return false; }
 }
 
 /**
@@ -1838,7 +1852,7 @@ async function removeRecovered(
       for (const id of lockAfter.entries.find((e) => e.name === name)?.targets ?? []) {
         for (const t of byId(id)?.targets(scope, opts) ?? []) {
           const dest = join(t.base, name);
-          if (!proof || have.has(canonicalTarget(dest))) continue;
+          if (!proof || have.has(canonicalTarget(dest)) || holdsPlainBytes(surface, scope, dest, entry.digest)) continue;
           have.add(canonicalTarget(dest));
           copies.push({ ...proof, target: dest });
         }
@@ -1995,7 +2009,7 @@ export async function installArtifact(
             throw new DecisionError({ code: EXIT.conflict, lines: conflictLines });
           }
           for (const { dest, id } of writes) {
-            const committed = state.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
+            const committed = committedAt(state, dest);
             const recorded = committed || (!managedProject && current.entries.some((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === digest));
             const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, recorded ? installing : undefined);
             lines.push(...verdict.lines);
