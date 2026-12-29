@@ -3,11 +3,11 @@ $ installagents export --out $FIXTURE/export-replace-preview/site --replace
 plan: export all to $FIXTURE/export-replace-preview/site
   output: the existing tree will be moved wholesale to backup and replaced; contents not enumerated
   .export-manifest.json (1077 bytes)
-  404.html (48858 bytes)
-  catalog.html (49096 bytes)
+  404.html (48929 bytes)
+  catalog.html (49167 bytes)
   catalog.json (3 bytes)
-  index.html (50707 bytes)
-  installed.html (48960 bytes)
+  index.html (50778 bytes)
+  installed.html (49031 bytes)
   llms.txt (47 bytes)
   robots.txt (47 bytes)
   sitemap.xml (221 bytes)

@@ -487,14 +487,14 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
 
 /**
  * The doctor table: repair rows only, and the last column carries the command that repairs one.
- * Only a proven row - hub-owned with the disk digest matching the lock - keeps the install
- * command; every other row carries the repair force form and says the hub cannot prove the
- * destination is its own (D-79, ticket 03 tail).
+ * A row no lock entry names, or one with origin other than `hub`, gets no command of ours and says
+ * the hub did not install it. Every other row carries the repair command, with `--force` and the
+ * unproven note when ownership cannot be proven (D-79, D-250).
  */
 /** D-250: the printed step is a command the CLI parses, or prose when no command of ours would act. */
 function nextStep(r: MatrixRow): string {
-  // A row no lock entry names is not the hub's: `repair` would answer "not ours".
-  if (!r.kind) return `<span class="cell-note">the hub did not install this; move it aside or remove it yourself</span>`;
+  // A row no lock entry names, or one the hub did not install, is not the hub's: `repair` would answer "not ours".
+  if (!r.kind || r.origin !== "hub") return `<span class="cell-note">the hub did not install this; move it aside or remove it yourself</span>`;
   const flags = `${r.proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`;
   const command = dataValue(`${COMMANDS.launcher} repair ${r.name} --confirm${flags}`);
   return r.proven ? command : `${command}<span class="cell-note">cannot prove this destination is ours; --force replaces it anyway</span>`;
@@ -1059,6 +1059,10 @@ td.cell-state {
   white-space: nowrap;
 }
 
+.cell-note {
+  display: block;
+}
+
 /* D-59: the sentence a row cannot carry in a nowrap cell wraps under its state word instead. */
 td.cell-state .cell-note {
   display: block;
@@ -1412,6 +1416,7 @@ select {
   color: var(--empty-support-color);
   font-size: var(--empty-support-font-size);
   line-height: var(--line-height-caption);
+  overflow-wrap: var(--digest-wrap);
 }
 
 /* --- footer --------------------------------------------------------------- */

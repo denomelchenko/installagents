@@ -594,10 +594,11 @@ reader leaves with a command rather than with alarm.
      proven a second line states it: `cannot prove <path> is ours - the hub cannot prove the
      destination is its own; --force replaces it anyway`.
    - **Measured divergence at this revision.** The core `doctor` command implements this rule in full.
-     The served page prints `node dist/cli/src/bin.js repair <name> --confirm` with ` --force` and
-     ` --project` as above, and states an unproven destination in a separate note. A row no lock entry
-     names prints no command. The page has no unreplayable branch, so a row the store cannot replay
-     still prints the repair command; the target is to render the core guidance verbatim.
+     The served page adds ` --force` to every failing row it prints a command for, unlike the CLI,
+     and ` --project` for a project row; it states an unproven destination in a separate note. A row
+     no lock entry names, or one the hub did not install, prints no command. The page has no
+     unreplayable branch, so a row the store cannot replay still prints the repair command; the
+     target is to render the core guidance verbatim.
    - The drift row's state word uses `--status-drift` on the page ground and `--status-drift-text`
      where the row sits on `--surface-raised`; the state word is always present, so colour is
      redundant.

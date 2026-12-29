@@ -341,6 +341,19 @@ describe("components", () => {
     expect(html).toContain("repair other --confirm --force --project");
   });
 
+  it("prints no command for a row the hub did not install, even when the lock names its kind", () => {
+    const foreign = { ...matrixRow("codex", "declared"), name: "foreign", state: "drift" as const, origin: "foreign" as const, proven: true, kind: "skill" as const };
+    const html = repairTable([foreign], { caption: "c" });
+    expect(html).toContain("the hub did not install this");
+    expect(html).not.toContain("repair foreign");
+  });
+
+  it("shows a next-step note on its own line and wraps a long empty-state support path", () => {
+    const css = stylesheet();
+    expect(css).toMatch(/\n\.cell-note \{\n  display: block;/);
+    expect(css).toMatch(/\.empty__support \{[^}]*overflow-wrap: var\(--digest-wrap\);/);
+  });
+
   it("advises --force in the repair table only where ownership is unproven (D-79)", () => {
     const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const, proven: true, kind: "skill" as const };
     const swapped = { ...hubDrift, name: "swapped", proven: undefined };
@@ -354,8 +367,8 @@ describe("components", () => {
     expect(nextStepOf("demo")).not.toContain("--force");
     expect(nextStepOf("swapped")).toContain("repair swapped --confirm --force");
     expect(nextStepOf("swapped")).toContain("cannot prove");
-    expect(nextStepOf("foreign")).toContain("repair foreign --confirm --force");
-    expect(nextStepOf("foreign")).toContain("cannot prove");
+    expect(nextStepOf("foreign")).toContain("the hub did not install this");
+    expect(nextStepOf("foreign")).not.toContain("repair foreign");
     expect(nextStepOf("unreadable")).toContain("repair unreadable --confirm --force");
     expect(nextStepOf("unreadable")).toContain("cannot prove");
     expect(html.match(/<th[\s>]/g)).toHaveLength(5);
