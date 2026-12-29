@@ -3959,6 +3959,40 @@ describe("a project state link is never followed (CLI)", () => {
     expect(snapshot(victim)).toEqual(before);
   });
 
+  it.each(["store/blobs", "store/trees", "store/meta"])("refuses prune and install when %s is linked to a victim with files", async (name) => {
+    const w = world();
+    const victim = mkdtempSync(join(tmpdir(), "victim-"));
+    const file = name === "store/meta" ? "a".repeat(64) + ".json" : "a".repeat(64);
+    writeFileSync(join(victim, file), "victim");
+    chmodSync(victim, 0o755);
+    const before = snapshot(victim);
+    const pstate = join(w.projectRoot, ".installagents");
+    mkdirSync(join(pstate, "store"), { recursive: true });
+    symlinkSync(victim, join(pstate, name));
+    for (const argv of [
+      ["prune", "--scope", "project", "--confirm"],
+      ["prune", "--confirm"],
+      ["install", w.skill, "--target", "codex", "--project", "--confirm"],
+    ]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n"), argv.join(" ")).toContain(REFUSAL);
+    }
+    expect(snapshot(victim)).toEqual(before);
+  });
+
+  it("names the skipped project state in an export preview when .installagents is linked", async () => {
+    const w = world();
+    const victim = victimOf();
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    const out = join(mkdtempSync(join(tmpdir(), "out-")), "site");
+    w.lines = [];
+    expect(await runCli(["export", "--out", out, "--scope", "all"], deps(w))).toBe(EXIT.needsHuman);
+    const text = w.lines.join("\n");
+    expect(text).toContain(`Project state skipped: ${join(canonicalPath(w.projectRoot), ".installagents")} is a link.`);
+    expect(text).not.toContain("planted-entry");
+  });
+
   it("list, verify and doctor print skipped and not the planted entry", async () => {
     const w = world();
     const victim = victimOf("planted-entry");

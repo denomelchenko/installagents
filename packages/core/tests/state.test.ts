@@ -582,6 +582,22 @@ describe("a project state link is reported, never followed", () => {
     expect(projectStateLink(w.surface)).toBeNull();
   });
 
+  it("names individually linked store paths and rotated journal generations", () => {
+    const w = world();
+    const root = join(canonicalPath(w.projectRoot), ".installagents");
+    mkdirSync(join(root, "store"), { recursive: true });
+    const names = ["store/blobs", "store/trees", "store/meta"];
+    for (let generation = 1; generation <= 7; generation++) names.push(`journal.${generation}.jsonl`);
+    for (const name of names) {
+      const path = join(root, name);
+      symlinkSync(join(w.victim, name.replaceAll("/", "-")), path);
+      expect(projectStateLink(w.surface), name).toBe(path);
+      expect(() => readTrustedState(w.surface, "project"), name).toThrow(UntrustedProjectStateError);
+      rmSync(path);
+    }
+    expect(projectStateLink(w.surface)).toBeNull();
+  });
+
   it("treats a link to ~/.installagents as the shared root, not a project link", () => {
     const w = world();
     mkdirSync(join(w.home, ".installagents"), { recursive: true });

@@ -722,12 +722,14 @@ export async function previewExport(
 ): Promise<ExportPreview> {
   const includeJournal = options.includeJournal === true;
   const waitMs = options.waitMs ?? 2000;
+  const projectLink = scope === "user" ? null : projectStateLink(deps);
   const project = await captureProject(deps, scope, includeJournal, waitMs);
   let preview: ExportPreview | undefined;
   await withUserLock(deps, scope, includeJournal, waitMs, false, async (userEvents, userSnap, userRecovered) => {
     const built = makePreview(deps, outDir, scope, { includeJournal }, project.events, userEvents, project.snapshot, userSnap).preview;
     preview = project.recovered || userRecovered ? { info: built.info, lines: [RECOVERED_NOTE, ...built.lines] } : built;
   });
+  if (projectLink !== null) preview = { info: preview!.info, lines: [...preview!.lines, `Project state skipped: ${projectLink} is a link.`] };
   return preview!;
 }
 

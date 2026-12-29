@@ -475,7 +475,15 @@ export function resolveAuthIdentity(surface: Surface, scope: Scope): AuthIdentit
 export function projectStateLink(surface: Surface): string | null {
   const root = join(canonicalPath(surface.projectRoot), ".installagents");
   let found: string | null = null;
-  for (const candidate of [root, join(root, "lock.json"), join(root, "state.json"), join(root, "journal.jsonl"), join(root, "store")]) {
+  const candidates = [
+    root, join(root, "lock.json"), join(root, "state.json"), join(root, "journal.jsonl"), join(root, "store"),
+    join(root, "store", "blobs"), join(root, "store", "trees"), join(root, "store", "meta"),
+  ];
+  // Rotated generations are journal.N.jsonl up to journal.ts MAX_GENERATIONS.
+  for (let generation = 1; generation <= 7; generation++) {
+    candidates.push(join(root, `journal.${generation}.jsonl`));
+  }
+  for (const candidate of candidates) {
     let info;
     try { info = lstatSync(candidate, { throwIfNoEntry: false }); } catch { info = undefined; }
     if (info?.isSymbolicLink()) { found = candidate; break; }
