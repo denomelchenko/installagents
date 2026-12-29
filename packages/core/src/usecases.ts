@@ -7,7 +7,7 @@ import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, pri
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigExpectation, type ConfigOrigin } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
-import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
+import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, nameKey, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
@@ -1991,6 +1991,8 @@ export async function installArtifact(
         const result = await transact(adapterList, surface, scope, (state, lock, identity) => {
           const current = lock ?? { version: 1, entries: [] };
           const previous = current.entries.find((e) => e.name === name);
+          const twin = current.entries.find((e) => e.name !== name && nameKey(e.name) === nameKey(name));
+          if (twin) throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} differs only by case from ${twin.name}, which is already installed; use that name or remove it first`] });
           previousDigest = previous?.digest ?? null;
           if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
           if (previous && previous.kind !== "skill") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
@@ -2222,6 +2224,8 @@ export async function installServer(
           const result = await transact(adapterList, surface, scope, (state, lock, identity) => {
             const current = lock ?? { version: 1, entries: [] };
             const previous = current.entries.find((e) => e.name === name);
+            const twin = current.entries.find((e) => e.name !== name && nameKey(e.name) === nameKey(name));
+            if (twin) throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} differs only by case from ${twin.name}, which is already installed; use that name or remove it first`] });
             previousDigest = previous?.digest ?? null;
             if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
             if (previous && previous.kind !== "mcp_server") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });

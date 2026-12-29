@@ -3796,3 +3796,95 @@ describe("project repair restores a deleted recorded copy", () => {
     expect(repaired.lines.join("\n")).toContain("not ours");
   });
 });
+
+describe("case-only name collision refusal", () => {
+  const surfaceOf = (w: ReturnType<typeof world>) => ({ home: w.home, projectRoot: w.projectRoot });
+  const installSkill = (w: ReturnType<typeof world>, surface: { home: string; projectRoot: string }, scope: "user" | "project", name: string, targets: string[]) =>
+    installArtifact(adapters, surface, scope, { dir: w.skill, name, targets, approved: true, force: false });
+  const userLock = (w: ReturnType<typeof world>) => join(w.home, ".installagents", "lock.json");
+  const userState = (w: ReturnType<typeof world>) => join(w.home, ".installagents", "state.json");
+
+  it("refuses a case variant for another harness before any write and leaves the scope intact", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    const lockBefore = readFileSync(userLock(w), "utf8");
+    const stateBefore = readFileSync(userState(w), "utf8");
+    const answer = await installSkill(w, surface, "user", "foo", ["cursor"]);
+    expect(answer.code).toBe(EXIT.conflict);
+    expect(answer.lines.join("\n")).toContain("conflict: foo differs only by case from Foo, which is already installed; use that name or remove it first");
+    expect(existsSync(join(w.home, ".cursor", "skills", "foo"))).toBe(false);
+    expect(readFileSync(userLock(w), "utf8")).toBe(lockBefore);
+    expect(readFileSync(userState(w), "utf8")).toBe(stateBefore);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+    expect((await remove(adapters, surface, "user", { name: "Foo", approved: true, force: false })).code).toBe(EXIT.clean);
+  });
+
+  it("refuses a case variant for the same harness", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    const lockBefore = readFileSync(userLock(w), "utf8");
+    const stateBefore = readFileSync(userState(w), "utf8");
+    const answer = await installSkill(w, surface, "user", "foo", ["claude-code"]);
+    expect(answer.code).toBe(EXIT.conflict);
+    expect(answer.lines.join("\n")).toContain("conflict: foo differs only by case from Foo, which is already installed; use that name or remove it first");
+    expect(readdirSync(join(w.home, ".claude", "skills"))).toEqual(["Foo"]);
+    expect(readFileSync(userLock(w), "utf8")).toBe(lockBefore);
+    expect(readFileSync(userState(w), "utf8")).toBe(stateBefore);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+
+  it("refuses a server whose name differs only by case from an installed skill", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    const srv = join(dirname(w.skill), "srv");
+    mkdirSync(srv, { recursive: true });
+    writeFileSync(join(srv, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "Foo", digest: "a".repeat(64), source: { kind: "local", ref: srv }, server: { command: "node" } }));
+    const lockBefore = readFileSync(userLock(w), "utf8");
+    const stateBefore = readFileSync(userState(w), "utf8");
+    const answer = await installServer(adapters, surface, "user", { name: "foo", dir: srv, server: { command: "node" }, targets: ["cursor"], approved: true, force: false });
+    expect(answer.code).toBe(EXIT.conflict);
+    expect(answer.lines.join("\n")).toContain("conflict: foo differs only by case from Foo, which is already installed; use that name or remove it first");
+    expect(existsSync(join(w.home, ".cursor", "mcp.json"))).toBe(false);
+    expect(readFileSync(userLock(w), "utf8")).toBe(lockBefore);
+    expect(readFileSync(userState(w), "utf8")).toBe(stateBefore);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(verify(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
+  });
+
+  it("still installs the same spelling again and the case variant in a separate project scope", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    mkdirSync(w.projectRoot, { recursive: true });
+    expect((await installSkill(w, surface, "project", "foo", ["claude-code"])).code).toBe(EXIT.clean);
+  });
+
+  it("refuses the case variant at project scope when projectRoot is home (one shared lock)", async () => {
+    const w = world();
+    const shared = { home: w.home, projectRoot: w.home };
+    expect((await installSkill(w, shared, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    const lockBefore = readFileSync(userLock(w), "utf8");
+    const stateBefore = readFileSync(userState(w), "utf8");
+    const answer = await installSkill(w, shared, "project", "foo", ["cursor"]);
+    expect(answer.code).toBe(EXIT.conflict);
+    expect(existsSync(join(w.home, ".cursor", "skills", "foo"))).toBe(false);
+    expect(readFileSync(userLock(w), "utf8")).toBe(lockBefore);
+    expect(readFileSync(userState(w), "utf8")).toBe(stateBefore);
+    expect(readTrustedState(shared, "project").state.pending).toBeUndefined();
+  });
+
+  it("update refuses the case variant because it is not ours", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSkill(w, surface, "user", "Foo", ["claude-code"])).code).toBe(EXIT.clean);
+    const answer = await updateArtifact(adapters, surface, "user", { name: "foo", approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("not ours: foo");
+  });
+});
