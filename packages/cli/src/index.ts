@@ -500,7 +500,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!user || !project) return { failed: true };
         const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
         for (const which of ["user", "project"] as const) {
-          if (which === "project" && (readScope === "user" || projectStateLink(deps))) continue;
+          if (which === "project" && projectStateLink(deps)) continue;
           const trusted = readTrustedState(deps, which);
           for (const record of trusted.state.records) namedDigests.add(record.digest);
           for (const claim of trusted.state.serverClaims ?? []) namedDigests.add(claim.artifactDigest);

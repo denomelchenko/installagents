@@ -2076,6 +2076,20 @@ describe("prune", () => {
     expect(storeFiles(w.projectRoot)).toEqual(project);
   });
 
+  it("keeps a user store tree a project state record names when pruning the user scope", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const digest = lockedDigest(w.home);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
+    // The project lock no longer names the digest; the project state record is the only reference left.
+    writeFileSync(join(w.projectRoot, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries: [] }));
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "user", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(storeFile(w.home, "trees", digest))).toBe(true);
+  });
+
   it("touches nothing outside the store", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
