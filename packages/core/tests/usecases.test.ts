@@ -4193,6 +4193,26 @@ describe("a same-name destination no entry target writes is foreign, not drift",
   });
 });
 
+describe("a lock entry whose targets name no known harness still owns its copy", () => {
+  it.each([
+    { label: "an empty target list", targets: [] as string[] },
+    { label: "an unknown harness", targets: ["gone-harness"] },
+  ])("reports drift for an edited copy when the lock entry holds $label", async ({ targets }) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { targets: string[] }[] };
+    lock.entries[0]!.targets = targets;
+    writeFileSync(lockPath, JSON.stringify(lock));
+    writeTrustedState(surface, "user", { version: 1, records: [] });
+    writeFileSync(join(w.home, ".claude", "skills", "demo", "SKILL.md"), "# edited");
+    const checked = verify(adapters, surface, readRoots(surface), "user");
+    expect(checked.code, checked.lines.join("\n")).toBe(EXIT.drift);
+  });
+});
+
 describe("manifest source.kind other than local is refused where the source is taken in", () => {
   it.each(["git", "registry"])("installArtifact refuses a skill manifest with source.kind %s", async (kind) => {
     const w = world();

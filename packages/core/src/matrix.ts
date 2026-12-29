@@ -179,7 +179,7 @@ export function buildMatrix(
           }
           const named = lock.get(name);
           const key = destKey(path);
-          const writes = !!named && named.kind !== "mcp_server" && (recordIndex.committedTargets.has(key) || named.targets.some((id) =>
+          const writes = !!named && named.kind !== "mcp_server" && (recordIndex.committedTargets.has(key) || !named.targets.some((id) => adaptersById.has(id)) || named.targets.some((id) =>
             (adaptersById.get(id)?.targets(scope, scopeOpts) as InstallTarget[] | undefined)?.some((t) => destKey(join(t.base, name)) === key)));
           const entry = writes ? named : undefined;
           let digest: string | null = null;
