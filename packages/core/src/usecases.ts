@@ -138,8 +138,20 @@ export function verify(
     ...missing.map((r) => `missing: ${r.name} @ ${r.harness}`),
     ...unreadable.map((r) => `unreadable: ${r.name} @ ${r.harness}${r.reason ? ` — ${r.reason}` : ""}`),
   ];
+  // D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
+  let skipped = false;
+  if (scope !== "user") {
+    try { readTrustedState(surface, "project"); }
+    catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      lines.push(`not verified: the project state at ${statePath(surface, "project")} was skipped: ${(error as Error).message}`);
+      skipped = true;
+    }
+  }
   if (drift.length) return { code: EXIT.drift, lines };
   if (missing.length || unreadable.length) return { code: EXIT.missing, lines };
+  if (skipped) return { code: EXIT.needsHuman, lines };
   lines.push(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
   return { code: EXIT.clean, lines };
 }

@@ -675,6 +675,20 @@ describe("mcp tools", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 
+  // D-249
+  it("hub_verify is not ok when the project state is not trusted (D-249)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    const file = join(w.projectRoot, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(file, "utf8")) as { auth: { mac: string } };
+    writeFileSync(file, JSON.stringify({ ...state, auth: { ...state.auth, mac: "0".repeat(64) } }));
+    const answer = await hub.call("hub_verify", {});
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("not verified: the project state at ");
+  });
+
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.

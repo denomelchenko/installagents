@@ -3753,3 +3753,35 @@ describe("prune --scope all (D-248)", () => {
     expect(w.lines.join("\n")).not.toContain("would delete");
   });
 });
+
+describe("verify with an untrusted project state (D-249)", () => {
+  it("never says ok, names the state file it skipped, and leaves a user-only verify alone", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const file = join(w.projectRoot, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(file, "utf8")) as { auth: { mac: string } };
+    writeFileSync(file, JSON.stringify({ ...state, auth: { ...state.auth, mac: "0".repeat(64) } }));
+    for (const argv of [["verify"], ["verify", "--project"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain("not verified: the project state at ");
+      expect(w.lines.join("\n")).toContain("state.json");
+      expect(w.lines.join("\n")).not.toContain("ok:");
+    }
+    w.lines = [];
+    expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);
+  });
+
+  // The key errors name the key, not the state file, so verify names it.
+  it("names the state file when the project key is gone (D-249)", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const keys = join(w.home, ".installagents", "keys");
+    for (const name of readdirSync(keys)) if (name.startsWith("project-")) rmSync(join(keys, name));
+    w.lines = [];
+    expect(await runCli(["verify"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("not verified: the project state at ");
+    expect(w.lines.join("\n")).toContain("state.json was skipped: the auth key at ");
+    expect(w.lines.join("\n")).not.toContain("ok:");
+  });
+});

@@ -202,7 +202,8 @@ identity and canonicalises both scopes to the canonical user state root for priv
 
 An unsigned or wrongly signed **project** state is untrusted. The hub refuses every project write,
 including an explicit `--force`, until the metadata is reset by hand: remove the project's
-`.installagents/state.json` (inspect `installagents doctor` first). A forged or unsigned project
+`.installagents/state.json` (inspect `installagents doctor` first). `verify` and `hub_verify` then
+print `not verified:` with that file's path and exit `5` (`3` when other rows have drifted), never `ok`. A forged or unsigned project
 lock is never ownership evidence. Legacy unsigned user state is read as legacy and re-signed on the
 next user write.
 
