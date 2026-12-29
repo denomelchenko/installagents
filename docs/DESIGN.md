@@ -612,7 +612,8 @@ reader leaves with a command rather than with alarm.
    rendered at all. The phrase is fixed because a reader, a test and a script all look for it.
    When the project state was skipped, or `state.json` is missing under a lock with entries,
    the page says `Project state not checked` and names the file. When project lock entries have
-   no record on this machine, or the user state cannot be authenticated, the page says
+   no record on this machine, or an entry's version differs from the record, or a copy exists
+   that the lock no longer lists, or the user state cannot be authenticated, the page says
    `Not verified` and names each. In both cases failing rows stay listed, except that project
    rows are left out when the project state was skipped, and with no failing row the page still
    says `No row is failing` below those blocks. The page never says

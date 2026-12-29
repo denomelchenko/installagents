@@ -351,10 +351,12 @@ and `drift 0` in the counts stays true. A drift-class finding (a row the hub did
 stale writer lock, a temp a killed install left) exits `3`. On the CLI, a refused plan, a refused or failed
 OS approval (cancelled, timed out, unavailable or error) and a refusal that needs a human decision
 exit `5` and apply no new changes. `verify` also exits `5` when it cannot vouch for something: a
-project state that was skipped or is not trusted, a project lock entry that no record on this
-machine covers, or a user state it cannot authenticate. Project write commands also exit `5` when
-the project's `.installagents`, or its lock, state, journal or store, is a link other than the
-documented link to `~/.installagents`. Anything else is a CLI error rather than a health verdict.
+project state that was skipped or is not trusted, a project lock entry that has no matching record
+on this machine (none, or one for another version), something this machine installed in the
+project that the lock no longer lists, or a user state it cannot authenticate. Project write
+commands also exit `5` when the project's `.installagents`, or its lock, state, journal or store,
+is a link other than the documented link to `~/.installagents`. Anything else is a CLI error rather
+than a health verdict.
 
 ## Recovering from a killed writer
 

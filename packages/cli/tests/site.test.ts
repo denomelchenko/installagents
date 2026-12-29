@@ -470,6 +470,21 @@ describe("site", () => {
     expect(html).toContain("node dist/cli/src/bin.js doctor");
   }, 30000);
 
+  it("names a project lock entry whose version differs on the served doctor page", async () => {
+    const deps = await seeded();
+    const lines: string[] = [];
+    expect(await runCli(["install", deps.skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) }), lines.join("\n")).toBe(EXIT.clean);
+    const file = join(deps.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(file, "utf8")) as { version: number; entries: Record<string, unknown>[] };
+    (lock.entries[0] as { digest: string }).digest = "b".repeat(64);
+    writeFileSync(file, JSON.stringify(lock) + "\n");
+    const { url, close } = await serveSite(deps, 0);
+    const html = await (await fetch(new URL("/doctor.html", url))).text();
+    await close();
+    expect(html).toContain("names a different version");
+    expect(html).toContain("Not verified");
+  }, 30000);
+
   it("says the user state cannot be authenticated on the served doctor page", async () => {
     const deps = await seeded();
     writeFileSync(join(deps.home, ".installagents", "keys", "user.key"), Buffer.alloc(16));

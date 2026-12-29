@@ -4115,6 +4115,240 @@ describe("project lock entries no local record covers", () => {
     const sharedAnswer = verify(adapters, shared, readRoots(shared), "all");
     expect(sharedAnswer.code, sharedAnswer.lines.join("\n")).toBe(EXIT.clean);
   });
+
+  const serverDir = (w: ReturnType<typeof world>) => {
+    const dir = join(dirname(w.skill), "srvsrc");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: dir }, server: { command: "node" } }));
+    return dir;
+  };
+  const installSrv = (surface: { home: string; projectRoot: string }, dir: string, targets: string[]) =>
+    installServer(adapters, surface, "project", { name: "srv", dir, server: { command: "node" }, targets, approved: true, force: false });
+  const lockFile = (w: ReturnType<typeof world>) => join(w.projectRoot, ".installagents", "lock.json");
+  const editLock = (w: ReturnType<typeof world>, edit: (lock: { entries: Record<string, unknown>[] }) => void) => {
+    const lock = JSON.parse(readFileSync(lockFile(w), "utf8")) as { entries: Record<string, unknown>[] };
+    edit(lock);
+    writeFileSync(lockFile(w), JSON.stringify(lock) + "\n");
+  };
+
+  it("verify exits 5 with the no-record line for a pulled skill copy plus its lock digest", () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dest = join(w.projectRoot, ".agents", "skills", "mate");
+    mkdirSync(dest, { recursive: true });
+    writeFileSync(join(dest, "SKILL.md"), "# mate");
+    writeLock(w.projectRoot, [mate(treeDigest(readTree(dest)))]);
+    const expected = `not verified: mate at ${dest} - the project lock lists it and no record on this machine covers it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 5 with the no-record line for a pulled .mcp.json plus its lock entry", () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const file = join(w.projectRoot, ".mcp.json");
+    writeFileSync(file, JSON.stringify({ mcpServers: { srv: { command: "node" } } }) + "\n");
+    writeLock(w.projectRoot, [mate("c".repeat(64), { name: "srv", kind: "mcp_server", targets: ["claude-code"] })]);
+    const expected = `not verified: srv at ${file} - the project lock lists it and no record on this machine covers it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 5 with the no-record line when only the lock entry exists", () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dest = join(w.projectRoot, ".agents", "skills", "mate");
+    writeLock(w.projectRoot, [mate(ownDigest(w))]);
+    const expected = `not verified: mate at ${dest} - the project lock lists it and no record on this machine covers it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 5 with the different-version line when the copy is absent and the lock digest changed", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    rmSync(dest, { recursive: true, force: true });
+    writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: "x; rm -rf y" })]);
+    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("x; rm -rf y");
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 3 with the different-version line when the lock digest changed and the copy is intact", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: "x; rm -rf y" })]);
+    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.drift);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("x; rm -rf y");
+  });
+
+  it("verify exits 5 with the unlisted line when the lock entry is removed and the copy edited", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    writeLock(w.projectRoot, []);
+    writeFileSync(join(dest, "SKILL.md"), "# edited");
+    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --target codex --project --confirm to keep it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 5 with the unlisted line when lock.json is deleted", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    rmSync(lockFile(w));
+    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --target codex --project --confirm to keep it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("verify exits 5 for a server harness a lock entry drops", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dir = serverDir(w);
+    expect((await installSrv(surface, dir, ["claude-code", "cursor"])).code).toBe(EXIT.clean);
+    editLock(w, (lock) => { lock.entries[0]!.targets = ["claude-code"]; });
+    const file = join(w.projectRoot, ".cursor", "mcp.json");
+    const expected = `not verified: srv at ${file} - this machine installed it and the project lock has no entry for it; delete the srv entry from ${file} to drop it, or delete the srv entry from ${file} and then run installagents install <source of srv> --target cursor --project --confirm to keep it`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("diagnose and verify with onlyName report the same uncovered line", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: w.skill })]);
+    const doctor = diagnose(adapters, surface, readRoots(surface), "project");
+    const only = verify(adapters, surface, readRoots(surface), "project", "demo");
+    const line = doctor.lines.find((l) => l.startsWith("not verified: demo at "));
+    expect(line).toBeDefined();
+    expect(only.lines).toContain(line!);
+    expect(only.code).toBe(EXIT.drift);
+  });
+
+  it("unchanged skill install stays ok", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("unchanged server install stays ok", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("a skills dir linked inside the project stays ok", async () => {
+    const w = world();
+    mkdirSync(join(w.projectRoot, ".agents", "skills"), { recursive: true });
+    mkdirSync(join(w.projectRoot, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(w.projectRoot, ".claude", "skills"));
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["claude-code", "codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("home as project root stays ok", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "all");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("stays ok after remove", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    expect((await remove(adapters, surface, "project", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    expect((await remove(adapters, surface, "project", { name: "srv", approved: true, force: false })).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("lock entry removed and copy deleted stays ok", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    writeLock(w.projectRoot, []);
+    rmSync(join(w.projectRoot, ".agents", "skills", "demo"), { recursive: true, force: true });
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("ok:");
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("moving the skill copy aside and reinstalling makes verify ok", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: w.skill })]);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    const first = verify(adapters, surface, readRoots(surface), "project");
+    const line = first.lines.find((l) => l.startsWith(`not verified: demo at ${dest} - the project lock names a different version`));
+    expect(line).toBeDefined();
+    expect(line).toContain(`move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`);
+    expect(first.code).toBe(EXIT.drift);
+    renameSync(dest, `${dest}.backup`);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const after = verify(adapters, surface, readRoots(surface), "project");
+    expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("deleting the server entry from its config and reinstalling makes verify ok", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dir = serverDir(w);
+    expect((await installSrv(surface, dir, ["claude-code"])).code).toBe(EXIT.clean);
+    editLock(w, (lock) => { lock.entries[0]!.digest = "b".repeat(64); });
+    const file = join(w.projectRoot, ".mcp.json");
+    const first = verify(adapters, surface, readRoots(surface), "project");
+    const line = first.lines.find((l) => l.startsWith(`not verified: srv at ${file} - the project lock names a different version`));
+    expect(line).toBeDefined();
+    expect(line).toContain(`delete the srv entry from ${file}, then run installagents install <source of srv> --target claude-code --project --confirm`);
+    expect(first.code).toBe(EXIT.needsHuman);
+    writeFileSync(file, JSON.stringify({ mcpServers: {} }) + "\n");
+    expect((await installSrv(surface, dir, ["claude-code"])).code).toBe(EXIT.clean);
+    const after = verify(adapters, surface, readRoots(surface), "project");
+    expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+  });
 });
 
 describe("verify with no user state or an unsigned legacy user state", () => {

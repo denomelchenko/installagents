@@ -161,7 +161,7 @@ export function userNotVerified(surface: Surface): string | null {
  * the project state); a state error answers [] because projectNotVerified already names it.
  */
 export function projectUncovered(adapterList: readonly Adapter[], surface: Surface, lock: Lockfile | null, onlyName?: string): string[] {
-  if (!lock || resolveAuthIdentity(surface, "project").shared) return [];
+  if (resolveAuthIdentity(surface, "project").shared) return [];
   let state: UserState;
   try {
     state = readTrustedState(surface, "project").state;
@@ -170,16 +170,18 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     throw error;
   }
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const entries = lock?.entries ?? [];
   const lines: string[] = [];
   const seen = new Set<string>();
-  const add = (key: string, name: string, dest: string): void => {
+  const add = (key: string, line: string): void => {
     if (seen.has(key)) return;
     seen.add(key);
-    lines.push(`not verified: ${name} at ${dest} - the project lock lists it and no record on this machine covers it`);
+    lines.push(line);
   };
-  for (const entry of lock.entries) {
+  for (const entry of entries) {
     if (onlyName !== undefined && entry.name !== onlyName) continue;
     let resolved = false;
+    const reinstall = `installagents install <source of ${entry.name}> --target ${entry.targets.join(",")} --project --confirm`;
     for (const id of entry.targets) {
       const adapter = adapterList.find((a) => a.id === id);
       if (!adapter) continue;
@@ -187,18 +189,52 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         const site = adapter.config?.("project", opts);
         if (!site) continue;
         resolved = true;
-        const covered = state.serverClaims?.some((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site)) ?? false;
-        if (!covered) add(`${entry.name}\u0000${id}`, entry.name, site.file);
+        const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site));
+        if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it`);
+        else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${site.file}, then run ${reinstall}`);
       } else {
         for (const target of adapter.targets("project", opts)) {
           const dest = join(target.base, entry.name);
           resolved = true;
-          const covered = committedAt(state, dest) !== undefined || committedAt(state, canonicalPath(dest)) !== undefined;
-          if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, entry.name, dest);
+          const found = [committedAt(state, dest), committedAt(state, canonicalPath(dest))].filter((r): r is StateRecord => r !== undefined);
+          const covered = found.some((r) => r.digest === entry.digest);
+          if (!covered && found.length) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run ${reinstall}`);
+          else if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock lists it and no record on this machine covers it`);
         }
       }
     }
-    if (!resolved) add(`${entry.name}\u0000`, entry.name, entry.targets.join(", "));
+    if (!resolved) add(`${entry.name}\u0000`, `not verified: ${entry.name} at ${entry.targets.join(", ")} - the project lock lists it and no record on this machine covers it`);
+  }
+  for (const record of state.records) {
+    if (record.state !== "committed" || !pathPresent(record.target)) continue;
+    const name = basename(record.target);
+    if (onlyName !== undefined && name !== onlyName) continue;
+    const at = canonicalTarget(record.target);
+    const covered = entries.some((e) => e.kind === "skill" && e.name === name && e.targets.some((id) => {
+      const adapter = adapterList.find((a) => a.id === id);
+      return !!adapter && adapter.targets("project", opts).some((t) => canonicalTarget(join(t.base, e.name)) === at);
+    }));
+    if (covered) continue;
+    let match: { id: string; dest: string } | undefined;
+    for (const adapter of adapterList) {
+      for (const target of adapter.targets("project", opts)) {
+        const dest = join(target.base, name);
+        if (canonicalTarget(dest) === at) { match = { id: adapter.id, dest }; break; }
+      }
+      if (match !== undefined) break;
+    }
+    if (match === undefined) continue;
+    add(`${name}\u0000${at}`, `not verified: ${name} at ${match.dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of ${name}> --target ${match.id} --project --confirm to keep it`);
+  }
+  for (const claim of state.serverClaims ?? []) {
+    if (onlyName !== undefined && claim.name !== onlyName) continue;
+    const adapter = adapterList.find((a) => a.id === claim.adapterId);
+    const site = adapter?.config?.("project", opts);
+    if (!site || claim.siteFile !== siteKey(site)) continue;
+    const config = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+    if (!Object.hasOwn(config, claim.name)) continue;
+    if (entries.some((e) => e.kind === "mcp_server" && e.name === claim.name && e.targets.includes(claim.adapterId))) continue;
+    add(`${claim.name}\u0000${claim.adapterId}`, `not verified: ${claim.name} at ${site.file} - this machine installed it and the project lock has no entry for it; delete the ${claim.name} entry from ${site.file} to drop it, or delete the ${claim.name} entry from ${site.file} and then run installagents install <source of ${claim.name}> --target ${claim.adapterId} --project --confirm to keep it`);
   }
   return lines;
 }
@@ -2584,13 +2620,13 @@ function forceRepairCommand(name: string, scope: Scope): string {
 /** No expected fragment can be derived, so neither force-repair nor adopting current config is offered. */
 function replayGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
   const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
-  return `the store cannot replay ${entry.name}; reinstall it from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
+  return `the store cannot replay ${entry.name}; reinstall it from the original source with installagents install --force --confirm${scope === "project" ? " --project" : ""} after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
 }
 
 /** A project config entry without a matching signed claim is never adopted or force-repaired. */
 function unclaimedGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
   const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
-  return `the entry is unclaimed or its signed claim does not match; reinstall ${entry.name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
+  return `the entry is unclaimed or its signed claim does not match; reinstall ${entry.name} from the original source with installagents install --force --confirm${scope === "project" ? " --project" : ""} after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
 }
 
 /** Recompute D9 ownership for one project server target from trusted state and the replayed manifest. */
