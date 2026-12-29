@@ -66,7 +66,7 @@ const documents: ReadonlyArray<readonly [string, string]> = [
   ["404/exported", notFoundPage("exported")],
   ["artifact/served", artifactPage(entry, trust, { mode: "served", rows: [row] })],
   ["doctor/served, rows to repair", doctorPage([row], { mode: "served" })],
-  ["doctor/served, nothing to repair", doctorPage([{ ...row, state: "copy" as const }], { mode: "served" })],
+  ["doctor/served, no row is failing", doctorPage([{ ...row, state: "copy" as const }], { mode: "served" })],
   ["journal/exported", journalPage([{ v: 1, at: "2026-12-12T10:00:00.000Z", verb: "install", name: "demo", scope: "user", by: "cli", result: "ok", targets: ["codex"] }], { mode: "exported" })],
   ["journal/served", journalPage([{ v: 1, at: "2026-12-12T10:00:00.000Z", verb: "refusal", name: "demo", scope: "user", by: "mcp", result: "refused", targets: [] }], { mode: "served" })],
   ["journal/served, empty", journalPage([], { mode: "served" })],

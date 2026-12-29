@@ -492,18 +492,18 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
         sentence: "Project state not checked",
         support: `${opts.skipped} is missing or untrusted, so this page says nothing about the project.`,
         command: `${COMMANDS.launcher} verify`,
-        ...(bad.length === 0 ? { link: { href: href("root", "installed.html"), label: "Installed matrix" } } : {}),
       })
     : null;
   const empty = emptyState({
-    sentence: "Nothing to repair",
-    support: "Nothing has drifted and nothing is missing.",
+    sentence: "No row is failing",
+    support: "This page lists failing rows only; doctor checks the rest.",
+    command: COMMANDS.doctor,
     link: { href: href("root", "installed.html"), label: "Installed matrix" },
   });
   const content = [
     skipped,
     notesBlock,
-    bad.length ? repairTable(bad, { caption }) : (skipped || notesBlock ? null : empty),
+    bad.length ? repairTable(bad, { caption }) : empty,
   ]
     .filter((part): part is string => part !== null)
     .join("\n");

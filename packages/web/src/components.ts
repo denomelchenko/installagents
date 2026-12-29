@@ -498,18 +498,15 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
 }
 
 /**
- * The doctor table: repair rows only, and the last column carries the command that repairs one.
- * A row no lock entry names, or one with origin other than `hub`, gets no command of ours and says
- * the hub did not install it. Every other row carries the repair command, with `--force` and the
- * unproven note when ownership cannot be proven (D-79, D-250).
+ * The doctor table: failing rows only, and the last column names the command that reports what is
+ * wrong. A row no lock entry names, or one with origin other than `hub`, gets prose instead and
+ * says the hub did not install it. Every other row carries the `doctor` command (D-250).
  */
 /** D-250: the printed step is a command the CLI parses, or prose when no command of ours would act. */
 function nextStep(r: MatrixRow): string {
   // A row no lock entry names, or one the hub did not install, is not the hub's: `repair` would answer "not ours".
   if (!r.kind || r.origin !== "hub") return `<span class="cell-note">the hub did not install this; move it aside or remove it yourself</span>`;
-  const flags = `${r.proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`;
-  const command = dataValue(`${COMMANDS.launcher} repair ${r.name} --confirm${flags}`);
-  return r.proven ? command : `${command}<span class="cell-note">cannot prove this destination is ours; --force replaces it anyway</span>`;
+  return dataValue(COMMANDS.doctor);
 }
 
 export function repairTable(rows: readonly MatrixRow[], o: { caption: string }): string {

@@ -88,27 +88,31 @@ describe("catalogue, doctor and the page functions", () => {
     expect(catalogPage([], { mode: "exported" })).toContain("The export carries only what the exporting machine has installed.");
   });
 
-  it("doctor lists only what needs repair, and says so when nothing does", () => {
+  it("doctor lists only what needs repair, and says when no row is failing", () => {
     const html = doctorPage([row, { ...row, name: "clean", state: "copy" }]);
     expect(html).toContain("demo");
     expect(html).toContain("drift");
     expect(html).not.toContain("clean");
     expect(html).not.toContain("<script");
-    expect(doctorPage([{ ...row, name: "clean", state: "copy" }])).toContain("Nothing to repair");
+    const empty = doctorPage([{ ...row, name: "clean", state: "copy" }]);
+    expect(empty).toContain("No row is failing");
+    expect(empty).toContain("This page lists failing rows only; doctor checks the rest.");
+    expect(empty).toContain("node dist/cli/src/bin.js doctor");
   });
 
-  it("says the project state was skipped instead of claiming nothing is wrong", () => {
+  it("says the project state was skipped and that no row is failing", () => {
     const skipped = "/p/.installagents/state.json";
     const empty = doctorPage([], { skipped });
     expect(empty).toContain("Project state not checked");
     expect(empty).toContain(skipped);
-    expect(empty).not.toContain("Nothing to repair");
+    expect(empty).toContain("No row is failing");
+    expect(empty).toContain("node dist/cli/src/bin.js doctor");
     expect(empty).toContain("Installed matrix");
     const failing = doctorPage([{ ...row, scope: "user" }], { skipped });
     expect(failing).toContain("demo");
     expect(failing).toContain("Project state not checked");
     const plain = doctorPage([]);
-    expect(plain).toContain("Nothing to repair");
+    expect(plain).toContain("No row is failing");
     expect(plain).not.toContain("Project state not checked");
   });
 
@@ -119,15 +123,16 @@ describe("catalogue, doctor and the page functions", () => {
     expect(html).toContain("node dist/cli/src/bin.js verify");
   });
 
-  it("names unverified project entries and never says nothing to repair", () => {
+  it("names unverified project entries and still says no row is failing", () => {
     const only = doctorPage([], { notes: ["not verified: mate at /p"] });
     expect(only).toContain("Not verified");
     expect(only).toContain("mate");
-    expect(only).not.toContain("Nothing to repair");
+    expect(only).toContain("No row is failing");
     const both = doctorPage([row], { notes: ["not verified: mate at /p"] });
     expect(both).toContain("demo");
     expect(both).toContain("Not verified");
     expect(both).toContain("mate");
+    expect(both).not.toContain("No row is failing");
   });
 
   it("leaves out project rows when the project state was skipped", () => {
@@ -140,17 +145,21 @@ describe("catalogue, doctor and the page functions", () => {
     expect(html).not.toContain("alpha");
   });
 
-  // D-79 (ticket 03 tail): the served doctor page carries the same advice as the CLI - the
-  // force form where the row cannot prove ownership, the install form for a hub drift row.
-  it("advises --force on the doctor page only where ownership is unproven (D-79)", () => {
+  // D-79: a failing hub row on the doctor page names the doctor command that reports it, never a
+  // computed repair command, its --force form or its unproven note; a row the hub did not install
+  // keeps its note.
+  it("prints the doctor command on the doctor page and no repair command or --force (D-79)", () => {
     const html = doctorPage([row, { ...row, name: "other", origin: "foreign" as const }]);
     expect(html).toContain("the hub did not install this");
     expect(html).not.toContain("repair other");
-    expect(html).toContain("cannot prove");
-    expect(html).toContain("repair demo --confirm --force");
+    expect(html).not.toContain("repair demo");
+    expect(html).not.toContain("--force");
+    expect(html).not.toContain("cannot prove");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
     expect(html).not.toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
     const proven = doctorPage([{ ...row, proven: true }]);
-    expect(proven).toContain("node dist/cli/src/bin.js repair demo --confirm");
+    expect(proven).toContain("node dist/cli/src/bin.js doctor");
+    expect(proven).not.toContain("repair demo");
     expect(proven).not.toContain("--force");
   });
 

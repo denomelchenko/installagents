@@ -1037,8 +1037,8 @@ ${stateCells}
 </div>
 <h4>Doctor</h4>
 <div class="sg-empty">
-<p class="sg-empty-sentence">Nothing to repair</p>
-<p class="sg-empty-support">Nothing has drifted and nothing is missing. <a class="sg-link" href="#matrix">Installed matrix</a></p>
+<p class="sg-empty-sentence">No row is failing</p>
+<p class="sg-empty-support">This page lists failing rows only; doctor checks the rest. <a class="sg-link" href="#matrix">Installed matrix</a></p>
 </div>
 <h4>Overview</h4>
 <div class="sg-empty">

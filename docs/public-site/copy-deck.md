@@ -347,10 +347,9 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-11` | Doctor page, h1, served only | `Doctor` | 60 | 6 | 1 |
 | `ER-12` | Doctor page, caption under the h1 | `Rows that need repair on this machine.` | 90 | 38 | 7 |
 | `ER-13` | Doctor page, last column header | `Next step` | 32 | 9 | 2 |
-| `ER-14` | Doctor page, empty state literal | `Nothing to repair` | 60 | 17 | 3 |
-| `ER-15` | Doctor page, empty state supporting line | `Nothing has drifted and nothing is missing.` | 90 | 43 | 7 |
-| `ER-16` | Doctor page, Next step cell, command template; `{flags}` is `--force` when unproven and `--project` for a project row | `node dist/cli/src/bin.js repair {name} --confirm {flags}` | 90 | 56 | 6 |
-| `ER-17` | Doctor page, Next step cell, note under an unproven command | `cannot prove this destination is ours; --force replaces it anyway` | 90 | 65 | 10 |
+| `ER-14` | Doctor page, empty state literal | `No row is failing` | 60 | 17 | 4 |
+| `ER-15` | Doctor page, empty state supporting line | `This page lists failing rows only; doctor checks the rest.` | 90 | 58 | 10 |
+| `ER-16` | Doctor page, Next step cell, hub row, and empty state command | `node dist/cli/src/bin.js doctor` | 64 | 31 | 3 |
 | `ER-18` | Doctor page, Next step cell, row no lock entry names | `the hub did not install this; move it aside or remove it yourself` | 90 | 65 | 13 |
 | `ER-19` | Doctor page, skipped project state, empty state literal | `Project state not checked` | 60 | 25 | 4 |
 | `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} is missing or untrusted, so this page says nothing about the project.` | 90 | 76 | 13 |
@@ -361,7 +360,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 
 - `ER-04` is the runnable form of the next command. DESIGN section 10.3 writes the same instruction in its prose name for the launcher; the literal is fixed here so that the printed command is one the tree implements, which is the same rule the handoff block follows.
 - The failure document carries the error message verbatim, escaped like any other string, and no stack trace: a stack leaks local paths and tells a reader nothing they can act on.
-- The doctor page lists repair rows only. A healthy row is not rendered, not counted and not named there, and the phrase `Nothing to repair` is fixed because a reader, a test and a script all look for it.
+- The doctor page lists failing rows only. A healthy row is not rendered, not counted and not named there, and the phrase `No row is failing` is fixed because a reader, a test and a script all look for it.
 - The unknown-name document echoes the name it was given, escaped, and prints the closed list of names in one line. Echoing is the point: a caller that sent the wrong name can see which one it sent.
 
 ## 11. llms.txt
@@ -413,7 +412,7 @@ The full set. Every row is a control a reader can reach with the Tab key.
 | Catalog link | 404 document, no-entry artifact, unknown name | `a` | `Catalog` | visible text |
 | Matrix link, in the empty state | doctor page | `a` | `Installed matrix` | visible text |
 
-Controls that deliberately do not exist, and are not to be added without a script: a menu button in the nav, a copy button beside the command, a repair button on the doctor page, and a sort control on the matrix. The install command, the MCP launch form and the repair commands are text, not controls: they carry no role, no name and no tab stop, and a reader selects them with the browser's own selection.
+Controls that deliberately do not exist, and are not to be added without a script: a menu button in the nav, a copy button beside the command, a repair button on the doctor page, and a sort control on the matrix. The install command, the MCP launch form and the printed commands are text, not controls: they carry no role, no name and no tab stop, and a reader selects them with the browser's own selection.
 
 ## 13. Strings in the tree today that this deck replaces
 
@@ -425,7 +424,7 @@ Each of these is emitted by `packages/web/src/render.ts` and none of them surviv
 | an em dash between the name and the twelve-character digest | `render.ts` `llmsTxt()` | `LLM-03`, which uses a plain hyphen |
 | `yes` and `no` in a `reached` column of the trust table | `render.ts` `artifactPage()` | the eleven phrases in section 7, one per axis per state |
 | `Nothing is available to install: the hub knows no artifacts yet.` | `render.ts` `catalogPage()` | `CA-27` |
-| the doctor page's lead sentence, which carries an em dash | `render.ts` `doctorPage()` | `ER-12` and the `Next step` column, which names the repair per row |
+| the doctor page's lead sentence, which carries an em dash | `render.ts` `doctorPage()` | `ER-12` and the `Next step` column, which names the next command per row |
 | `Install into your agent:` | `render.ts` `artifactPage()` | `HND-02` |
 
 ## 14. Conflicts this deck creates, and the corrections it makes
@@ -457,7 +456,7 @@ Each check is mechanical and is meant to run against this file, not to be read.
    node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
    ```
 
-   The last run of it reports `rows 179, rows outside their cap or miscounted: 0`.
+   The last run of it reports `rows 178, rows outside their cap or miscounted: 0`.
 4. **Every control has a name.** The control list in section 12 is complete for the four pages, and each name in it appears as a visible string in the page sections or is one of the three landmarks labelled by `aria-label`.
 5. **No capability that the README and the spec do not state.** Every claim in a string traces to `README.md` or to the spec, and the four claims spec section 10 forbids appear nowhere.
 6. **The banned tokens.** The gate's own pattern runs over this file and over every emitted string, and this file is written so that the pattern finds nothing in it.
@@ -467,9 +466,8 @@ Each check is mechanical and is meant to run against this file, not to be read.
 These strings are printed to the terminal by the CLI, not rendered into a page, and they are
 normative here for the same reason as the served-only rows: a reader meets them in the same
 vocabulary. Counts follow the rule above. The doctor CLI rows `DR-01` to `DR-11` are emitted by
-the core doctor command; the served web doctor page is not wired to them and still renders
-`ER-16` and the install command for a proven row (DESIGN section 8.5 records the measured
-divergence).
+the core doctor command; the served web doctor page is not wired to them and prints only `ER-16`
+for a hub row, while a row the hub did not install keeps its note `ER-18` (DESIGN section 8.5).
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |

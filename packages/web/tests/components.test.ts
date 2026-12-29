@@ -351,17 +351,20 @@ describe("components", () => {
     expect(cellsOf(html)[0]).toHaveLength(5);
   });
 
-  // D-79 (ticket 03 tail): the Next-step cell recommends the force form only where the row
-  // cannot prove ownership (foreign, unreadable, or hub-owned bytes the lock does not match);
-  // a proven hub row keeps the install command.
-  // D-250: a row no lock entry names has no command of ours, and a project row carries --project.
-  it("prints no command for a row the lock does not name, and --project for a project row (D-250)", () => {
+  // D-79: the Next-step cell names the doctor command for every hub row, never a computed repair
+  // command, its --force form or its unproven note; a foreign row says the hub did not install it.
+  // D-250: a row no lock entry names has no command of ours; a project row carries the same doctor
+  // command as a user row.
+  it("prints no command for a row the lock does not name, and the doctor command for a hub row (D-250)", () => {
     const stray = { ...matrixRow("codex", "declared"), state: "unreadable" as const };
     const project = { ...matrixRow("codex", "declared"), name: "other", state: "drift" as const, scope: "project" as const, kind: "skill" as const };
     const html = repairTable([stray, project], { caption: "c" });
     expect(html).not.toContain("repair demo");
     expect(html).toContain("the hub did not install this");
-    expect(html).toContain("repair other --confirm --force --project");
+    expect(html).not.toContain("repair other");
+    expect(html).not.toContain("--force");
+    expect(html).not.toContain("cannot prove");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
   });
 
   it("prints no command for a row the hub did not install, even when the lock names its kind", () => {
@@ -377,7 +380,7 @@ describe("components", () => {
     expect(css).toMatch(/\.empty__support \{[^}]*overflow-wrap: var\(--digest-wrap\);/);
   });
 
-  it("advises --force in the repair table only where ownership is unproven (D-79)", () => {
+  it("prints the doctor command in the repair table, with no --force or unproven note (D-79)", () => {
     const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const, proven: true, kind: "skill" as const };
     const swapped = { ...hubDrift, name: "swapped", proven: undefined };
     const foreign = { ...hubDrift, name: "foreign", origin: "foreign" as const, proven: undefined };
@@ -386,14 +389,15 @@ describe("components", () => {
     const cells = cellsOf(html);
     const nextStepOf = (name: string) => cells.find((c) => c[0]!.includes(name))![4]!;
 
-    expect(nextStepOf("demo")).toContain("node dist/cli/src/bin.js repair demo --confirm");
-    expect(nextStepOf("demo")).not.toContain("--force");
-    expect(nextStepOf("swapped")).toContain("repair swapped --confirm --force");
-    expect(nextStepOf("swapped")).toContain("cannot prove");
+    for (const name of ["demo", "swapped", "unreadable"]) {
+      expect(nextStepOf(name)).toContain("node dist/cli/src/bin.js doctor");
+      expect(nextStepOf(name)).not.toContain("repair ");
+      expect(nextStepOf(name)).not.toContain("--force");
+      expect(nextStepOf(name)).not.toContain("cannot prove");
+    }
     expect(nextStepOf("foreign")).toContain("the hub did not install this");
     expect(nextStepOf("foreign")).not.toContain("repair foreign");
-    expect(nextStepOf("unreadable")).toContain("repair unreadable --confirm --force");
-    expect(nextStepOf("unreadable")).toContain("cannot prove");
+    expect(html).not.toContain("cannot prove");
     expect(html.match(/<th[\s>]/g)).toHaveLength(5);
     for (const row of cells) expect(row).toHaveLength(5);
   });

@@ -407,19 +407,19 @@ describe("site", () => {
   }, 30000);
 
   // D-250: the command is taken from the served page and given to the CLI, so it cannot drift from the parser.
-  it("prints on the doctor page a next step the CLI accepts and that repairs the row (D-250)", async () => {
+  it("prints on the doctor page a next step the CLI accepts and that reports the row (D-250)", async () => {
     const deps = await seeded();
     const file = join(deps.home, ".agents", "skills", deps.name, "SKILL.md");
     writeFileSync(file, "edited");
     const { url, close } = await serveSite(deps, 0);
     const html = await (await fetch(new URL("/doctor.html", url))).text();
     await close();
-    const command = /node dist\/cli\/src\/bin\.js (repair [^<]+)</.exec(html)?.[1];
-    expect(command, "no runnable repair command on the page").toBeDefined();
+    const command = /node dist\/cli\/src\/bin\.js (doctor[^<]*)</.exec(html)?.[1];
+    expect(command, "no runnable doctor command on the page").toBeDefined();
     const lines: string[] = [];
     const exit = await runCli(command!.split(" "), { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) });
-    expect(exit, lines.join("\n")).toBe(0);
-    expect(readFileSync(file, "utf8")).toBe("# demo");
+    expect(exit, lines.join("\n")).toBe(EXIT.drift);
+    expect(lines.join("\n")).toContain(`drift: ${deps.name} @ codex`);
   });
 
   it("says the project state was skipped on the served doctor page", async () => {
@@ -435,7 +435,9 @@ describe("site", () => {
     await close();
     expect(html).toContain("Project state not checked");
     expect(html).toContain("state.json");
-    expect(html).not.toContain("Nothing to repair");
+    expect(html).toContain("No row is failing");
+    expect(html).toContain("This page lists failing rows only; doctor checks the rest.");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
   }, 30000);
 
   it("says the project state was skipped when state.json is missing under a lock with entries", async () => {
@@ -447,7 +449,8 @@ describe("site", () => {
     const html = await (await fetch(new URL("/doctor.html", url))).text();
     await close();
     expect(html).toContain("Project state not checked");
-    expect(html).not.toContain("Nothing to repair");
+    expect(html).toContain("No row is failing");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
   }, 30000);
 
   it("names an unverified project lock entry on the served doctor page", async () => {
@@ -463,7 +466,8 @@ describe("site", () => {
     await close();
     expect(html).toContain("Not verified");
     expect(html).toContain("mate");
-    expect(html).not.toContain("Nothing to repair");
+    expect(html).toContain("No row is failing");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
   }, 30000);
 
   it("says the user state cannot be authenticated on the served doctor page", async () => {
@@ -474,7 +478,8 @@ describe("site", () => {
     await close();
     expect(html).toContain("Not verified");
     expect(html).toContain("the user state");
-    expect(html).not.toContain("Nothing to repair");
+    expect(html).toContain("No row is failing");
+    expect(html).toContain("node dist/cli/src/bin.js doctor");
   }, 30000);
 
   it("skips a linked project state on served pages and names it", async () => {

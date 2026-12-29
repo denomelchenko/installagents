@@ -11,6 +11,8 @@ import { canonical, type OsApprovalDecision, type OsApprovalRequest } from "../.
 import { canonicalPath, readTrustedState, recordIntent, writeTrustedState } from "../../core/src/state.js";
 import { unlockCommand } from "../../core/src/lock.js";
 import { readJournal } from "../../core/src/journal.js";
+import { matrixRows, readRoots } from "../../core/src/usecases.js";
+import { doctorPage } from "../../web/src/render.js";
 import { EXIT, main, runCli } from "../src/index.js";
 
 interface World { home: string; projectRoot: string; skill: string; name: string; lines: string[] }
@@ -1204,6 +1206,28 @@ describe("cli", () => {
     const argv = advice.slice(advice.indexOf("repair")).split(" ").filter((t) => t && t !== "--project");
     w.lines = [];
     expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+  });
+
+  // The doctor page names the doctor command, and that command reports every failing row.
+  it("prints on the doctor page a command that reports user and project drift", async () => {
+    const w = world();
+    const other = mkdtempSync(join(tmpdir(), "other-"));
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const otherName = other.split("/").filter(Boolean).pop()!;
+    const d = deps(w);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], d), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["install", other, "--target", "codex", "--project", "--confirm"], d), w.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "edited");
+    writeFileSync(join(w.projectRoot, ".agents", "skills", otherName, "SKILL.md"), "edited");
+    const html = doctorPage(matrixRows(adapters, d, readRoots(d), "all"), { mode: "served" });
+    const command = /node dist\/cli\/src\/bin\.js (doctor[^<]*)</.exec(html)?.[1];
+    expect(command, "no runnable doctor command on the doctor page").toBeDefined();
+    w.lines = [];
+    const exit = await runCli(command!.split(" "), d);
+    expect(exit, w.lines.join("\n")).toBe(EXIT.drift);
+    const out = w.lines.join("\n");
+    expect(out).toContain(`drift: ${w.name} @ codex`);
+    expect(out).toContain(`drift: ${otherName} @ codex`);
   });
 
   // D-79 (ticket 03 tail): a swapped destination still carries the committed record's name, so

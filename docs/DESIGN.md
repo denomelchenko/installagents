@@ -577,42 +577,44 @@ reader leaves with a command rather than with alarm.
    rows buries the two that matter, and the name of a healthy artifact on this page would read as a
    fault. This is the one page where omission is the correct behaviour, and it is safe here only
    because section 8.2 lists everything.
-   - Columns: `Artifact`, `Harness`, `State`, `Path`, `Next step`, the last carrying the command that
-     repairs that row, in mono, one line, `user-select: all`, and the same command-truth rule as
+   - Columns: `Artifact`, `Harness`, `State`, `Path`, `Next step`, the last carrying the next
+     command for that row, in mono, one line, `user-select: all`, and the same command-truth rule as
      section 8.4: the printed command must be one the CLI implements.
-   - **The next step must be a command that can act, never one known to refuse (target rule).** A
-     drift or missing row that the hub can prove is its own prints
-     `run repair <name> --confirm`, with ` --force` when ownership cannot be proven and ` --project`
-     for a project-scope row. An MCP server whose ownership depends on a signed claim follows the
-     same rule; an unproven one prints the force-repair command. An entry the store cannot replay
-     (a skill tree or a server manifest it no longer holds) is never told to run repair: a skill
-     row says `the store cannot replay its tree; reinstall it from a source`, and a server row
-     says `the store cannot replay <name>; reinstall it from the original source with installagents
-     install --force --confirm after removing any unowned manual entry, or manually remove <name>
-     from <config file>`. A project-scope server entry that is unclaimed or whose signed claim does
-     not match prints the same manual removal or reinstall guidance. When ownership cannot be
-     proven a second line states it: `cannot prove <path> is ours - the hub cannot prove the
-     destination is its own; --force replaces it anyway`.
-   - **Measured divergence at this revision.** The core `doctor` command implements this rule in full.
-     The served page adds ` --force` to every failing row it prints a command for, unlike the CLI,
-     and ` --project` for a project row; it states an unproven destination in a separate note. A row
-     no lock entry names, or one the hub did not install, prints no command. The page has no
-     unreplayable branch, so a row the store cannot replay still prints the repair command; the
-     target is to render the core guidance verbatim.
+   - **The CLI's next step must be a command that can act, never one known to refuse.** A drift or
+     missing row that the hub can prove is its own prints `run repair <name> --confirm`, with
+     ` --force` when ownership cannot be proven and ` --project` for a project-scope row. An MCP
+     server whose ownership depends on a signed claim follows the same rule; an unproven one prints
+     the force-repair command. An entry the store cannot replay (a skill tree or a server manifest
+     it no longer holds) is never told to run repair: a skill row says `the store cannot replay its
+     tree; reinstall it from a source`, and a server row says `the store cannot replay <name>;
+     reinstall it from the original source with installagents install --force --confirm after
+     removing any unowned manual entry, or manually remove <name> from <config file>`. A
+     project-scope server entry that is unclaimed or whose signed claim does not match prints the
+     same manual removal or reinstall guidance. When ownership cannot be proven a second line
+     states it: `cannot prove <path> is ours - the hub cannot prove the destination is its own;
+     --force replaces it anyway`.
+   - **The served page prints only the doctor command for a hub row.** Every failing row the hub
+     installed (`origin` `hub`) carries `node dist/cli/src/bin.js doctor` in the Next step cell.
+     It prints no repair command and no ` --force` note. A row no lock entry names, or one the hub
+     did not install, keeps its note: `the hub did not install this; move it aside or remove it
+     yourself`.
    - The drift row's state word uses `--status-drift` on the page ground and `--status-drift-text`
      where the row sits on `--surface-raised`; the state word is always present, so colour is
      redundant.
    - Every printed repair or reinstall command that carries `--confirm` asks the native OS approval
    dialog of section 8.8 when run; a refused dialog exits `5` and applies no new changes.
-4. **The empty state is a sentence, not an empty table**: when no row needs repair, the page renders
-   the literal text `Nothing to repair` at step 1 in `--text-primary`, one supporting line at step -1
-   (`Nothing has drifted and nothing is missing.`), and a link to the matrix page. The list is not
+4. **The empty state is a sentence, not an empty table**: when no row is failing, the page renders
+   the literal text `No row is failing` at step 1 in `--text-primary`, one supporting line at step -1
+   (`This page lists failing rows only; doctor checks the rest.`), the command
+   `node dist/cli/src/bin.js doctor`, and a link to the matrix page. The list is not
    rendered at all. The phrase is fixed because a reader, a test and a script all look for it.
-   When the project state was skipped, or when `state.json` is missing under a lock with entries,
-   the page says `Project state not checked` and names the file, never `Nothing to repair`.
-   When project lock entries have no record on this machine, the page says `Not verified`, names
-   each, keeps the failing rows, and never says `Nothing to repair`.
-5. No action is offered that the page cannot perform: the repair command is text, and there is no
+   When the project state was skipped, or `state.json` is missing under a lock with entries,
+   the page says `Project state not checked` and names the file. When project lock entries have
+   no record on this machine, or the user state cannot be authenticated, the page says
+   `Not verified` and names each. In both cases failing rows stay listed, and with no failing
+   row the page still says `No row is failing` below those blocks. The page never says
+   `Nothing to repair`.
+5. No action is offered that the page cannot perform: the command is text, and there is no
    button, because without a script a button cannot run anything.
 
 ### 8.6 Hero copy budget
@@ -871,7 +873,7 @@ Rules that hold in every state:
 | Overview | the state line with zeros; every other section unchanged | nothing is hidden |
 | Catalog | `This catalog holds no artifacts yet.` at step 1, plus, in served mode only, the command that adds one | no header-only list, no zero-row table, no filter form in exported mode |
 | Matrix | `No artifacts are installed in any harness root on this machine.` plus, in served mode only, the command that installs one | no header-only table |
-| Doctor | `Nothing to repair` at step 1, one supporting line, and a link to the matrix page | the list is not rendered at all; no healthy artifact is named |
+| Doctor | `No row is failing` at step 1, one supporting line, the doctor command, and a link to the matrix page | the list is not rendered at all; no healthy artifact is named |
 | Artifact | not reachable for a missing artifact: the server answers 404 with the document of 10.3 | a blank page, a redirect to the catalog |
 
 An empty state never carries the accent and never carries red. Emptiness is not failure, and the page

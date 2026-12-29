@@ -83,7 +83,7 @@ defect.
 | Installed matrix | flat and tabular | The fewest words of any page. Cell values are nouns, the state vocabulary is closed, and the caption does the one explanatory job. | Nothing is softened. `missing` and `drift` print as they are. |
 | Catalog | brisk, then plain | One line of count, then rows. The count is a fact, not an invitation. | No sorting language, no "browse", no "discover", no promotional framing of an artifact. |
 | Artifact card | direct and complete | The longest strings live here, because this is the page a reader decides from. Evidence is printed in full. | Nothing is summarised away. All four axes render, all 64 hex characters print. |
-| Doctor | **the calmest page in the set** | The most deliberate tone shift on the surface. The subject is a fault, so the tone drops: the fault is named once per row, the sentence is short, and the reader leaves with a command rather than with alarm. `Nothing to repair` is written as a plain fact of relief, not as a celebration. | No urgency, no warning colour, no "attention", no count of healthy rows. An empty doctor page is not an error. |
+| Doctor | **the calmest page in the set** | The most deliberate tone shift on the surface. The subject is a fault, so the tone drops: the fault is named once per row, the sentence is short, and the reader leaves with a command rather than with alarm. `No row is failing` is written as a plain fact of relief, not as a celebration. | No urgency, no warning colour, no "attention", no count of healthy rows. An empty doctor page is not an error. |
 
 Two rules follow from that table: **an error tone never spreads beyond the row that has the error**,
 and **no page raises its tone above the artifact card**.
@@ -97,7 +97,7 @@ the worked examples a writer should copy the shape of, not the words.
 | --- | --- |
 | `We couldn't verify this artifact, so proceed with caution.` | `Scanned: not scanned. Evidence: This source states nothing about this axis.` |
 | `Something went wrong while reading your installed artifacts.` | `The hub could not read its state.` |
-| `Great news, nothing needs fixing!` | `Nothing to repair` |
+| `Great news, nothing needs fixing!` | `No row is failing` |
 | `This artifact is fully verified and safe to install.` | `Format: parsed, Provenance: licence declared, Scanned: scanned, Signed: attested`, each with its evidence line. |
 | `Manage all your agent skills and MCP servers in one place.` | `Agent skills and MCP servers, with evidence attached` |
 | `Click here to browse the catalog.` | `Catalog` |
@@ -291,7 +291,7 @@ Related bans:
 | `Copy` as a button label | without a script a button cannot copy, and a control that cannot act is a lie | the command line itself, with one-click selection |
 | a control that is rendered but cannot act in the current mode | a control that cannot act is a lie | the line `Search and filters are available in the local console.` |
 | `error` near an unreached axis, an unrun scan or an unstated signature | these are the normal case, not faults | `not scanned`, `no attestation` |
-| red, or the word `error`, on an empty state | emptiness is not failure | `Nothing to repair`, `This catalog holds no artifacts yet.` |
+| red, or the word `error`, on an empty state | emptiness is not failure | `No row is failing`, `This catalog holds no artifacts yet.` |
 | any loading wording: `Loading`, `Please wait`, `Fetching` | there is no loading state and no `aria-busy`; the document arrives complete | nothing |
 | `unknown`, `n/a`, `-` as a value for absent data | a placeholder where data is absent | the line is not rendered |
 
@@ -322,8 +322,8 @@ re-punctuated and not shortened. Each carries its source.
 | Catalog empty | `This catalog holds no artifacts yet.` |
 | Catalog empty, exported mode | `The export carries only what the exporting machine has installed.` |
 | Catalog, exported mode | `Search and filters are available in the local console.` |
-| Doctor empty | `Nothing to repair` |
-| Doctor empty, supporting line | `Nothing has drifted and nothing is missing.` |
+| Doctor empty | `No row is failing` |
+| Doctor empty, supporting line | `This page lists failing rows only; doctor checks the rest.` |
 | Doctor caption | `Rows that need repair on this machine.` |
 | Drift notice | `These bytes no longer match the recorded digest.` |
 | Missing notice | `The recorded file is no longer in the target.` |
