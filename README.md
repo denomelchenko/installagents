@@ -37,7 +37,8 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
 - `hub_remove`, `hub_repair`, `hub_install` and `hub_update` never take `confirmed` or
   `force` from wire arguments. Each plans first (recovering a previously interrupted transaction
   if one is already on disk and disclosing that in the preview and in the answer; `hub_remove`,
-  `hub_repair` and `hub_update` try both roots and name any root they could not check), asks the native OS approval dialog at
+  `hub_repair` and `hub_update` try both roots and name any root they could not check, and a
+  project root whose state is a link is left out), asks the native OS approval dialog at
   call time with a concise action summary and the full plan digest, rechecks the digest, and only
   then executes. A refused dialog or changed plan applies no new changes to installed targets or
   lock, state or store content: MCP records only a refusal journal entry when the state root
@@ -162,7 +163,7 @@ refused for a harness whose directory variable makes it read somewhere else: `CL
 `XDG_CONFIG_HOME` (`opencode`, `windsurf-devin`). An empty value counts as unset, and a value that
 resolves to the path above passes. `CLAUDE_CONFIG_DIR=~/.claude` passes for skills and refuses MCP
 entries, because Claude Code then reads `~/.claude/.claude.json`. Project scope and `remove` are
-never refused. `hub_update` takes no scope and stops at the first refused root: for a name installed
+never refused by this check. `hub_update` takes no scope and stops at the first refused root: for a name installed
 in both, update the project copy with the CLI, `update <name> --project`. The check sees only the
 variables of the hub process.
 
@@ -349,7 +350,11 @@ mode (a state root, a reusable blob) exits `1` as well: the line is printed, not
 and `drift 0` in the counts stays true. A drift-class finding (a row the hub did not install, a
 stale writer lock, a temp a killed install left) exits `3`. On the CLI, a refused plan, a refused or failed
 OS approval (cancelled, timed out, unavailable or error) and a refusal that needs a human decision
-exit `5` and apply no new changes. Anything else is a CLI error rather than a health verdict.
+exit `5` and apply no new changes. `verify` also exits `5` when it cannot vouch for something: a
+project state that was skipped or is not trusted, a project lock entry that no record on this
+machine covers, or a user state it cannot authenticate. Project write commands also exit `5` when
+the project's `.installagents`, or its lock, state, journal or store, is a link other than the
+documented link to `~/.installagents`. Anything else is a CLI error rather than a health verdict.
 
 ## Recovering from a killed writer
 
@@ -439,7 +444,7 @@ node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --
 The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
 MCP entry file, so an MCP install for them refuses and writes nothing.
 
-When the project directory is your home directory, a server cannot be installed with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`.
+When the project directory is your home directory, a server cannot be installed or updated with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`.
 
 The hub adds, replaces or removes only this server's entry: every other byte of the file, its
 formatting and comments included, stays. `install` followed by `remove` returns the file byte for

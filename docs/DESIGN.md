@@ -367,8 +367,10 @@ one `a/<name>.html` per entry, `404.html`) plus `llms.txt`, `catalog.json`, `sit
 the per-artifact JSON data and `.export-manifest.json`. `journal.html` and `journal.jsonl` are written
 only when `--include-journal` is passed; without the flag the Journal nav link and the artifact card
 History are omitted too. An address no page matches is not a crash and not a redirect: it is answered by the 404
-document of section 10.3.4. In the served console a project `.installagents` directory that is a link
-is skipped rather than read through, and each served HTML page names it with `Project state skipped: {path} is a link.`
+document of section 10.3.4. In the served console a project `.installagents` directory that is a link,
+or a linked lock, state, journal or store inside it, is skipped rather than read through, and each
+served HTML page names it with `Project state skipped: {path} is a link.` A link to `~/.installagents`
+is followed.
 
 ### 8.1 Overview (`index.html`, served at `/`)
 
@@ -611,8 +613,9 @@ reader leaves with a command rather than with alarm.
    When the project state was skipped, or `state.json` is missing under a lock with entries,
    the page says `Project state not checked` and names the file. When project lock entries have
    no record on this machine, or the user state cannot be authenticated, the page says
-   `Not verified` and names each. In both cases failing rows stay listed, and with no failing
-   row the page still says `No row is failing` below those blocks. The page never says
+   `Not verified` and names each. In both cases failing rows stay listed, except that project
+   rows are left out when the project state was skipped, and with no failing row the page still
+   says `No row is failing` below those blocks. The page never says
    `Nothing to repair`.
 5. No action is offered that the page cannot perform: the command is text, and there is no
    button, because without a script a button cannot run anything.
