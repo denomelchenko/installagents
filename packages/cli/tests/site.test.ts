@@ -466,6 +466,17 @@ describe("site", () => {
     expect(html).not.toContain("Nothing to repair");
   }, 30000);
 
+  it("says the user state cannot be authenticated on the served doctor page", async () => {
+    const deps = await seeded();
+    writeFileSync(join(deps.home, ".installagents", "keys", "user.key"), Buffer.alloc(16));
+    const { url, close } = await serveSite(deps, 0);
+    const html = await (await fetch(new URL("/doctor.html", url))).text();
+    await close();
+    expect(html).toContain("Not verified");
+    expect(html).toContain("the user state");
+    expect(html).not.toContain("Nothing to repair");
+  }, 30000);
+
   it("skips a linked project state on served pages and names it", async () => {
     const deps = await seeded();
     const plantedDir = mkdtempSync(join(tmpdir(), "planted-"));

@@ -4116,3 +4116,29 @@ describe("project lock entries no local record covers", () => {
     expect(sharedAnswer.code, sharedAnswer.lines.join("\n")).toBe(EXIT.clean);
   });
 });
+
+describe("verify with no user state or an unsigned legacy user state", () => {
+  it("fresh home with no state and no key answers clean without a not-verified line", () => {
+    const w = world();
+    mkdirSync(w.projectRoot, { recursive: true });
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    for (const scope of ["user", "all"] as const) {
+      const answer = verify(adapters, surface, readRoots(surface), scope);
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+      expect(answer.lines.join("\n")).toContain("ok:");
+      expect(answer.lines.join("\n")).not.toContain("not verified:");
+    }
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+  });
+
+  it("an unsigned legacy user state file still answers clean", () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    writeFileSync(join(w.home, ".installagents", "state.json"), JSON.stringify({ version: 1, records: [] }) + "\n");
+    const answer = verify(adapters, surface, readRoots(surface), "user");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("ok:");
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+});

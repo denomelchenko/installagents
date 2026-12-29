@@ -8,7 +8,7 @@ import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, t
 import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, projectStateLink, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
-import { RECOVERED_NOTE, planDigest, projectNotVerified, projectUncovered, recoverPendingUnderLock } from "../../core/src/usecases.js";
+import { RECOVERED_NOTE, planDigest, projectNotVerified, projectUncovered, recoverPendingUnderLock, userNotVerified } from "../../core/src/usecases.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, withNotice, type Mode, type Trust } from "../../web/src/components.js";
@@ -1305,6 +1305,10 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
       const projectLock = projectLinked ? null : readLock(lockPath(deps, "project"));
       const skipped = scope !== "user" && projectNotVerified(deps, projectLock) !== null ? statePath(deps, "project") : undefined;
       const notes = scope !== "user" ? projectUncovered(adapters, deps, projectLock) : [];
+      if (scope !== "project") {
+        const userLine = userNotVerified(deps);
+        if (userLine !== null) notes.push(userLine);
+      }
       return {
         status: 200,
         type: HTML,

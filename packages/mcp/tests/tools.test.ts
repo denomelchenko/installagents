@@ -710,6 +710,18 @@ describe("mcp tools", () => {
     expect(answer.lines.join("\n")).toContain("not verified: the project state at ");
   });
 
+  it("hub_verify is not ok when the user key is damaged", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".installagents", "keys", "user.key"), randomBytes(32));
+    const answer = await hub.call("hub_verify", {});
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`not verified: the user state at ${join(w.home, ".installagents", "state.json")} cannot be authenticated; run installagents doctor`);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
   it("hub_verify names a project lock entry no local record covers", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });

@@ -141,6 +141,21 @@ export function projectNotVerified(surface: Surface, lock: Lockfile | null, only
 }
 
 /**
+ * A user state that cannot be authenticated (damaged key, bad MAC, unreadable record) is a verdict,
+ * not silence: `verify` and the Doctor page say so. The error message is not echoed, because it names
+ * the project state even when the user state is the one that failed. A missing state file is null.
+ */
+export function userNotVerified(surface: Surface): string | null {
+  try {
+    readTrustedState(surface, "user");
+  } catch (error) {
+    if (exitFor(error) === null) throw error;
+    return `not verified: the user state at ${statePath(surface, "user")} cannot be authenticated; run installagents doctor`;
+  }
+  return null;
+}
+
+/**
  * Project lock entries no signed project record (skill) or server claim (MCP) covers: one line per
  * uncovered destination, or per harness for a server. A shared root answers [] (the user state is
  * the project state); a state error answers [] because projectNotVerified already names it.
@@ -211,6 +226,13 @@ export function verify(
   ];
   // D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
   let skipped = false;
+  if (scope !== "project" && !(scope === "all" && resolveAuthIdentity(surface, "user").shared)) {
+    const line = userNotVerified(surface);
+    if (line !== null) {
+      lines.push(line);
+      skipped = true;
+    }
+  }
   if (scope !== "user") {
     const line = projectNotVerified(surface, roots.locks.project, onlyName);
     if (line !== null) {

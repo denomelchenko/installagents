@@ -3850,6 +3850,27 @@ describe("verify with an untrusted project state (D-249)", () => {
   });
 });
 
+describe("verify with a damaged user key", () => {
+  const damage: Record<string, (keyPath: string) => void> = {
+    truncated: (keyPath) => truncateSync(keyPath, 16),
+    replaced: (keyPath) => writeFileSync(keyPath, randomBytes(32)),
+    removed: (keyPath) => rmSync(keyPath),
+  };
+  it.each(Object.keys(damage))("verify exits 5 and names the user state when the user key is %s", async (how) => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    damage[how]!(join(w.home, ".installagents", "keys", "user.key"));
+    const stateFile = join(w.home, ".installagents", "state.json");
+    for (const argv of [["verify"], ["verify", "--scope", "user"]]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      const out = w.lines.join("\n");
+      expect(out, argv.join(" ")).toContain(`not verified: the user state at ${stateFile} cannot be authenticated; run installagents doctor`);
+      expect(out, argv.join(" ")).not.toContain("ok:");
+    }
+  });
+});
+
 describe("a project state link is never followed (CLI)", () => {
   const REFUSAL = "is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents";
   const plantedLock = (name: string) => JSON.stringify({
