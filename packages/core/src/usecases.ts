@@ -2118,6 +2118,13 @@ function coveredClaim(adapterList: readonly Adapter[], surface: Surface, scope: 
   const site = adapter?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
   return !!site && siteKey(site) === claim.siteFile;
 }
+/** D-225: a claim a write from the home directory left at the harness's project file, still matching the lock. */
+function homeProjectClaim(adapterList: readonly Adapter[], surface: Surface, entry: LockEntry, claim: ServerClaim): boolean {
+  const adapter = adapterList.find((a) => a.id === claim.adapterId);
+  const project = adapter?.config?.("project", { home: surface.home, projectRoot: surface.home });
+  const user = adapter?.config?.("user", { home: surface.home, projectRoot: surface.projectRoot });
+  return !!project && siteKey(project) === claim.siteFile && (!user || siteKey(user) !== siteKey(project)) && claim.artifactDigest === entry.digest;
+}
 function makeClaim(name: string, digest: string, id: string, site: ConfigTarget, value: unknown, at: string): ServerClaim {
   return { kind: "mcp_server", name, artifactDigest: digest, adapterId: id, siteFile: siteKey(site), expectedFragmentDigest: valueDigest(value), state: "committed", at };
 }
@@ -2738,6 +2745,7 @@ export async function removeServer(
   const hasConfig = (id: string): boolean => adapterList.some((a) => a.id === id && a.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot }));
   // What this call takes back: the sites it edits, and a covered claim whose config file is already gone.
   const taken = new Set([...effective, ...(plan.coveredClaims ?? []).map((cl) => cl.adapterId)]);
+  const requested = new Set(plan.wanted);
   // D-225: asked for, installed, and left in place because nothing here proves it is the hub's.
   const shared = resolveAuthIdentity(surface, scope).shared;
   const left = plan.managed && shared ? (targets?.length ? targets : entry.targets).filter((id) => entry.targets.includes(id) && !taken.has(id) && hasConfig(id)) : [];
@@ -2754,12 +2762,13 @@ export async function removeServer(
     const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, async (state) => {
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
       const claims = state.serverClaims ?? [];
-      // D-225: a shared root drops only the claims this call takes back; an unmanaged call drops only claims at the sites it edits.
+      const lockTargets = current.entries.find((e) => e.name === name)?.targets ?? [];
+      // D-225: a shared root drops only the claims this call takes back. An unmanaged call drops every claim of a harness it takes,
+      // except a home project claim that still matches the lock; a harness it leaves keeps its claim while the lock names it and it has a config.
       const removedClaim = (cl: ServerClaim): boolean => cl.name === name && (plan.managed
         ? (plan.coveredClaims ?? []).some((cc) => cc.adapterId === cl.adapterId && cc.siteFile === cl.siteFile)
-        : scoped.some(({ site }) => siteKey(site) === cl.siteFile));
+        : requested.has(cl.adapterId) ? !homeProjectClaim(adapterList, surface, entry, cl) : !(lockTargets.includes(cl.adapterId) && hasConfig(cl.adapterId)));
       const claimsAfter = claims.filter((cl) => !removedClaim(cl));
-      const lockTargets = current.entries.find((e) => e.name === name)?.targets ?? [];
       const claimed = claimsAfter.filter((cl) => cl.name === name && (plan.managed || lockTargets.includes(cl.adapterId))).map((cl) => cl.adapterId);
       // D-225: a harness this call did not take back stays recorded, claimed or not.
       // In a project of its own claims are always required, so there the lock follows the claims as before.
@@ -2876,8 +2885,8 @@ async function repairServer(
           return match ? { ...cl, artifactDigest: entry.digest, expectedFragmentDigest: valueDigest(match.value), state: "committed" as const, at } : cl;
         });
       } else {
-        // D-225: only the sites this repair writes lose their claim; a claim at another site (a project file) stays.
-        claimsAfter = [...claims.filter((cl) => cl.name !== name || !plans.some(({ site }) => siteKey(site) === cl.siteFile)), ...plans.map(({ site, value }) => {
+        // D-225: a repaired harness keeps only a home project claim that still matches the lock; a harness this repair does not write loses its claim.
+        claimsAfter = [...claims.filter((cl) => cl.name !== name || (resolved.includes(cl.adapterId) && homeProjectClaim(adapterList, surface, entry, cl))), ...plans.map(({ site, value }) => {
           const id = entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === site.file)!;
           return makeClaim(name, entry.digest, id, site, value, at);
         })];

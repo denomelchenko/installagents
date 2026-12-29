@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -3571,5 +3571,45 @@ describe("server claims seen from home and from a project (D-225)", () => {
     await t.ok(remove(adapters, t.fromHome, "user", removal));
     expect(t.claims()).toEqual([]);
     expect(lockEntries(t)).toEqual([]);
+  });
+
+  it.each(["the entry deleted", "the file deleted"])("drops the claims of a harness whose config was hand-edited with %s, then a new install works", async (change) => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"], ["claude-code", "cursor"])));
+    const cursor = join(t.w.home, ".cursor", "mcp.json");
+    if (change === "the file deleted") rmSync(cursor);
+    else { const json = JSON.parse(readFileSync(cursor, "utf8")); delete json.mcpServers.srv; writeFileSync(cursor, JSON.stringify(json)); }
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["c.js"], ["claude-code", "cursor"])));
+  });
+
+  it("does not write a removed opencode entry back after its config link moves", async () => {
+    const t = setup();
+    const cfgA = join(t.w.home, "..", "cfgA");
+    const cfgB = join(t.w.home, "..", "cfgB");
+    const link = join(t.w.home, ".config");
+    mkdirSync(cfgA);
+    symlinkSync(cfgA, link);
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"], ["opencode"])));
+    cpSync(cfgA, cfgB, { recursive: true });
+    rmSync(link);
+    symlinkSync(cfgB, link);
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+    const updated = await updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true });
+    expect(updated.code).not.toBe(EXIT.clean);
+    expect(readFileSync(join(t.w.home, ".config", "opencode", "opencode.json"), "utf8")).not.toContain('"srv"');
+  });
+
+  it.each(["remove", "repair"])("installs new content at home after a project %s of a file it wrote from home", async (verb) => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    t.request(["b.js"]);
+    await t.ok(updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true }));
+    await t.ok(verb === "remove" ? remove(adapters, t.fromProject, "user", removal) : repair(adapters, t.fromProject, "user", removal));
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["c.js"])));
   });
 });
