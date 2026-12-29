@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import { AuthKeyUnavailableError, InvalidAuthKeyError, RecordError, SharedRootClaimConflictError, TX_SLOT, UntrustedPendingError, UntrustedProjectStateError, assertAuthKeyAccessible, canonicalPath, commitIntent, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, keyIdFor, resolveAuthIdentity, ownership, readJsonFile, readState, readTrustedState, recordIntent, signState, trustedConfigDestination, trustedDestination, trustedSkillDestination, validateParentDirs, parentDirsToRemove, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
+import { AuthKeyUnavailableError, InvalidAuthKeyError, RecordError, SharedRootClaimConflictError, TX_SLOT, UntrustedPendingError, UntrustedProjectStateError, assertAuthKeyAccessible, canonicalPath, commitIntent, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, keyIdFor, resolveAuthIdentity, ownership, projectStateLink, readJsonFile, readState, readTrustedState, recordIntent, signState, trustedConfigDestination, trustedDestination, trustedSkillDestination, validateParentDirs, parentDirsToRemove, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
 import { adapters } from "../../adapters/src/registry.js";
 import { assertNoDates, type Lockfile } from "../src/lock.js";
 import { EXIT, exitFor, isNamedError } from "../src/exit.js";
@@ -542,5 +542,54 @@ describe("Stage 2 canonical shared-root destinations and private key preflight",
       expect(() => ensureAuthKey(identity)).toThrow(InvalidAuthKeyError);
       expect(existsSync(join(projectRoot, ".installagents"))).toBe(false);
     } finally { chmodSync(join(home, ".installagents"), 0o700); }
+  });
+});
+
+describe("a project state link is reported, never followed", () => {
+  const world = () => {
+    const root = mkdtempSync(join(tmpdir(), "state-link-"));
+    const home = join(root, "home");
+    const projectRoot = join(root, "project");
+    const victim = join(root, "victim");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(projectRoot, { recursive: true });
+    mkdirSync(victim, { recursive: true });
+    return { root, home, projectRoot, victim, surface: { home, projectRoot } };
+  };
+
+  it("keeps the last component unresolved and names a linked .installagents", () => {
+    const w = world();
+    symlinkSync(w.victim, join(w.projectRoot, ".installagents"));
+    const identity = resolveAuthIdentity(w.surface, "project");
+    const root = join(canonicalPath(w.projectRoot), ".installagents");
+    expect(identity.stateRoot).toBe(root);
+    expect(projectStateLink(w.surface)).toBe(root);
+    expect(() => readTrustedState(w.surface, "project")).toThrow(UntrustedProjectStateError);
+    expect(() => readTrustedState(w.surface, "project")).toThrow(`refused: ${root} is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents`);
+  });
+
+  it("names an individually linked lock, state, journal or store", () => {
+    const w = world();
+    const root = join(canonicalPath(w.projectRoot), ".installagents");
+    mkdirSync(root, { recursive: true });
+    for (const name of ["lock.json", "state.json", "journal.jsonl", "store"]) {
+      rmSync(join(root, name), { recursive: true, force: true });
+      symlinkSync(join(w.victim, name), join(root, name));
+      expect(projectStateLink(w.surface)).toBe(join(root, name));
+      expect(() => readTrustedState(w.surface, "project")).toThrow(UntrustedProjectStateError);
+      rmSync(join(root, name));
+    }
+    expect(projectStateLink(w.surface)).toBeNull();
+  });
+
+  it("treats a link to ~/.installagents as the shared root, not a project link", () => {
+    const w = world();
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+    const identity = resolveAuthIdentity(w.surface, "project");
+    expect(identity.shared).toBe(true);
+    expect(identity.authScope).toBe("user");
+    expect(projectStateLink(w.surface)).toBeNull();
+    expect(readTrustedState(w.surface, "project").identity.shared).toBe(true);
   });
 });

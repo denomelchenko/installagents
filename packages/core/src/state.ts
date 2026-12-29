@@ -465,7 +465,25 @@ export function resolveAuthIdentity(surface: Surface, scope: Scope): AuthIdentit
   }
   if (shared) return { requested: scope, authScope: "user", shared: true, userRoot: canonicalUserRoot, stateRoot: canonicalUserRoot, keyPath: userKeyPath, projectRoot };
   const hash = createHash("sha256").update(projectRoot).digest("hex");
-  return { requested: scope, authScope: "project", shared: false, userRoot: canonicalUserRoot, stateRoot: projectStateRoot, keyPath: join(canonicalUserRoot, "keys", `project-${hash}.key`), projectRoot };
+  return { requested: scope, authScope: "project", shared: false, userRoot: canonicalUserRoot, stateRoot: join(projectRoot, ".installagents"), keyPath: join(canonicalUserRoot, "keys", `project-${hash}.key`), projectRoot };
+}
+
+/**
+ * The project state directory, or a file in it, that is a symbolic link; null when the project
+ * state is the shared user root (a link to ~/.installagents) or nothing in the chain is a link.
+ */
+export function projectStateLink(surface: Surface): string | null {
+  const root = join(canonicalPath(surface.projectRoot), ".installagents");
+  let found: string | null = null;
+  for (const candidate of [root, join(root, "lock.json"), join(root, "state.json"), join(root, "journal.jsonl"), join(root, "store")]) {
+    let info;
+    try { info = lstatSync(candidate, { throwIfNoEntry: false }); } catch { info = undefined; }
+    if (info?.isSymbolicLink()) { found = candidate; break; }
+  }
+  if (found === null) return null;
+  const identity = resolveAuthIdentity(surface, "project");
+  if (identity.shared) return null;
+  return found;
 }
 
 function keyErrorPath(identity: AuthIdentity): string { return identity.keyPath; }
@@ -608,6 +626,10 @@ export interface TrustedState {
 /** Verify the whole state document (records, claims, legacy fields, pending) before any reader acts on it. */
 export function readTrustedState(surface: Surface, scope: Scope): TrustedState {
   const identity = resolveAuthIdentity(surface, scope);
+  if (scope === "project" && identity.authScope === "project") {
+    const link = projectStateLink(surface);
+    if (link) throw new UntrustedProjectStateError(`refused: ${link} is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents`);
+  }
   const path = join(identity.stateRoot, "state.json");
   let raw: UserState | null;
   try { raw = readState(path); } catch (error) {

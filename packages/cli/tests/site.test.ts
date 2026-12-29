@@ -450,6 +450,60 @@ describe("site", () => {
     expect(html).not.toContain("Nothing to repair");
   }, 30000);
 
+  it("skips a linked project state on served pages and names it", async () => {
+    const deps = await seeded();
+    const plantedDir = mkdtempSync(join(tmpdir(), "planted-"));
+    const plantedName = "planted-secret";
+    writeFileSync(
+      join(plantedDir, "lock.json"),
+      JSON.stringify({
+        version: 1,
+        entries: [
+          {
+            name: plantedName,
+            kind: "skill",
+            source: "local",
+            ref: "/tmp/planted",
+            digest: "b".repeat(64),
+            licenseSource: "unknown",
+            targets: ["codex"],
+            renderVersion: 1,
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(plantedDir, "journal.jsonl"),
+      JSON.stringify({
+        v: 1,
+        at: "2026-12-01T00:00:00Z",
+        verb: "install",
+        name: plantedName,
+        scope: "project",
+        by: "cli",
+        result: "ok",
+        digest: "b".repeat(64),
+        targets: ["codex"],
+      }) + "\n",
+    );
+    symlinkSync(plantedDir, join(deps.projectRoot, ".installagents"));
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      for (const path of ["/", "/catalog.html", "/installed.html", "/doctor.html", "/journal.html"]) {
+        const html = await (await fetch(new URL(path, url))).text();
+        expect(html, path).toContain("Project state skipped");
+        expect(html, path).not.toContain(plantedName);
+      }
+      for (const path of ["/catalog.json", "/llms.txt"]) {
+        const body = await (await fetch(new URL(path, url))).text();
+        expect(body, path).not.toContain(plantedName);
+        expect(body, path).not.toContain("Project state skipped");
+      }
+    } finally {
+      await close();
+    }
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

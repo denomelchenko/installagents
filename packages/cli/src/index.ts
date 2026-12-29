@@ -5,7 +5,7 @@ import { LockError, assertArtifactName, readLock, unlockWriterLock, withWriterLo
 import { RECOVERED_NOTE, diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, recoverPendingUnderLock, remove, repair, updateArtifact, verify, type Decision, type PlanInfo, type TransactionPlanInfo } from "../../core/src/usecases.js";
 import { ManifestError, readArtifact, type Kind, type McpServer } from "../../core/src/manifest.js";
 import { ConfigError } from "../../core/src/config.js";
-import { RecordError, lockPath, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
+import { RecordError, lockPath, projectStateLink, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
 import { askDoor, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
 import { canonical, launchEntry, launchLines, recordedSource, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
@@ -163,6 +163,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const scope = (asked === "project" ? "project" : "user") as "user" | "project";
   const readScope: Scope | "all" = asked === "user" || asked === "project" ? asked : "all";
   const lockFile = lockPath(deps, scope);
+  const projectLinkRefusal = (link: string): string =>
+    `refused: ${link} is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents`;
   /**
    * Both locks are read before the verb — `install` re-reads its own behind the writer lock — so a
    * lock naming a path, or a document that is not one, is refused here rather than at each sink:
@@ -170,6 +172,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * must be visible to a plain `verify` and a plain `list` (finding 6).
    */
   const readLockOrRefuse = (which: Scope): Lockfile | null => {
+    if (which === "project" && projectStateLink(deps)) return { version: 1, entries: [] };
     try {
       return readLock(lockPath(deps, which)) ?? { version: 1, entries: [] };
     } catch (error) {
@@ -220,11 +223,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   /** D3: the preview names the artifact's canonical source directory, not the journal's "local" tag. */
   const lockedSource = (name: string): string | undefined => {
     // Read again, not from `locks`: the plan before this dialog may have recovered an interrupted write.
+    if (scope === "project" && projectStateLink(deps)) return undefined;
     const entry = readLock(lockPath(deps, scope))?.entries.find((e) => e.name === name);
     return entry ? recordedSource(entry.ref) : undefined;
   };
   /** A damaged record is one sentence and exit 5, exactly like a malformed lock. */
   const stateAt = (which: Scope): UserState | null | undefined => {
+    if (which === "project" && projectStateLink(deps)) return null;
     try {
       return readState(statePath(deps, which));
     } catch (error) {
@@ -249,6 +254,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "unlock": {
       const bad = parseGuard(new Set(['--project', '--scope']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
+      const link = scope === "project" ? projectStateLink(deps) : null;
+      if (link) { deps.out(projectLinkRefusal(link)); return EXIT.needsHuman; }
       const result = unlockWriterLock(lockPath(deps, scope), { scope });
       deps.out(result.cleared ? `cleared the dead writer lock at ${lockFile}.writer` : `no writer lock to clear at ${lockFile}.writer`);
       return EXIT.clean;
@@ -466,6 +473,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const shared = resolveAuthIdentity(deps, "user").stateRoot === resolveAuthIdentity(deps, "project").stateRoot;
       const visited: Scope[] = shared ? ["user"] : readScope === "all" ? ["user", "project"] : [readScope];
       const lockOrder: Scope[] = shared ? ["user"] : readScope === "all" ? ["user", "project"] : [readScope];
+      const link = visited.includes("project") ? projectStateLink(deps) : null;
+      if (link) { deps.out(projectLinkRefusal(link)); return EXIT.needsHuman; }
       type PruneUnit = { scope: Scope; files: PreviewDelete[]; answer: Allowed | Refusal; targets: string[] };
       type PrunePlan = {
         digest: string; scope: Scope | "all"; files: { scope: Scope; path: string; size: number }[];
@@ -491,6 +500,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (!user || !project) return { failed: true };
         const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
         for (const which of ["user", "project"] as const) {
+          if (which === "project" && (readScope === "user" || projectStateLink(deps))) continue;
           const trusted = readTrustedState(deps, which);
           for (const record of trusted.state.records) namedDigests.add(record.digest);
           for (const claim of trusted.state.serverClaims ?? []) namedDigests.add(claim.artifactDigest);

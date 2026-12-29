@@ -2501,13 +2501,13 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       if (!m) return [];
       return [{ id: m[1]!, cap: Number(m[3]), statedCh: Number(m[4]), statedWd: Number(m[5]), ch: [...m[2]!].length, wd: m[2]!.split(/\s+/).filter(Boolean).length }];
     });
-    expect(rows).toHaveLength(177);
+    expect(rows).toHaveLength(178);
     for (const row of rows) {
       expect(row.statedCh, row.id).toBe(row.ch);
       expect(row.statedWd, row.id).toBe(row.wd);
       expect(row.ch, row.id).toBeLessThanOrEqual(row.cap);
     }
-    expect(copy).toContain("rows 177, rows outside their cap or miscounted: 0");
+    expect(copy).toContain("rows 178, rows outside their cap or miscounted: 0");
   });
 });
 
@@ -2695,5 +2695,51 @@ describe("cancel after the person approved", () => {
     expect(answer.lines.at(-1)).toBe(line);
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+});
+
+describe("a project state link is never followed (MCP)", () => {
+  const plantedLock = (name: string) => JSON.stringify({
+    version: 1,
+    entries: [{ name, kind: "skill", source: "local", ref: "/nowhere", digest: "a".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }],
+  });
+  const victimOf = (entryName = "planted-entry") => {
+    const victim = mkdtempSync(join(tmpdir(), "victim-"));
+    writeFileSync(join(victim, "sentinel.txt"), "sentinel");
+    writeFileSync(join(victim, "lock.json"), plantedLock(entryName));
+    writeFileSync(join(victim, "state.json"), JSON.stringify({ version: 1, records: [] }) + "\n");
+    writeFileSync(join(victim, "journal.jsonl"), "");
+    mkdirSync(join(victim, "store"));
+    chmodSync(victim, 0o755);
+    return victim;
+  };
+
+  it("runs user tools, refuses a project install without a dialog, and hides the planted entry", async () => {
+    const w = world();
+    const victim = victimOf();
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    const os = osRecorder();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const listed = await hub.call("hub_list", {});
+    expect(Array.isArray(listed.data)).toBe(true);
+    expect(listed.lines.join("\n")).toContain("skipped");
+    expect(JSON.stringify(listed.data)).not.toContain("planted-entry");
+    const search = await hub.call("hub_search", { query: "planted" });
+    expect(search.data).toEqual([]);
+    expect(JSON.stringify(search.data)).not.toContain("planted-entry");
+    const inspect = await hub.call("hub_inspect", { name: "planted-entry" });
+    expect(inspect.ok).toBe(false);
+    expect(inspect.exit).toBe(EXIT.missing);
+    expect(inspect.data).toEqual({ error: "no such artifact: planted-entry" });
+    expect(inspect.data).not.toHaveProperty("entry");
+    const installed = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(installed.ok, installed.lines.join("\n")).toBe(true);
+    expect(installed.exit).toBe(EXIT.clean);
+    const before = os.requests.length;
+    const refused = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("is a link and the hub does not follow a project's state link");
+    expect(os.requests).toHaveLength(before);
   });
 });

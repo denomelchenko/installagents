@@ -5,13 +5,13 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Stats } from "node:fs";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
+import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, projectStateLink, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
 import { RECOVERED_NOTE, planDigest, projectNotVerified, recoverPendingUnderLock } from "../../core/src/usecases.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
-import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, type Mode, type Trust } from "../../web/src/components.js";
+import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, withNotice, type Mode, type Trust } from "../../web/src/components.js";
 import {
   artifactPage,
   catalogJson,
@@ -38,15 +38,20 @@ export interface SiteDeps { home: string; projectRoot: string }
  */
 function siteSession(deps: SiteDeps, scope: Scope | "all") {
   const stateDir = (which: Scope): string => join(which === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const projectLinked = projectStateLink(deps) !== null;
   const locks: { user: Lockfile | null; project: Lockfile | null } = { user: null, project: null };
   const lockRead = new Set<Scope>();
   const lockByPath = new Map<string, Lockfile | null>();
   const lockFor = (which: Scope): Lockfile | null => {
     if (!lockRead.has(which)) {
-      const path = join(stateDir(which), "lock.json");
-      const real = realOrSelf(path);
-      if (!lockByPath.has(real)) lockByPath.set(real, readLock(path));
-      locks[which] = lockByPath.get(real) ?? null;
+      if (which === "project" && projectLinked) {
+        locks[which] = null;
+      } else {
+        const path = join(stateDir(which), "lock.json");
+        const real = realOrSelf(path);
+        if (!lockByPath.has(real)) lockByPath.set(real, readLock(path));
+        locks[which] = lockByPath.get(real) ?? null;
+      }
       lockRead.add(which);
     }
     return locks[which];
@@ -67,6 +72,7 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
       const scopes: Scope[] = scope === "all" ? ["user", "project"] : [scope];
       const stateByPath = new Map<string, { state: UserState | null; authenticated: boolean }>();
       const stateFor = (which: Scope) => {
+        if (which === "project" && projectLinked) return { state: null, authenticated: false };
         const real = realOrSelf(join(stateDir(which), "state.json"));
         if (!stateByPath.has(real)) stateByPath.set(real, readSiteScope(deps, which));
         return stateByPath.get(real)!;
@@ -96,7 +102,10 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
     if (metaCache.has(digest)) return metaCache.get(digest) ?? null;
     if (metaRoots === null) {
       const roots = new Set<string>();
-      for (const which of scope === "all" ? (["user", "project"] as const) : [scope]) roots.add(realOrSelf(join(stateDir(which), "store")));
+      for (const which of scope === "all" ? (["user", "project"] as const) : [scope]) {
+        if (which === "project" && projectLinked) continue;
+        roots.add(realOrSelf(join(stateDir(which), "store")));
+      }
       metaRoots = [...roots];
     }
     let found: Metadata | null = null;
@@ -548,6 +557,7 @@ interface ExportBuild { files: Map<string, Buffer>; entries: ExportFileDigest[];
 
 function siteFiles(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, events: readonly JournalEvent[], projectSnap: ProjectSnapshot | undefined, userSnap: ScopeSnapshot): ExportBuild {
   const stateDir = (which: Scope): string => join(which === "user" ? deps.home : deps.projectRoot, ".installagents");
+  const projectLinked = projectStateLink(deps) !== null;
   const shared = resolveAuthIdentity(deps, "user").shared;
   const effectiveProject: ScopeSnapshot = shared ? userSnap : projectSnap ?? { lock: null, state: null, authenticated: false };
   const locks = { user: userSnap.lock, project: effectiveProject.lock };
@@ -564,6 +574,7 @@ function siteFiles(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, 
   if (collision) throw new LockError("artifact names must be unique ignoring case: " + collision[0] + " and " + collision[1] + " collide");
   const metaFor = (digest: string): Metadata | null => {
     for (const which of ["user", "project"] as const) {
+      if (which === "project" && projectLinked) continue;
       const meta = readMeta(join(stateDir(which), "store"), digest);
       if (meta) return meta;
     }
@@ -660,6 +671,7 @@ interface ProjectCapture { events: readonly JournalEvent[] | undefined; snapshot
 async function captureProject(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, waitMs: number): Promise<ProjectCapture> {
   const shared = resolveAuthIdentity(deps, "user").shared;
   if (scope === "user" || shared) return { events: undefined, snapshot: undefined, recovered: false };
+  if (projectStateLink(deps) !== null) return { events: undefined, snapshot: { lock: null, state: null, authenticated: false }, recovered: false };
   const root = stateRoot(deps, "project");
   if (!existsSync(root)) return { events: undefined, snapshot: undefined, recovered: false };
   return withWriterLock(lockPath(deps, "project"), async () => {
@@ -1229,14 +1241,18 @@ function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Tr
 /** The newest events merged across the requested trails; duplicate physical roots are read once. */
 async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number): Promise<JournalSnapshot> {
   const shared = resolveAuthIdentity(deps, "user").shared;
+  const linked = projectStateLink(deps) !== null;
   const roots: Scope[] = shared ? ["user"] : scope === "all" ? ["user", "project"] : [scope];
   const snapshots: JournalSnapshot[] = [];
-  for (const which of roots) snapshots.push(await snapshotJournal(deps, which, { limit }));
+  for (const which of roots) {
+    if (which === "project" && linked) continue;
+    snapshots.push(await snapshotJournal(deps, which, { limit }));
+  }
   return mergeJournalSnapshots(snapshots, limit);
 }
 
 /** One request, one page. The caller turns a thrown error into the failure document. */
-async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
+async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
   const path = url.pathname;
   if (path === "/404.html") return { status: 200, type: HTML, body: notFoundPage("served") };
   const session = siteSession(deps, scope);
@@ -1285,7 +1301,8 @@ async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): 
     case "/installed.html":
       return { status: 200, type: HTML, body: installedPage(session.rows(), { mode: "served", home: deps.home }) };
     case "/doctor.html": {
-      const skipped = scope !== "user" && projectNotVerified(deps, readLock(lockPath(deps, "project"))) !== null ? statePath(deps, "project") : undefined;
+      const projectLinked = projectStateLink(deps) !== null;
+      const skipped = scope !== "user" && projectNotVerified(deps, projectLinked ? null : readLock(lockPath(deps, "project"))) !== null ? statePath(deps, "project") : undefined;
       return { status: 200, type: HTML, body: doctorPage(session.rows(), { mode: "served", ...(skipped ? { skipped } : {}) }) };
     }
     case "/catalog.html": {
@@ -1295,6 +1312,14 @@ async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): 
     default:
       return { status: 404, type: HTML, body: notFoundPage("served") };
   }
+}
+
+/** A linked project state is skipped by every route; an HTML page names the link once. */
+async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
+  const response = await respondRoutes(deps, url, scope);
+  const link = scope === "user" ? null : projectStateLink(deps);
+  if (link === null || response.type !== HTML) return response;
+  return { ...response, body: withNotice(response.body, `Project state skipped: ${link} is a link.`) };
 }
 
 /** The console answers loopback only: a rebound `Host` is refused before any state is read. */

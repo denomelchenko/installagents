@@ -367,8 +367,8 @@ one `a/<name>.html` per entry, `404.html`) plus `llms.txt`, `catalog.json`, `sit
 the per-artifact JSON data and `.export-manifest.json`. `journal.html` and `journal.jsonl` are written
 only when `--include-journal` is passed; without the flag the Journal nav link and the artifact card
 History are omitted too. An address no page matches is not a crash and not a redirect: it is answered by the 404
-document of section 10.3.4.
-
+document of section 10.3.4. In the served console a project `.installagents` directory that is a link
+is skipped rather than read through, and each served HTML page names it with `Project state skipped: {path} is a link.`
 
 ### 8.1 Overview (`index.html`, served at `/`)
 

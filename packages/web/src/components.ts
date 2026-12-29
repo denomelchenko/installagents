@@ -389,6 +389,18 @@ ${dataValue("Apache-2.0")}
 }
 
 /**
+ * Insert a notice directly after the opening main landmark layout() emits. The notice component
+ * escapes the sentence itself, and a document without the marker is returned unchanged.
+ */
+export function withNotice(html: string, sentence: string): string {
+  const marker = `<main id="content" tabindex="-1">\n`;
+  const at = html.indexOf(marker);
+  if (at === -1) return html;
+  const block = `<div class="wrap">\n<div class="notice notice--missing">\n<p class="notice__line"><span>${esc(sentence)}</span></p>\n</div>\n</div>\n`;
+  return html.slice(0, at + marker.length) + block + html.slice(at + marker.length);
+}
+
+/**
  * The page header: one h1, plus the caption line in a paragraph when no table carries it.
  * A caption is always rendered, as the table's `<caption>` or as this line, never dropped.
  */

@@ -4,7 +4,7 @@ import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type McpServer, type Metadata } from "../../core/src/manifest.js";
-import { canonicalPath, stateRoot, type Surface } from "../../core/src/state.js";
+import { canonicalPath, projectStateLink, stateRoot, type Surface } from "../../core/src/state.js";
 import { canonical, launchEntry, recordedSource, runOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
@@ -100,7 +100,10 @@ export function createHubTools(deps: HubDeps) {
   // Both roots are read, default and explicit scope alike: a project install is installed, and a
   // matrix built from the home lock alone hid it from every tool (finding 6).
   const entries = (scope: Scope | "all" = "all"): LockEntry[] =>
-    mergeEntries({ user: readLock(join(stateDir("user"), "lock.json")), project: readLock(join(stateDir("project"), "lock.json")) }, scope);
+    mergeEntries({
+      user: readLock(join(stateDir("user"), "lock.json")),
+      project: projectStateLink(surface) ? null : readLock(join(stateDir("project"), "lock.json")),
+    }, scope);
   /**
    * The entries a name has, one per physical root: with `home === projectRoot` both scopes read one
    * lock file, and a second copy of the entry would ask a second door — and drive a second write —
@@ -138,6 +141,7 @@ export function createHubTools(deps: HubDeps) {
   const physicalRoots = (): Scope[] => {
     const seen = new Set<string>();
     return scopes("all").filter((s) => {
+      if (s === "project" && projectStateLink(surface)) return false;
       const physical = canonicalPath(stateDir(s));
       if (seen.has(physical)) return false;
       seen.add(physical);
@@ -149,6 +153,7 @@ export function createHubTools(deps: HubDeps) {
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {
+      if (which === "project" && projectStateLink(surface)) continue;
       const meta = readMeta(join(stateDir(which), "store"), digest);
       if (meta) return meta;
     }

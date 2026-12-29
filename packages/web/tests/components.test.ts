@@ -20,6 +20,7 @@ import {
   repairTable,
   sanitizeExportText,
   section,
+  withNotice,
   type Depth,
   type LayoutOptions,
 } from "../src/components.js";
@@ -282,6 +283,28 @@ describe("components", () => {
   });
 
   // The two call sites the depth refactor touched: both take a depth, and both must honour it.
+  it("puts the skipped-project notice inside main, escaped and once", () => {
+    const page = shell({ mode: "served" });
+    const sentence = "Project state skipped: /tmp/<proj>/.installagents is a link.";
+    const html = withNotice(page, sentence);
+    const mainStart = html.indexOf('<main id="content" tabindex="-1">\n');
+    const mainEnd = html.indexOf("</main>");
+    const noticeAt = html.indexOf("Project state skipped");
+    expect(mainStart).toBeGreaterThanOrEqual(0);
+    expect(noticeAt).toBeGreaterThan(mainStart);
+    expect(noticeAt).toBeLessThan(mainEnd);
+    expect(html).toContain("Project state skipped: /tmp/&lt;proj&gt;/.installagents is a link.");
+    expect(html).not.toContain("<proj>");
+    expect(html.split("Project state skipped").length - 1).toBe(1);
+    const expected = `<div class="wrap">\n<div class="notice notice--missing">\n<p class="notice__line"><span>Project state skipped: /tmp/&lt;proj&gt;/.installagents is a link.</span></p>\n</div>\n</div>\n`;
+    const at = html.indexOf('<div class="wrap">', mainStart);
+    const block = html.slice(at, at + expected.length);
+    expect(block).toBe(expected);
+    expect(block).toContain("Project state skipped: /tmp/&lt;proj&gt;/.installagents is a link.");
+    expect(block).not.toContain("<a ");
+    expect(block).not.toContain("badge");
+  });
+
   it("renders a catalog row and a notice at the depth they are given", () => {
     const trust = { format: { ok: true, evidence: "e" } };
     for (const depth of ["root", "child"] as const) {

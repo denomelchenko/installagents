@@ -3836,3 +3836,105 @@ describe("verify with an untrusted project state (D-249)", () => {
     expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);
   });
 });
+
+describe("a project state link is never followed (CLI)", () => {
+  const REFUSAL = "is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents";
+  const plantedLock = (name: string) => JSON.stringify({
+    version: 1,
+    entries: [{ name, kind: "skill", source: "local", ref: "/nowhere", digest: "a".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }],
+  });
+  const victimOf = (entryName = "planted-entry") => {
+    const victim = mkdtempSync(join(tmpdir(), "victim-"));
+    writeFileSync(join(victim, "sentinel.txt"), "sentinel");
+    writeFileSync(join(victim, "lock.json"), plantedLock(entryName));
+    writeFileSync(join(victim, "state.json"), JSON.stringify({ version: 1, records: [] }) + "\n");
+    writeFileSync(join(victim, "journal.jsonl"), "");
+    mkdirSync(join(victim, "store"));
+    chmodSync(victim, 0o755);
+    return victim;
+  };
+  const snapshot = (dir: string) => {
+    const stats = lstatSync(dir);
+    const files = readdirSync(dir).sort().map((name) => {
+      const path = join(dir, name);
+      const info = lstatSync(path);
+      return { name, mode: info.mode & 0o7777, kind: info.isDirectory() ? "dir" : "file", bytes: info.isFile() ? readFileSync(path).toString("base64") : "" };
+    });
+    return { mode: stats.mode & 0o7777, files };
+  };
+  const writeVerbs = (w: World, name: string) => [
+    ["install", w.skill, "--target", "codex", "--project", "--confirm"],
+    ["update", name, "--project", "--confirm"],
+    ["remove", name, "--project", "--confirm"],
+    ["repair", name, "--project", "--confirm"],
+    ["prune", "--project", "--confirm"],
+    ["unlock", "--project"],
+  ];
+
+  it("refuses every project write verb when .installagents links to a victim, leaving its bytes and mode alone", async () => {
+    const w = world();
+    const victim = victimOf();
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    const before = snapshot(victim);
+    for (const argv of writeVerbs(w, "demo")) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n"), argv.join(" ")).toContain(REFUSAL);
+    }
+    expect(snapshot(victim)).toEqual(before);
+    expect(lstatSync(join(w.projectRoot, ".installagents")).isSymbolicLink()).toBe(true);
+  });
+
+  it.each(["lock.json", "state.json", "journal.jsonl", "store"])("refuses every project write verb when %s is linked individually", async (name) => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const victim = victimOf();
+    const pstate = join(w.projectRoot, ".installagents");
+    rmSync(join(pstate, name), { recursive: true, force: true });
+    symlinkSync(join(victim, name), join(pstate, name));
+    const before = snapshot(victim);
+    for (const argv of writeVerbs(w, w.name)) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n"), argv.join(" ")).toContain(REFUSAL);
+    }
+    expect(snapshot(victim)).toEqual(before);
+  });
+
+  it("list, verify and doctor print skipped and not the planted entry", async () => {
+    const w = world();
+    const victim = victimOf("planted-entry");
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    for (const argv of [["list"], ["verify"], ["doctor"]]) {
+      w.lines = [];
+      await runCli(argv, deps(w));
+      const out = w.lines.join("\n");
+      expect(out, argv.join(" ")).toContain("skipped");
+      expect(out, argv.join(" ")).not.toContain("planted-entry");
+    }
+  });
+
+  it("runs user-scope verbs from a project whose .installagents links to a victim", async () => {
+    const w = world();
+    const victim = victimOf();
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    const before = snapshot(victim);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--scope", "user"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["remove", w.name, "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "user", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(snapshot(victim)).toEqual(before);
+  });
+
+  it("installs at --project through a dangling link to ~/.installagents", async () => {
+    const w = world();
+    symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+});

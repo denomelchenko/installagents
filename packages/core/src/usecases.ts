@@ -11,7 +11,7 @@ import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, 
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
+import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, projectStateLink, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
  * MCP server assembling argv for the CLI (`D-9`, 2026-12-09: a core API at this file, no new tree).
@@ -69,9 +69,10 @@ function restoreBackup(backup: string, dest: string, mode: number | null): void 
 
 /** Both roots, read and not yet refused: a caller that has its own refusal keeps it. */
 export function readRoots(surface: Surface): Roots {
+  const linked = projectStateLink(surface);
   return {
-    locks: { user: readLock(lockPath(surface, "user")), project: readLock(lockPath(surface, "project")) },
-    states: { user: readState(statePath(surface, "user")), project: readState(statePath(surface, "project")) },
+    locks: { user: readLock(lockPath(surface, "user")), project: linked ? null : readLock(lockPath(surface, "project")) },
+    states: { user: readState(statePath(surface, "user")), project: linked ? null : readState(statePath(surface, "project")) },
   };
 }
 
@@ -114,6 +115,10 @@ export function list(
 ): { code: number; lines: string[]; data: MatrixRow[] } {
   const rows = matrixRows(adapterList, surface, roots, scope);
   const lines = rows.map((r) => `${r.origin === "hub" ? "\u2022" : " "} ${r.name}\t${r.harness}\t${r.state}`);
+  if (scope !== "user" && projectStateLink(surface)) {
+    const line = projectNotVerified(surface, roots.locks.project);
+    if (line !== null) lines.push(line);
+  }
   return { code: EXIT.clean, lines, data: rows };
 }
 
@@ -216,7 +221,13 @@ export function diagnose(
   const unreplayable = new Set<string>();   // D-153/D-175: `<scope>:<name>` of entries the store cannot replay (server manifest, skill tree)
   const older = new Map<string, string>();   // D-228: `<scope>:<name>` of an install whose record counts a Python cache, with its way out
   let writerSeen = false;
+  const linkedProject = scopes.includes("project") && projectStateLink(surface) !== null;
+  if (linkedProject) {
+    const line = projectNotVerified(surface, roots.locks.project);
+    if (line !== null) note(line);
+  }
   for (const which of scopes) {
+    if (linkedProject && which === "project") continue;
     const path = WRITER(lockPath(surface, which));
     const breakPath = unlockBreakPath(lockPath(surface, which));
     if (existsSync(breakPath)) note(`unlock break: ${breakPath} - an unlock may be running or was interrupted; if no unlock is running, inspect and remove it by hand, then retry`);
@@ -238,6 +249,7 @@ export function diagnose(
   }
   if (!writerSeen) lines.push("writer lock: none");
   for (const which of scopes) {
+    if (linkedProject && which === "project") continue;
     const dir = stateRoot(surface, which);
     let names: string[];
     try { names = readdirSync(dir); } catch { continue; }
@@ -249,6 +261,7 @@ export function diagnose(
   // A pending transaction is authenticated state; its tracked slots are not orphans until it is gone.
   const trackedSlots = new Set<string>();
   for (const which of scopes) {
+    if (linkedProject && which === "project") continue;
     if (stateErrors[which]) note(`state (${which}): ${stateErrors[which]}`);
     const pending = trustedStates[which]?.pending;
     if (!pending) continue;
@@ -288,6 +301,7 @@ export function diagnose(
     modeNote(`${label}: mode 0${(mode & 0o777).toString(8)} is wider than 0${limit.toString(8)}; chmod ${limit.toString(8)} ${path}`);
   };
   for (const which of scopes) {
+    if (linkedProject && which === "project") continue;
     for (const [label, path] of [["lock", lockPath(surface, which)], ["state", statePath(surface, which)]] as const) {
       wider(`${label} (${which})`, path, 0o600, "file");
     }
@@ -364,6 +378,7 @@ export function diagnose(
     }
     const seenStores = new Set<string>();
     for (const which of scopes) {
+      if (linkedProject && which === "project") continue;
       const root = stateRoot(surface, which);
       const key = canonicalPath(root);
       if (seenStores.has(key)) continue;
@@ -458,6 +473,7 @@ export function diagnose(
   // A killed install leaves a temporary sibling, an uncommitted intent and no lock entry, so nothing
   // else in this verb can reach it: `ownership` calls those bytes foreign.
   const liveWriters = new Set(scopes.filter((which) => {
+    if (linkedProject && which === "project") return false;
     const path = WRITER(lockPath(surface, which));
     return existsSync(path) && holderAlive(path);
   }));
@@ -972,6 +988,7 @@ export async function recoverPendingUnderLock(
  * left half done. Takes the writer lock only when a record is pending; true when it recovered one.
  */
 export async function recoverBeforeRead(adapterList: readonly Adapter[], surface: Surface, scope: Scope): Promise<boolean> {
+  if (scope === "project" && projectStateLink(surface)) readTrustedState(surface, scope);
   if (!existsSync(resolveAuthIdentity(surface, scope).stateRoot)) return false;
   if (!readTrustedState(surface, scope).state.pending) return false;
   // False again when a live writer finished the record while this call waited for the lock.

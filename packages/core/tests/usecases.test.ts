@@ -3888,3 +3888,149 @@ describe("case-only name collision refusal", () => {
     expect(answer.lines.join("\n")).toContain("not ours: foo");
   });
 });
+
+describe("a project state link is never followed", () => {
+  const REFUSAL = "is a link and the hub does not follow a project's state link; remove it, or link .installagents to ~/.installagents";
+  const plantedLock = (name: string) => JSON.stringify({
+    version: 1,
+    entries: [{ name, kind: "skill", source: "local", ref: "/nowhere", digest: "a".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }],
+  });
+  const victimOf = (w: ReturnType<typeof world>, entryName = "planted-entry") => {
+    const victim = join(dirname(w.home), "victim");
+    mkdirSync(victim, { recursive: true });
+    writeFileSync(join(victim, "sentinel.txt"), "sentinel");
+    writeFileSync(join(victim, "lock.json"), plantedLock(entryName));
+    chmodSync(victim, 0o755);
+    return victim;
+  };
+  const snapshot = (dir: string) => {
+    const stats = lstatSync(dir);
+    const files = readdirSync(dir).sort().map((name) => {
+      const path = join(dir, name);
+      const info = lstatSync(path);
+      return { name, mode: info.mode & 0o7777, kind: info.isDirectory() ? "dir" : "file", bytes: info.isFile() ? readFileSync(path).toString("base64") : "" };
+    });
+    return { mode: stats.mode & 0o7777, files };
+  };
+  const serverDir = (w: ReturnType<typeof world>) => {
+    const dir = join(dirname(w.skill), "srv");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: dir }, digest: "a".repeat(64), server: { command: "node" } }));
+    return dir;
+  };
+  const projectSurface = (w: ReturnType<typeof world>) => {
+    mkdirSync(w.projectRoot, { recursive: true });
+    return { home: w.home, projectRoot: w.projectRoot };
+  };
+  const writeAnswers = async (w: ReturnType<typeof world>, surface: { home: string; projectRoot: string }) => {
+    const dir = serverDir(w);
+    return [
+      await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false }),
+      await installServer(adapters, surface, "project", { name: "srv", dir, server: { command: "node" }, targets: ["cursor"], approved: true, force: false }),
+      await updateArtifact(adapters, surface, "project", { name: "demo", approved: true }),
+      await remove(adapters, surface, "project", { name: "demo", approved: true, force: false }),
+      await repair(adapters, surface, "project", { name: "demo", approved: true, force: false }),
+    ];
+  };
+
+  it("refuses every project writer when .installagents links to a victim, leaving its bytes and mode alone", async () => {
+    const w = world();
+    const surface = projectSurface(w);
+    const victim = victimOf(w);
+    symlinkSync(victim, join(w.projectRoot, ".installagents"));
+    const before = snapshot(victim);
+    for (const answer of await writeAnswers(w, surface)) {
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(answer.lines.join("\n")).toContain(REFUSAL);
+    }
+    expect(snapshot(victim)).toEqual(before);
+    expect(lstatSync(join(w.projectRoot, ".installagents")).isSymbolicLink()).toBe(true);
+  });
+
+  it.each(["lock.json", "state.json", "journal.jsonl", "store"])("refuses every project writer when %s is linked individually", async (name) => {
+    const w = world();
+    const surface = projectSurface(w);
+    const victim = victimOf(w);
+    const installed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const pstate = join(w.projectRoot, ".installagents");
+    rmSync(join(pstate, name), { recursive: true, force: true });
+    symlinkSync(join(victim, name), join(pstate, name));
+    const before = snapshot(victim);
+    for (const answer of await writeAnswers(w, surface)) {
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(answer.lines.join("\n")).toContain(REFUSAL);
+    }
+    expect(snapshot(victim)).toEqual(before);
+  });
+
+  it("list, verify and diagnose skip a linked project state without printing the planted entry, and user scope still works", async () => {
+    const w = world();
+    const surface = projectSurface(w);
+    const victim = victimOf(w, "planted-entry");
+    const installed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const pstate = join(w.projectRoot, ".installagents");
+    rmSync(pstate, { recursive: true, force: true });
+    symlinkSync(victim, pstate);
+    writeFileSync(join(victim, "orphan.tmp"), "x");
+    writeFileSync(join(victim, "lock.json.writer"), "999999");
+    const roots = readRoots(surface);
+    expect(roots.locks.project).toBeNull();
+    expect(roots.states.project).toBeNull();
+    const listed = list(adapters, surface, roots, "all");
+    const verified = verify(adapters, surface, roots, "all");
+    const doctor = diagnose(adapters, surface, roots, "all");
+    for (const answer of [listed, verified, doctor]) {
+      const text = answer.lines.join("\n");
+      expect(text).toContain("was skipped");
+      expect(text).toContain(REFUSAL);
+      expect(text).not.toContain("planted-entry");
+    }
+    const doctorText = doctor.lines.join("\n");
+    expect(doctorText).not.toContain("orphan.tmp");
+    expect(doctorText).not.toContain("lock.json.writer");
+    expect(doctorText).not.toContain(victim);
+
+    const userInstalled = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(userInstalled.code, userInstalled.lines.join("\n")).toBe(EXIT.clean);
+    const userRoots = readRoots(surface);
+    expect(verify(adapters, surface, userRoots, "user").code).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("allows a project whose .installagents links to ~/.installagents, dangling or not", async () => {
+    const w = world();
+    const surface = projectSurface(w);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+    const first = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
+    expect(readTrustedState(surface, "project").identity.shared).toBe(true);
+    const other = join(dirname(w.skill), "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const second = await installArtifact(adapters, surface, "project", { dir: other, name: "other", targets: ["cursor"], approved: true, force: false });
+    expect(second.code, second.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("installs, verifies and removes through a symlinked project parent in both directions", async () => {
+    const w = world();
+    const base = dirname(w.home);
+    const real = join(base, "real-project");
+    mkdirSync(real, { recursive: true });
+    const link = join(base, "project-link");
+    symlinkSync(real, link);
+    const realSurface = { home: w.home, projectRoot: real };
+    const linkSurface = { home: w.home, projectRoot: link };
+    const request = { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false };
+    expect((await installArtifact(adapters, realSurface, "project", request)).code).toBe(EXIT.clean);
+    expect(verify(adapters, linkSurface, readRoots(linkSurface), "project").code).toBe(EXIT.clean);
+    expect((await remove(adapters, linkSurface, "project", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, linkSurface, "project", request)).code).toBe(EXIT.clean);
+    expect(verify(adapters, realSurface, readRoots(realSurface), "project").code).toBe(EXIT.clean);
+    expect((await remove(adapters, realSurface, "project", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
+  });
+});
