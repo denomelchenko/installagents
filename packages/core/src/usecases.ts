@@ -483,7 +483,7 @@ export function diagnose(
       } catch { return false; }
     }
     if (!r.path) return true;
-    if (repointedDestination(trustedStates[scope], r.name, [r.path])) return false;
+    if (repointedDestination(trustedStates[scope], r.name, [r.path])?.present) return false;
     const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
     if (!digest) return true;
     if (scope === "project") {
@@ -1088,21 +1088,24 @@ function canonicalTarget(path: string): string {
 }
 
 /**
- * D-241: the first of `dests` that holds something and leads where the hub never wrote `name`, or null.
+ * D-241: the first of `dests` that leads where the hub never wrote `name`, or null; one that holds something wins over one that does not.
  * A record from an older build says nothing about where it wrote, so it alone never refuses (D-47).
  */
-function repointedDestination(state: UserState | null, name: string, dests: readonly string[]): { dest: string; was: string; now: string } | null {
+function repointedDestination(state: UserState | null, name: string, dests: readonly string[]): { dest: string; was: string; now: string; present: boolean } | null {
   const written = (state?.records ?? []).filter((r) => r.state === "committed" && basename(r.target) === name);
   const known = written.filter((r) => r.real !== undefined);
   if (!known.length) return null;
   const places = new Set(written.map((r) => r.real ?? canonicalTarget(r.target)));
+  let absent: { dest: string; was: string; now: string; present: boolean } | null = null;
   for (const dest of dests) {
     const now = canonicalTarget(dest);
-    if (!pathPresent(dest) || places.has(now)) continue;
+    if (places.has(now)) continue;
     const was = (known.find((r) => r.target === dest) ?? known[0]!).real!;
-    return { dest, was: dirname(was), now: dirname(now) };
+    const at = { dest, was: dirname(was), now: dirname(now) };
+    if (pathPresent(dest)) return { ...at, present: true };
+    absent ??= { ...at, present: false };
   }
-  return null;
+  return absent;
 }
 
 /** Every destination the harnesses `ids` name for `name`, before shared ones are written once. */
@@ -1116,6 +1119,10 @@ function repointedLine(at: { dest: string; was: string; now: string }, verb: str
   return force
     ? `replacing at a moved destination: ${what}`
     : `refused: ${what}; nothing was changed. Point the link back to ${at.was}, or, if you moved it, run ${verb} with --force on the command line (a tool call has no force)`;
+}
+
+function vacatedLine(at: { dest: string; was: string }): string {
+  return `note: ${at.dest} no longer leads into ${at.was}, where the hub wrote it; nothing is there to replace`;
 }
 
 function missingParentDirs(targets: readonly string[], surface: Surface, scope: Scope): { path: string; created: boolean }[] {
@@ -1946,8 +1953,9 @@ export async function installArtifact(
           refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
           // Only harnesses already recorded: adding one is not a moved destination.
           const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, targets.filter((id) => previous?.targets.includes(id))));
-          if (repointed && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, repointedLine(repointed, verb, false)] });
-          if (repointed) lines.push(repointedLine(repointed, verb, true));
+          if (repointed?.present && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, repointedLine(repointed, verb, false)] });
+          if (repointed?.present) lines.push(repointedLine(repointed, verb, true));
+          else if (repointed) lines.push(vacatedLine(repointed));
           const installing = new Set(files.map((f) => f.path));
           const managedProject = scope === "project" && requiresClaims(surface, scope);
           const blocked = findBlockingDest(writes.map((w) => ({ dest: w.dest, id: w.id })), current, state, digest, force, installing, !managedProject);
@@ -2553,7 +2561,7 @@ export function resolveRemoveTargets(
   }
   if (!narrowed.length) return { ok: false, lines: missing };
   const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, narrowed));
-  if (repointed && !force) return { ok: false, lines: [repointedLine(repointed, "remove", false)] };
+  if (repointed?.present && !force) return { ok: false, lines: [repointedLine(repointed, "remove", false)] };
   // Every destination is validated before the first delete, so a refused name cannot leave a
   // half-removal behind.
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
@@ -2620,7 +2628,7 @@ export function resolveRemoveTargets(
   if (!effective.length) {
     return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
   }
-  const lines: string[] = repointed ? [repointedLine(repointed, "remove", true)] : [];
+  const lines: string[] = repointed ? [repointed.present ? repointedLine(repointed, "remove", true) : vacatedLine(repointed)] : [];
   // C2.1: remove takes back what the hub wrote. A destination holding only files the artifact never
   // named is the person's now, and deleting it would take their work with no undo.
   const removingByDigest = (() => {
@@ -2997,8 +3005,9 @@ async function repairRecovered(
   }
   const managedProject = scope === "project" && requiresClaims(surface, scope);
   const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, entry.targets));
-  if (repointed && !force) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
-  if (repointed) lines.push(repointedLine(repointed, "repair", true));
+  if (repointed?.present && !force) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
+  if (repointed?.present) lines.push(repointedLine(repointed, "repair", true));
+  else if (repointed) lines.push(vacatedLine(repointed));
   for (const { dest } of destinations) {
     const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
     if (managedProject) {

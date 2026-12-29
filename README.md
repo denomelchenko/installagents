@@ -213,8 +213,9 @@ A user-scope skill write also checks where its destination leads. The signed use
 real directory of each skill it wrote. When a link on the way (`~/.claude/skills`, say) has since been
 pointed elsewhere and something is there, `remove`, `update`, `repair` and `install` refuse and name
 both directories. Point the link back, or, if you moved the directory yourself, rerun the command with
-`--force`, which replaces or deletes what is there now; a tool call has no `--force`. An install made
-by an earlier build carries no such record and is not checked.
+`--force`, which replaces or deletes what is there now; a tool call has no `--force`. With nothing at
+the destination there, the write goes on and prints the old directory. An install made by an earlier
+build carries no such record and is not checked.
 
 A scope that an earlier build locked with `the pending transaction is untrusted (duplicate entry target)`
 (two harness skill directories linked to one) stays locked: every write in that scope exits `5`,

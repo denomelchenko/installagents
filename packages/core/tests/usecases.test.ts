@@ -3281,6 +3281,22 @@ describe("a repointed skill root (D-241)", () => {
     expect(answer.lines.join("\n")).toContain("replacing at a moved destination");
   });
 
+  it.each(["remove", "repair", "update", "install"])("goes on and prints the old directory when the link holds nothing: %s", async (verb) => {
+    const t = await repointed(["claude-code"]);
+    const empty = join(t.w.home, "empty");
+    mkdirSync(empty);
+    t.repoint(empty);
+    if (verb === "update") writeFileSync(join(t.w.skill, "SKILL.md"), "# demo v2");
+    const answer =
+      verb === "remove" ? await remove(adapters, t.surface, "user", removal)
+      : verb === "repair" ? await repair(adapters, t.surface, "user", removal)
+      : verb === "update" ? await updateArtifact(adapters, t.surface, "user", { name: "demo", approved: true })
+      : await installArtifact(adapters, t.surface, "user", t.request);
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain(`no longer leads into ${canonicalPath(t.mine)}`);
+    expect(t.foreign()).toBe("MINE");
+  });
+
   it.each(["the directory deleted", "the link deleted", "the link pointed back", "a file edited"])("remove is not refused with %s", async (change) => {
     const t = await repointed(["claude-code"]);
     if (change === "the directory deleted") rmSync(t.mine, { recursive: true });
