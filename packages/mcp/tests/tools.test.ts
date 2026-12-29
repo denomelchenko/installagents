@@ -649,6 +649,24 @@ describe("mcp tools", () => {
     expect(formatOsApprovalText(os.requests[0]!)).toContain(join(w.projectRoot, ".agents", "skills", w.name));
   });
 
+  // D-235: the dialog is cut at a fixed length; this asserts on the text after the cut.
+  it.each([
+    ["two roots", ["user", "project"] as const, "claude-code"],
+    ["one root, every harness", ["user"] as const, adapters.map((a) => a.id).join(",")],
+  ])("keeps every root and the file names in the cut dialog: %s (D-235)", async (_label, scopes, targets) => {
+    const w = world();
+    for (const scope of scopes) {
+      expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, scope, { dir: w.skill, name: w.name, targets: targets.split(","), approved: true, force: false })).code).toBe(EXIT.clean);
+    }
+    writeFileSync(join(w.skill, "SKILL.md"), "# changed");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_update", { name: w.name });
+    const text = formatOsApprovalText(os.requests[0]!);
+    expect(text).toContain("file names: SKILL.md");
+    for (const scope of scopes) expect(text).toContain(join(scope === "user" ? w.home : w.projectRoot, ".claude", "skills", w.name));
+  });
+
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.

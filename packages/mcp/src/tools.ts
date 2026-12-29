@@ -544,19 +544,27 @@ export function createHubTools(deps: HubDeps) {
         const roots = moving.map((m) => ({ m, detail: osRequestForPlan(m.plan, m.update, recordedSource(found.find((f) => f.scope === m.scope)!.entry.ref)).detail ?? [] }));
         // The names go once, last: a long list must not hide a line of either root.
         const isList = (line: string): boolean => /^(executable files|file names): /.test(line);
+        // D-235: the dialog is cut at a fixed length, so nothing is printed twice. A line both roots share
+        // is printed once; paths and digests the combined lines already carry are not repeated per root.
+        const combined = [
+          `targets: ${preview.targets.join(", ") || "none"}`,
+          `destinations: ${preview.destinations.join(", ") || "none"}`,
+          `from: ${from.join(", ") || "absent"}`,
+          `to: ${to.join(", ") || "absent"}`,
+        ];
+        const own = roots.map(({ detail }) => detail.filter((line) => !isList(line) && !/^(destinations|from|to): /.test(line) && !combined.includes(line)));
+        const common = (own[0] ?? []).filter((line) => !line.startsWith("files: ") && own.every((lines) => lines.includes(line)));
         const verdict = await askOs({
           verb: "update", name, scope: osScope, digest: aggregate,
           summary: `update ${moving[0]!.plan.kind} ${name} in ${osScope}`,
           launch: moving.flatMap((m) => (m.server ? [launchEntry(m.server, m.scope)] : [])),
           detail: [
             ...(moving.some((m) => m.plan.recovered) ? [RECOVERED_NOTE] : []),
-            `targets: ${preview.targets.join(", ") || "none"}`,
-            `destinations: ${preview.destinations.join(", ") || "none"}`,
-            `from: ${from.join(", ") || "absent"}`,
-            `to: ${to.join(", ") || "absent"}`,
-            ...roots.flatMap(({ m, detail }) => [
+            ...combined,
+            ...common,
+            ...roots.flatMap(({ m }, index) => [
               `scope ${m.scope}: plan digest ${m.plan.planDigest}`,
-              ...detail.filter((line) => !isList(line)).map((line) => `scope ${m.scope} ${line}`),
+              ...own[index]!.filter((line) => !common.includes(line)).map((line) => `scope ${m.scope} ${line}`),
             ]),
             ...new Set(roots.flatMap((r) => r.detail.filter(isList))),
           ],

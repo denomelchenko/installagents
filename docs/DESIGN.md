@@ -685,7 +685,9 @@ stored grant.
   `hub_repair`), requests one native OS approval at action time. The dialog shows a concise action
   summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
   `from`/`to`, `force`, the number of files and executable files a skill write
-  puts down, replacements and the first names of both. An `mcp_server` also names its launch: the command and
+  puts down, replacements (one line per distinct change, naming every adapter it applies to) and, last,
+  the first names of both; a two-root request prints a line both roots share once. The dialog is cut at
+  1800 characters, so very long paths with many destinations can still cut the names off. An `mcp_server` also names its launch: the command and
   arguments, escaped, and each env key by name; env values never appear, and a launch too long for
   the dialog is refused with its reason. Planning is recovery-first: an interrupted transaction
   already on disk is recovered before the prompt and the preview carries a recovery note. Apart

@@ -249,7 +249,9 @@ Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and
 write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
 approval at action time. The dialog shows a concise action summary and the full plan digest, plus
 bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
-files and executable files a skill write puts down, replacements and the first names of both. For an
+files and executable files a skill write puts down, replacements (one line per distinct change) and,
+last, the first names of both. The dialog is cut at 1800 characters, so very long paths with many
+destinations can still cut the names off. For an
 `mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
 the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
 and the refusal says why.

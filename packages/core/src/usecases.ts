@@ -772,6 +772,20 @@ export const RECOVERED_NOTE = "note: recovered previously interrupted work befor
 
 export type PlanInfo = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
 
+/** D-235: one line per distinct change, naming every adapter it applies to, so copies of a skill do not fill the dialog. */
+function replacementLines(replacements: TransactionPlanInfo["replacements"]): string[] {
+  const changes = new Map<string, string[]>();
+  for (const r of replacements) {
+    const change = `${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"}`;
+    const key = JSON.stringify([r.summary, change]);
+    changes.set(key, [...(changes.get(key) ?? []), r.adapterId]);
+  }
+  return [...changes].map(([key, ids]) => {
+    const [summary, change] = JSON.parse(key) as [string, string];
+    return `replacement: ${summary} (adapter ${[...new Set(ids)].join(", ")}, ${change})`;
+  });
+}
+
 /** A bounded dialog line of names. These lines go last, so a long tree cannot hide any other line. */
 function nameList(label: string, names: readonly string[]): string {
   const shown: string[] = [];
@@ -801,7 +815,7 @@ export function osRequestForPlan(plan: PlanInfo, update?: Decision["update"], ca
       ...(update ? [`from: ${update.from || "absent"}`, `to: ${update.to || "absent"}`] : []),
       `force: ${plan.force}`,
       ...(plan.files?.length ? [`files: ${plan.files.length}, ${plan.executables?.length ?? 0} executable`] : []),
-      ...plan.replacements.map((r) => `replacement: ${r.summary} (adapter ${r.adapterId}, ${r.targetKind}, before ${r.beforeDigest ?? "unhashed"}, after ${r.afterDigest ?? "absent"})`),
+      ...replacementLines(plan.replacements),
       ...(plan.executables?.length ? [nameList("executable files", plan.executables)] : []),
       ...(plan.files?.length ? [nameList("file names", plan.files)] : []),
     ],
