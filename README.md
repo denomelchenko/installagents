@@ -49,8 +49,10 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
   root no longer matches. An all-unchanged update asks no dialog and applies no new changes.
   `hub_repair` replaces nothing that cannot be proven ours and always runs with
   force off.
-- A writing tool never takes scope `all`: writes take one root (`project: true` for project,
-  user otherwise). `hub_verify`, `hub_doctor` and `hub_list` read both roots.
+- A writing tool never takes scope `all`. `hub_install` writes one root (`project: true` for
+  project, user otherwise), and so does `hub_repair` (without `project`, the root that records the
+  name). `hub_remove` and `hub_update` write every root that records the name. On the CLI every write
+  takes one root. `hub_verify`, `hub_doctor` and `hub_list` read both roots.
 
 ## For humans
 
@@ -215,8 +217,11 @@ both directories. Point the link back, or, if you moved the directory yourself, 
 by an earlier build carries no such record and is not checked.
 
 A scope that an earlier build locked with `the pending transaction is untrusted (duplicate entry target)`
-(two harness skill directories linked to one) stays locked: this version no longer creates that state and
-has no command that clears it.
+(two harness skill directories linked to one) stays locked: every write in that scope exits `5`,
+unrelated ones too. This version no longer creates that state and has no command that clears it.
+Deleting that scope's `state.json` by hand lets `install --force` take the skill back, but a server
+installed there before (project or shared root) can then no longer be removed by the hub: delete its
+config entry by hand. `.installagents-tx-*` directories stay in the skills directory.
 
 Ownership is per artifact kind:
 
