@@ -38,6 +38,8 @@ export interface StateRecord {
   at: string;
   /** Legacy records may name their kind; only a skill directory is ever recorded here (D1). */
   kind?: "skill";
+  /** D-241: where the destination really was when written. User-private state only, never the lock. */
+  real?: string;
 }
 
 /** One claim-managed mcp_server config entry (project scope, and every server write on a shared root). */
@@ -244,6 +246,7 @@ function validateRecords(records: unknown, bad: (why: string) => Error): void {
     if (r.state !== "intent" && r.state !== "committed") throw bad(`records[${i}].state must be intent or committed`);
     if (!isInstant(r.at)) throw bad(`records[${i}].at must be an ISO 8601 instant`);
     if (Object.hasOwn(r, "kind") && r.kind !== "skill") throw bad(`records[${i}].kind must be skill`);
+    if (Object.hasOwn(r, "real") && !isNormalizedAbsolutePath(r.real)) throw bad(`records[${i}].real must be a normalized absolute path`);
   });
 }
 

@@ -471,6 +471,7 @@ export function diagnose(
       } catch { return false; }
     }
     if (!r.path) return true;
+    if (repointedDestination(trustedStates[scope], r.name, [r.path])) return false;
     const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
     if (!digest) return true;
     if (scope === "project") {
@@ -1058,6 +1059,37 @@ function syncTree(path: string): void {
 /** A destination keeps its leaf name; aliases of its parent resolve to one canonical shared path. */
 function canonicalTarget(path: string): string {
   return join(canonicalPath(dirname(path)), basename(path));
+}
+
+/**
+ * D-241: the first of `dests` that holds something and leads where the hub never wrote `name`, or null.
+ * A record from an older build says nothing about where it wrote, so it alone never refuses (D-47).
+ */
+function repointedDestination(state: UserState | null, name: string, dests: readonly string[]): { dest: string; was: string; now: string } | null {
+  const written = (state?.records ?? []).filter((r) => r.state === "committed" && basename(r.target) === name);
+  const known = written.filter((r) => r.real !== undefined);
+  if (!known.length) return null;
+  const places = new Set(written.map((r) => r.real ?? canonicalTarget(r.target)));
+  for (const dest of dests) {
+    const now = canonicalTarget(dest);
+    if (!pathPresent(dest) || places.has(now)) continue;
+    const was = (known.find((r) => r.target === dest) ?? known[0]!).real!;
+    return { dest, was: dirname(was), now: dirname(now) };
+  }
+  return null;
+}
+
+/** Every destination the harnesses `ids` name for `name`, before shared ones are written once. */
+function skillDests(adapterList: readonly Adapter[], surface: Surface, scope: Scope, name: string, ids: readonly string[]): string[] {
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  return ids.flatMap((id) => adapterList.find((a) => a.id === id)?.targets(scope, opts).map((t) => join(t.base, name)) ?? []);
+}
+
+function repointedLine(at: { dest: string; was: string; now: string }, verb: string, force: boolean): string {
+  const what = `${at.dest} now leads into ${at.now}, not ${at.was} where the hub wrote it`;
+  return force
+    ? `replacing at a moved destination: ${what}`
+    : `refused: ${what}; nothing was changed. Point the link back to ${at.was}, or, if you moved it, run ${verb} with --force on the command line (a tool call has no force)`;
 }
 
 function missingParentDirs(targets: readonly string[], surface: Surface, scope: Scope): { path: string; created: boolean }[] {
@@ -1869,13 +1901,17 @@ export async function installArtifact(
   try {
     return await writeAllowed(answer, async () => {
       try {
-        const result = await transact(adapterList, surface, scope, (state, lock) => {
+        const result = await transact(adapterList, surface, scope, (state, lock, identity) => {
           const current = lock ?? { version: 1, entries: [] };
           const previous = current.entries.find((e) => e.name === name);
           previousDigest = previous?.digest ?? null;
           if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
           if (previous && previous.kind !== "skill") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
           refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
+          // Only harnesses already recorded: adding one is not a moved destination.
+          const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, targets.filter((id) => previous?.targets.includes(id))));
+          if (repointed && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, repointedLine(repointed, verb, false)] });
+          if (repointed) lines.push(repointedLine(repointed, verb, true));
           const installing = new Set(files.map((f) => f.path));
           const managedProject = scope === "project" && requiresClaims(surface, scope);
           const blocked = findBlockingDest(writes.map((w) => ({ dest: w.dest, id: w.id })), current, state, digest, force, installing, !managedProject);
@@ -1900,7 +1936,7 @@ export async function installArtifact(
           const dests = new Set(writes.map((w) => canonicalPath(w.dest)));
           const recordsAfter: StateRecord[] = [
             ...state.records.filter((r) => !(dests.has(canonicalPath(r.target)) && r.state === "committed")),
-            ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const })),
+            ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(w.dest) } : {}) })),
           ];
           return {
             artifactKind: "skill" as const,
@@ -2473,6 +2509,8 @@ export function resolveRemoveTargets(
     throw error;
   }
   if (!narrowed.length) return { ok: false, lines: missing };
+  const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, narrowed));
+  if (repointed && !force) return { ok: false, lines: [repointedLine(repointed, "remove", false)] };
   // Every destination is validated before the first delete, so a refused name cannot leave a
   // half-removal behind.
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string; recordDigest: string | null }[] = [];
@@ -2539,7 +2577,7 @@ export function resolveRemoveTargets(
   if (!effective.length) {
     return { ok: false, lines: ["not ours: " + name + " is not installed for " + wanted.join(", ") + "; none of those harnesses resolves a destination in this scope"] };
   }
-  const lines: string[] = [];
+  const lines: string[] = repointed ? [repointedLine(repointed, "remove", true)] : [];
   // C2.1: remove takes back what the hub wrote. A destination holding only files the artifact never
   // named is the person's now, and deleting it would take their work with no undo.
   const removingByDigest = (() => {
@@ -2905,6 +2943,9 @@ async function repairRecovered(
     throw error;
   }
   const managedProject = scope === "project" && requiresClaims(surface, scope);
+  const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, entry.targets));
+  if (repointed && !force) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
+  if (repointed) lines.push(repointedLine(repointed, "repair", true));
   for (const { dest } of destinations) {
     const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
     if (managedProject) {
@@ -2933,7 +2974,7 @@ async function repairRecovered(
     };
   }
   try {
-    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, (state, currentLock) => {
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, scope, (state, currentLock, identity) => {
       const current = currentLock ?? { version: 1 as const, entries: [] };
       const fresh = current.entries.find((e) => e.name === name);
       if (!fresh || fresh.kind !== "skill" || fresh.digest !== entry.digest) throw new StoreError(`not ours: ${name} changed before repair; rerun the command`);
@@ -2955,7 +2996,7 @@ async function repairRecovered(
       const at = new Date().toISOString();
       const recordsAfter: StateRecord[] = [
         ...state.records.filter((rec) => !(destKeys.has(canonicalTarget(rec.target)) && rec.state === "committed")),
-        ...destinations.map((d) => ({ target: d.dest, digest: entry.digest, state: "committed" as const, at, kind: "skill" as const })),
+        ...destinations.map((d) => ({ target: d.dest, digest: entry.digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(d.dest) } : {}) })),
       ];
       return {
         artifactKind: "skill", force, lockAfter: { version: 1, entries: current.entries },

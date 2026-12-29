@@ -206,6 +206,13 @@ including an explicit `--force`, until the metadata is reset by hand: remove the
 lock is never ownership evidence. Legacy unsigned user state is read as legacy and re-signed on the
 next user write.
 
+A user-scope skill write also checks where its destination leads. The signed user state records the
+real directory of each skill it wrote. When a link on the way (`~/.claude/skills`, say) has since been
+pointed elsewhere and something is there, `remove`, `update`, `repair` and `install` refuse and name
+both directories. Point the link back, or, if you moved the directory yourself, rerun the command with
+`--force`, which replaces or deletes what is there now; a tool call has no `--force`. An install made
+by an earlier build carries no such record and is not checked.
+
 A scope that an earlier build locked with `the pending transaction is untrusted (duplicate entry target)`
 (two harness skill directories linked to one) stays locked: this version no longer creates that state and
 has no command that clears it.

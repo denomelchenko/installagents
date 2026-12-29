@@ -3226,3 +3226,88 @@ describe("a harness directory variable (D-42)", () => {
     expect(existsSync(join(w.home, ".claude", "skills", "demo"))).toBe(false);
   });
 });
+
+describe("a repointed skill root (D-241)", () => {
+  // `~/.claude/skills` is a link; after the install it is pointed at a directory holding someone else's `demo`.
+  const repointed = async (targets: string[], linkTo?: string) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const link = join(w.home, ".claude", "skills");
+    const mine = linkTo ? join(w.home, ".claude", linkTo) : join(w.home, "mine");
+    const other = join(w.home, "other");
+    mkdirSync(join(w.home, ".claude"), { recursive: true });
+    mkdirSync(mine, { recursive: true });
+    mkdirSync(join(other, "demo"), { recursive: true });
+    writeFileSync(join(other, "demo", "SKILL.md"), "MINE");
+    symlinkSync(linkTo ?? mine, link);
+    const request = { dir: w.skill, name: "demo", targets, approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const repoint = (to: string) => { rmSync(link); symlinkSync(to, link); };
+    const foreign = () => readFileSync(join(other, "demo", "SKILL.md"), "utf8");
+    return { w, surface, link, mine, other, request, repoint, foreign };
+  };
+  const removal = { name: "demo", approved: true, force: false };
+
+  it.each([
+    ["claude-code", undefined],
+    ["claude-code,codex", undefined],
+    ["claude-code,codex", "../.agents/skills"],
+    ["codex,claude-code", "../.agents/skills"],
+  ])("refuses every write and keeps the foreign copy: %s, link %s", async (ids, linkTo) => {
+    const t = await repointed(ids.split(","), linkTo);
+    const was = canonicalPath(t.mine);
+    t.repoint(t.other);
+    const refused = async (decision: Promise<{ code: number; lines: string[] }>) => {
+      const answer = await decision;
+      const said = answer.lines.join("\n");
+      expect(answer.code, said).toBe(EXIT.needsHuman);
+      expect(said).toContain(`now leads into ${canonicalPath(t.other)}, not ${was}`);
+      expect(said).toContain("--force");
+      expect(t.foreign()).toBe("MINE");
+    };
+    await refused(remove(adapters, t.surface, "user", removal));
+    await refused(repair(adapters, t.surface, "user", removal));
+    await refused(installArtifact(adapters, t.surface, "user", t.request));
+    writeFileSync(join(t.w.skill, "SKILL.md"), "# demo v2");
+    await refused(updateArtifact(adapters, t.surface, "user", { name: "demo", approved: true }));
+    expect(diagnose(adapters, t.surface, readRoots(t.surface), "user").lines.join("\n")).toContain("run repair demo --confirm --force");
+  });
+
+  it("lets --force through and says which directory it takes from", async () => {
+    const t = await repointed(["claude-code"]);
+    t.repoint(t.other);
+    const answer = await remove(adapters, t.surface, "user", { ...removal, force: true });
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("replacing at a moved destination");
+  });
+
+  it.each(["the directory deleted", "the link deleted", "the link pointed back", "a file edited"])("remove is not refused with %s", async (change) => {
+    const t = await repointed(["claude-code"]);
+    if (change === "the directory deleted") rmSync(t.mine, { recursive: true });
+    if (change === "the link deleted") rmSync(t.link);
+    if (change === "the link pointed back") { t.repoint(t.other); t.repoint(t.mine); }
+    if (change === "a file edited") writeFileSync(join(t.mine, "demo", "SKILL.md"), "edited");
+    const answer = await remove(adapters, t.surface, "user", removal);
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(t.foreign()).toBe("MINE");
+  });
+
+  it("does not refuse a record an older build wrote", async () => {
+    const t = await repointed(["claude-code"]);
+    const state = readTrustedState(t.surface, "user").state;
+    writeTrustedState(t.surface, "user", { ...state, records: state.records.map(({ real: _real, ...r }) => r) });
+    writeFileSync(join(t.other, "demo", "SKILL.md"), "# demo");
+    t.repoint(t.other);
+    const answer = await remove(adapters, t.surface, "user", removal);
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("keeps the real directory in user state only", async () => {
+    const t = await repointed(["claude-code"]);
+    expect(readTrustedState(t.surface, "user").state.records[0]!.real).toBe(join(canonicalPath(t.mine), "demo"));
+    expect(readFileSync(join(t.w.home, ".installagents", "lock.json"), "utf8")).not.toContain("mine");
+    mkdirSync(t.w.projectRoot);
+    expect((await installArtifact(adapters, t.surface, "project", t.request)).code).toBe(EXIT.clean);
+    expect(readTrustedState(t.surface, "project").state.records[0]).not.toHaveProperty("real");
+  });
+});
