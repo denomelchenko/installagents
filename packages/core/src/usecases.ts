@@ -1217,6 +1217,12 @@ function pathMatchesAfter(entry: PendingEntry, info: PathInfo): boolean {
   return info.kind === after.kind && info.digest === after.digest;
 }
 
+/** Whether the file names `name` as a word of its own; a file that cannot be read counts as naming it. */
+function mentions(path: string, name: string): boolean {
+  try { return new RegExp(`(?<![\\w-])${name.replaceAll(".", "\\.")}(?![\\w-])`).test(readFileSync(path, "utf8")); }
+  catch { return true; }
+}
+
 async function settleEntry(entry: PendingEntry): Promise<void> {
   try { return await settleEntryUnsafe(entry); }
   catch (error) {
@@ -1282,6 +1288,10 @@ async function settleEntryUnsafe(entry: PendingEntry): Promise<void> {
   const there = (slot: string | null): boolean => slot !== null && kindOf(slot).present;
   if (entry.targetKind === "config" && (there(entry.stageSlot) || (!beforeAbsent && !there(entry.backupSlot)))
     && !pathMatchesAfter(entry, targetInfo())) return;
+  // D-238: a config that came back after this transaction deleted it, or that appeared before ours was put
+  // there, is the person's. One that names this server may be ours, edited since: that stays a conflict.
+  if (entry.targetKind === "config" && (beforeAbsent || afterAbsent) && there(entry.target) && !pathMatchesAfter(entry, targetInfo())
+    && (afterAbsent || !mentions(entry.target, entry.artifact.name))) return;
 
   if (beforeAbsent) {
     const info = targetInfo();

@@ -11,12 +11,29 @@ import { renderConfigRemoval, renderConfigWrite } from "../src/config.js";
 
 // One destination whose next rename fails, so a rollback can be driven after an earlier cutover.
 const failing = vi.hoisted(() => ({ target: "" }));
+// Runs once, just after the next backup slot is closed: after the config was read, before it is deleted.
+const afterBackup = vi.hoisted(() => ({ run: null as (() => void) | null, fd: -1 }));
+// Runs once, just before the injected rename failure.
+const beforeFailure = vi.hoisted(() => ({ run: null as (() => void) | null }));
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    openSync: (...args: Parameters<typeof fs.openSync>) => {
+      const fd = fs.openSync(...args);
+      if (afterBackup.run && /\.installagents-tx-.*-b\d+$/.test(String(args[0]))) afterBackup.fd = fd;
+      return fd;
+    },
+    closeSync: (fd: number) => {
+      fs.closeSync(fd);
+      if (fd !== afterBackup.fd) return;
+      const run = afterBackup.run!;
+      afterBackup.run = null;
+      afterBackup.fd = -1;
+      run();
+    },
     renameSync: (from: string, to: string) => {
-      if (to === failing.target) { failing.target = ""; throw Object.assign(new Error("injected"), { code: "EIO" }); }
+      if (to === failing.target) { failing.target = ""; beforeFailure.run?.(); beforeFailure.run = null; throw Object.assign(new Error("injected"), { code: "EIO" }); }
       return fs.renameSync(from, to);
     },
   };
@@ -328,6 +345,52 @@ describe("an approval binds this entry, not the whole file (D-39)", () => {
     expect(w.get("claude-code")).toBe(bump(BASE));
     expect(readTrustedState(w.surface, "user").state.pending).toBeUndefined();
     await w.install("files", ["claude-code"]);
+  });
+
+  it("a config that appears during install is kept and nothing stays pending (D-238)", async () => {
+    const w = world();
+    const put = Store.prototype.putTree;
+    const spy = vi.spyOn(Store.prototype, "putTree").mockImplementation(function (this: Store, files) {
+      w.put("claude-code", '{"mine":true,"profiles":[]}\n');
+      return put.call(this, files);
+    });
+    const { dir, server } = w.source("files");
+    const answer = await installServer(adapters, w.surface, "user", { name: "files", dir, server, targets: ["claude-code"], approved: true, force: false });
+    spy.mockRestore();
+    expect(answer.code).not.toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("cannot roll back");
+    expect(w.get("claude-code")).toBe('{"mine":true,"profiles":[]}\n');
+    expect(readTrustedState(w.surface, "user").state.pending).toBeUndefined();
+    await w.install("files", ["claude-code"]);
+  });
+
+  it("a config the transaction wrote, edited before a later failure, stays a conflict (D-238)", async () => {
+    const w = world();
+    const { dir, server } = w.source("files");
+    let mine = "";
+    beforeFailure.run = () => { mine = w.get("claude-code")!.replace("{", '{\n  "mine": true,'); w.put("claude-code", mine); };
+    failing.target = w.file("cursor");
+    const said = await installServer(adapters, w.surface, "user", { name: "files", dir, server, targets: ["claude-code", "cursor"], approved: true, force: false })
+      .then((answer) => answer.lines.join("\n"), (error: Error) => error.message);
+    expect(mine).toContain('"files"');
+    expect(said).toContain("cannot roll back");
+    expect(w.get("claude-code")).toBe(mine);
+    expect(readTrustedState(w.surface, "user").state.pending).toBeDefined();
+  });
+
+  it("a config edited while remove is deleting it is kept and nothing stays pending (D-238)", async () => {
+    const w = world();
+    await w.install("files", ["claude-code"]);
+    const mine = w.get("claude-code")!.replace("{", '{\n  "mine": true,');
+    afterBackup.run = () => w.put("claude-code", mine);
+    const answer = await w.uninstall("files");
+    expect(afterBackup.run).toBeNull();
+    expect(answer.code).not.toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("cannot roll back");
+    expect(w.get("claude-code")).toBe(mine);
+    expect(readTrustedState(w.surface, "user").state.pending).toBeUndefined();
+    expect((await w.uninstall("files")).code).toBe(EXIT.clean);
+    expect(w.get("claude-code")).toContain('"mine": true');
   });
 });
 it.each(["a\n#tok", "a\n[x]", "a\n[x]\n#b", "a\n\n# c"])("removes a TOML entry whose value spans lines: %j", (value) => {
