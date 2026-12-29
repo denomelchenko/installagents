@@ -3835,6 +3835,19 @@ describe("verify with an untrusted project state (D-249)", () => {
     w.lines = [];
     expect(await runCli(["verify", "--scope", "user"], deps(w))).toBe(EXIT.clean);
   });
+
+  it("verify --project exits 5 naming a project lock entry no record covers", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const file = join(w.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(file, "utf8")) as { version: number; entries: Record<string, unknown>[] };
+    lock.entries.push({ name: "mate", kind: "skill", source: "local", ref: "/x", digest: (lock.entries[0] as { digest: string }).digest, licenseSource: "unknown", targets: ["codex"], renderVersion: 1 });
+    writeFileSync(file, JSON.stringify(lock) + "\n");
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(`not verified: mate at ${join(w.projectRoot, ".agents", "skills", "mate")} - the project lock lists it and no record on this machine covers it`);
+    expect(w.lines.join("\n")).not.toContain("ok:");
+  });
 });
 
 describe("a project state link is never followed (CLI)", () => {

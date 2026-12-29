@@ -710,6 +710,20 @@ describe("mcp tools", () => {
     expect(answer.lines.join("\n")).toContain("not verified: the project state at ");
   });
 
+  it("hub_verify names a project lock entry no local record covers", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    const file = join(w.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(file, "utf8")) as { version: number; entries: Record<string, unknown>[] };
+    lock.entries.push({ name: "mate", kind: "skill", source: "local", ref: "/x", digest: (lock.entries[0] as { digest: string }).digest, licenseSource: "unknown", targets: ["codex"], renderVersion: 1 });
+    writeFileSync(file, JSON.stringify(lock) + "\n");
+    const answer = await hub.call("hub_verify", {});
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`not verified: mate at ${join(w.projectRoot, ".agents", "skills", "mate")} - the project lock lists it and no record on this machine covers it`);
+  });
+
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.
@@ -2501,13 +2515,13 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       if (!m) return [];
       return [{ id: m[1]!, cap: Number(m[3]), statedCh: Number(m[4]), statedWd: Number(m[5]), ch: [...m[2]!].length, wd: m[2]!.split(/\s+/).filter(Boolean).length }];
     });
-    expect(rows).toHaveLength(178);
+    expect(rows).toHaveLength(179);
     for (const row of rows) {
       expect(row.statedCh, row.id).toBe(row.ch);
       expect(row.statedWd, row.id).toBe(row.wd);
       expect(row.ch, row.id).toBeLessThanOrEqual(row.cap);
     }
-    expect(copy).toContain("rows 178, rows outside their cap or miscounted: 0");
+    expect(copy).toContain("rows 179, rows outside their cap or miscounted: 0");
   });
 });
 

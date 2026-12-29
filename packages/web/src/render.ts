@@ -471,16 +471,22 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
 export interface DoctorOptions {
   mode?: Mode;
   skipped?: string;
+  notes?: string[];
 }
 
 /**
  * The doctor page, served only: the one page whose subject is a fault, and deliberately the calmest
  * page in the set. A healthy row is not rendered, not counted and not named (DESIGN section 8.5).
+ * Unverified project lock entries are named above the table and never filter its rows (ER-22).
  */
 export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string {
   const mode = MODE(opts.mode);
   const bad = rows.filter((r) => failingState(r.state) && !(opts.skipped && r.scope === "project"));
   const caption = "Rows that need repair on this machine.";
+  const notes = opts.notes ?? [];
+  const notesBlock = notes.length
+    ? `${emptyState({ sentence: "Not verified", command: `${COMMANDS.launcher} verify` })}\n${notes.map((line) => `<p class="empty__support">${esc(line)}</p>`).join("\n")}`
+    : null;
   const skipped = opts.skipped
     ? emptyState({
         sentence: "Project state not checked",
@@ -489,14 +495,18 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
         ...(bad.length === 0 ? { link: { href: href("root", "installed.html"), label: "Installed matrix" } } : {}),
       })
     : null;
-  const content = bad.length
-    ? (skipped === null ? "" : `${skipped}\n`) + repairTable(bad, { caption })
-    : (skipped ??
-      emptyState({
-        sentence: "Nothing to repair",
-        support: "Nothing has drifted and nothing is missing.",
-        link: { href: href("root", "installed.html"), label: "Installed matrix" },
-      }));
+  const empty = emptyState({
+    sentence: "Nothing to repair",
+    support: "Nothing has drifted and nothing is missing.",
+    link: { href: href("root", "installed.html"), label: "Installed matrix" },
+  });
+  const content = [
+    skipped,
+    notesBlock,
+    bad.length ? repairTable(bad, { caption }) : (skipped || notesBlock ? null : empty),
+  ]
+    .filter((part): part is string => part !== null)
+    .join("\n");
   const head = bad.length ? pageHeader("Doctor") : pageHeader("Doctor", caption);
   return layout({
     title: "Doctor - installagents",

@@ -141,6 +141,54 @@ export function projectNotVerified(surface: Surface, lock: Lockfile | null, only
 }
 
 /**
+ * Project lock entries no signed project record (skill) or server claim (MCP) covers: one line per
+ * uncovered destination, or per harness for a server. A shared root answers [] (the user state is
+ * the project state); a state error answers [] because projectNotVerified already names it.
+ */
+export function projectUncovered(adapterList: readonly Adapter[], surface: Surface, lock: Lockfile | null, onlyName?: string): string[] {
+  if (!lock || resolveAuthIdentity(surface, "project").shared) return [];
+  let state: UserState;
+  try {
+    state = readTrustedState(surface, "project").state;
+  } catch (error) {
+    if (exitFor(error) !== null) return [];
+    throw error;
+  }
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  const add = (key: string, name: string, dest: string): void => {
+    if (seen.has(key)) return;
+    seen.add(key);
+    lines.push(`not verified: ${name} at ${dest} - the project lock lists it and no record on this machine covers it`);
+  };
+  for (const entry of lock.entries) {
+    if (onlyName !== undefined && entry.name !== onlyName) continue;
+    let resolved = false;
+    for (const id of entry.targets) {
+      const adapter = adapterList.find((a) => a.id === id);
+      if (!adapter) continue;
+      if (entry.kind === "mcp_server") {
+        const site = adapter.config?.("project", opts);
+        if (!site) continue;
+        resolved = true;
+        const covered = state.serverClaims?.some((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site)) ?? false;
+        if (!covered) add(`${entry.name}\u0000${id}`, entry.name, site.file);
+      } else {
+        for (const target of adapter.targets("project", opts)) {
+          const dest = join(target.base, entry.name);
+          resolved = true;
+          const covered = committedAt(state, dest) !== undefined || committedAt(state, canonicalPath(dest)) !== undefined;
+          if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, entry.name, dest);
+        }
+      }
+    }
+    if (!resolved) add(`${entry.name}\u0000`, entry.name, entry.targets.join(", "));
+  }
+  return lines;
+}
+
+/**
  * C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
  * drifted row, so every missing and unreadable line behind it was never printed — a person fixed
  * what they were shown, ran again, and only then learned the rest.
@@ -167,6 +215,10 @@ export function verify(
     const line = projectNotVerified(surface, roots.locks.project, onlyName);
     if (line !== null) {
       lines.push(line);
+      skipped = true;
+    }
+    for (const uncovered of projectUncovered(adapterList, surface, roots.locks.project, onlyName)) {
+      lines.push(uncovered);
       skipped = true;
     }
   }
@@ -225,6 +277,9 @@ export function diagnose(
   if (linkedProject) {
     const line = projectNotVerified(surface, roots.locks.project);
     if (line !== null) note(line);
+  }
+  if (scopes.includes("project")) {
+    for (const line of projectUncovered(adapterList, surface, roots.locks.project)) note(line);
   }
   for (const which of scopes) {
     if (linkedProject && which === "project") continue;

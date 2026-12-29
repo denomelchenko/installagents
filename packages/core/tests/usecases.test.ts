@@ -4034,3 +4034,85 @@ describe("a project state link is never followed", () => {
     expect((await remove(adapters, realSurface, "project", { name: "demo", approved: true, force: false })).code).toBe(EXIT.clean);
   });
 });
+
+describe("project lock entries no local record covers", () => {
+  const surfaceOf = (w: ReturnType<typeof world>) => { mkdirSync(w.projectRoot, { recursive: true }); return { home: w.home, projectRoot: w.projectRoot }; };
+  const writeLock = (projectRoot: string, entries: Record<string, unknown>[]) => {
+    mkdirSync(join(projectRoot, ".installagents"), { recursive: true });
+    writeFileSync(join(projectRoot, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries }) + "\n");
+  };
+  const mate = (digest: string, extra: Record<string, unknown> = {}) => ({
+    name: "mate", kind: "skill", source: "local", ref: "/x", digest, licenseSource: "unknown", targets: ["codex"], renderVersion: 1, ...extra,
+  });
+  const installOwn = (surface: { home: string; projectRoot: string }, w: ReturnType<typeof world>) =>
+    installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+  const ownDigest = (w: ReturnType<typeof world>) => treeDigest(readTree(w.skill));
+
+  it("verify exits 5 naming mate with no copy and with a matching copy; diagnose never says nothing to repair", async () => {
+    for (const withCopy of [false, true]) {
+      const w = world();
+      const surface = surfaceOf(w);
+      const dest = join(w.projectRoot, ".agents", "skills", "mate");
+      let digest = ownDigest(w);
+      if (withCopy) {
+        mkdirSync(dest, { recursive: true });
+        writeFileSync(join(dest, "SKILL.md"), "# mate");
+        digest = treeDigest(readTree(dest));
+      }
+      writeLock(w.projectRoot, [mate(digest)]);
+      expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+      const expected = `not verified: mate at ${dest} - the project lock lists it and no record on this machine covers it`;
+      const answer = verify(adapters, surface, readRoots(surface), "project");
+      expect(answer.code).toBe(EXIT.needsHuman);
+      expect(answer.lines.join("\n")).toContain(expected);
+      expect(answer.lines.join("\n")).not.toContain("ok:");
+      const doctor = diagnose(adapters, surface, readRoots(surface), "project");
+      expect(doctor.lines.join("\n")).toContain(expected);
+      expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
+    }
+  });
+
+  it("fresh clone with no state.json: diagnose and verify name mate and diagnose does not say nothing to repair", () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dest = join(w.projectRoot, ".agents", "skills", "mate");
+    writeLock(w.projectRoot, [mate(ownDigest(w))]);
+    const expected = `not verified: mate at ${dest} - the project lock lists it and no record on this machine covers it`;
+    const doctor = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(doctor.lines.join("\n")).toContain(expected);
+    expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+  });
+
+  it("names a project MCP entry with no claim", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    writeLock(w.projectRoot, [mate("c".repeat(64), { name: "srv", kind: "mcp_server", targets: ["cursor"] })]);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("not verified: srv at ");
+    expect(answer.lines.join("\n")).toContain("the project lock lists it and no record on this machine covers it");
+  });
+
+  it("claude-code and codex through a linked skills dir verify clean, and projectRoot = home answers as before", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot, { recursive: true });
+    mkdirSync(join(w.projectRoot, ".agents", "skills"), { recursive: true });
+    mkdirSync(join(w.projectRoot, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(w.projectRoot, ".claude", "skills"));
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["claude-code", "codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+    // Home as project is a shared root: a lock entry without a project record is not flagged.
+    const sharedWorld = world();
+    const shared = { home: sharedWorld.home, projectRoot: sharedWorld.home };
+    expect((await installArtifact(adapters, shared, "user", { dir: sharedWorld.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const sharedAnswer = verify(adapters, shared, readRoots(shared), "all");
+    expect(sharedAnswer.code, sharedAnswer.lines.join("\n")).toBe(EXIT.clean);
+  });
+});

@@ -610,6 +610,8 @@ reader leaves with a command rather than with alarm.
    rendered at all. The phrase is fixed because a reader, a test and a script all look for it.
    When the project state was skipped, or when `state.json` is missing under a lock with entries,
    the page says `Project state not checked` and names the file, never `Nothing to repair`.
+   When project lock entries have no record on this machine, the page says `Not verified`, names
+   each, keeps the failing rows, and never says `Nothing to repair`.
 5. No action is offered that the page cannot perform: the repair command is text, and there is no
    button, because without a script a button cannot run anything.
 

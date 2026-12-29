@@ -8,7 +8,7 @@ import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, t
 import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, projectStateLink, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
-import { RECOVERED_NOTE, planDigest, projectNotVerified, recoverPendingUnderLock } from "../../core/src/usecases.js";
+import { RECOVERED_NOTE, planDigest, projectNotVerified, projectUncovered, recoverPendingUnderLock } from "../../core/src/usecases.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, withNotice, type Mode, type Trust } from "../../web/src/components.js";
@@ -1302,8 +1302,14 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
       return { status: 200, type: HTML, body: installedPage(session.rows(), { mode: "served", home: deps.home }) };
     case "/doctor.html": {
       const projectLinked = projectStateLink(deps) !== null;
-      const skipped = scope !== "user" && projectNotVerified(deps, projectLinked ? null : readLock(lockPath(deps, "project"))) !== null ? statePath(deps, "project") : undefined;
-      return { status: 200, type: HTML, body: doctorPage(session.rows(), { mode: "served", ...(skipped ? { skipped } : {}) }) };
+      const projectLock = projectLinked ? null : readLock(lockPath(deps, "project"));
+      const skipped = scope !== "user" && projectNotVerified(deps, projectLock) !== null ? statePath(deps, "project") : undefined;
+      const notes = scope !== "user" ? projectUncovered(adapters, deps, projectLock) : [];
+      return {
+        status: 200,
+        type: HTML,
+        body: doctorPage(session.rows(), { mode: "served", ...(skipped ? { skipped } : {}), ...(notes.length ? { notes } : {}) }),
+      };
     }
     case "/catalog.html": {
       const { list, filters, total } = catalogRequest(session.entries(), session.trustFor, url);

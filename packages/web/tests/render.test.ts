@@ -119,6 +119,17 @@ describe("catalogue, doctor and the page functions", () => {
     expect(html).toContain("node dist/cli/src/bin.js verify");
   });
 
+  it("names unverified project entries and never says nothing to repair", () => {
+    const only = doctorPage([], { notes: ["not verified: mate at /p"] });
+    expect(only).toContain("Not verified");
+    expect(only).toContain("mate");
+    expect(only).not.toContain("Nothing to repair");
+    const both = doctorPage([row], { notes: ["not verified: mate at /p"] });
+    expect(both).toContain("demo");
+    expect(both).toContain("Not verified");
+    expect(both).toContain("mate");
+  });
+
   it("leaves out project rows when the project state was skipped", () => {
     const skipped = "/p/.installagents/state.json";
     const projectRow = { ...row, name: "alpha", scope: "project" as const };

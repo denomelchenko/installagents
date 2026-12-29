@@ -355,6 +355,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-19` | Doctor page, skipped project state, empty state literal | `Project state not checked` | 60 | 25 | 4 |
 | `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} is missing or untrusted, so this page says nothing about the project.` | 90 | 76 | 13 |
 | `ER-21` | Served pages, linked project state | `Project state skipped: {path} is a link.` | 80 | 40 | 7 |
+| `ER-22` | Doctor page, unverified entries | `Not verified` | 60 | 12 | 2 |
 
 **Notes for the renderer.**
 
@@ -456,7 +457,7 @@ Each check is mechanical and is meant to run against this file, not to be read.
    node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
    ```
 
-   The last run of it reports `rows 178, rows outside their cap or miscounted: 0`.
+   The last run of it reports `rows 179, rows outside their cap or miscounted: 0`.
 4. **Every control has a name.** The control list in section 12 is complete for the four pages, and each name in it appears as a visible string in the page sections or is one of the three landmarks labelled by `aria-label`.
 5. **No capability that the README and the spec do not state.** Every claim in a string traces to `README.md` or to the spec, and the four claims spec section 10 forbids appear nowhere.
 6. **The banned tokens.** The gate's own pattern runs over this file and over every emitted string, and this file is written so that the pattern finds nothing in it.
