@@ -909,10 +909,10 @@ There is no loading state, and this is a decision rather than an omission.
 5. **Exported.** The exporter writes only complete pages. If any page fails to build, the export
    aborts and the directory is not published; a half-written site is never left behind.
 
-### 10.4 Export ownership, replacement and recovery
+### 10.4 Export ownership and recovery
 
-An export writes to an explicit `--out <dir>`; there is no default destination. The output is refused,
-with or without `--replace`, when it is a symbolic link, a non-directory, or overlaps a hub-private
+An export writes to an explicit `--out <dir>`; there is no default destination. The output is refused
+when it is a symbolic link, a non-directory, or overlaps a hub-private
 root (the user or project state root, keys, exports directory and store) or its parents or children,
 or when it equals or is a parent of the home directory or project root. Refusal creates, moves and
 deletes nothing.
@@ -925,29 +925,25 @@ file, sorted by path and excluding `.export-manifest.json` itself. The entries d
 of the canonical JSON of that sorted array. Both digests travel in the write-ahead marker for the
 staged tree and the desired registry entry.
 
-1. **Without `--replace`.** A new or empty real directory is accepted. An existing non-empty output
-   is owned only when the registry matches the canonical path, the directory still has the recorded
-   device and inode, the no-follow manifest matches its recorded digest and parses with exact keys
-   and consistent `files` and `entries`, the tree has exactly the listed regular files and
-   directories with no extras, missing entries or type changes, and only then are every file size
-   checked and its contents hashed against the manifest and the entries
+1. **One rule for an existing output.** A new or empty real directory is accepted. An existing
+   non-empty output is replaced only when it is owned: the registry matches the canonical path, the
+   directory still has the recorded device and inode, the no-follow manifest matches its recorded
+   digest and parses with exact keys and consistent `files` and `entries`, the tree has exactly the
+   listed regular files and directories with no extras, missing entries or type changes, and only
+   then are every file size checked and its contents hashed against the manifest and the entries
    digest checked against the registry. Anything else, including an edited file, changed inode,
    forged or incomplete manifest, and a legacy or unregistered export, is foreign and refused
-   without reading its contents. A legacy export needs `--replace`.
-2. **With `--replace`.** For every existing non-empty output, owned or foreign or unregistered, the
-   preview states exactly
-   `the existing tree will be moved wholesale to backup and replaced; contents not enumerated`.
-   No extras list or verified-manifest claim is shown, and planning does not enumerate, traverse,
-   read, hash or size the old tree. The old tree is moved wholesale to a sibling backup and replaced
-   by the verified stage; any failure or recovery conflict keeps the marker and its evidence.
-3. **Nested outputs.** Missing parents are created privately one at a time under the nearest
+   without reading its contents. A legacy export is refused; move it aside or choose another --out.
+   The old tree is moved wholesale to a sibling backup and replaced by the verified stage; any
+   failure or recovery conflict keeps the marker and its evidence.
+2. **Nested outputs.** Missing parents are created privately one at a time under the nearest
    existing canonical ancestor and recorded in the marker. The marker is written before any parent
    or stage exists; each parent starts `created:false` and becomes `created:true` only after its
    mkdir succeeds. A kill between those two steps leaves a conservative empty `created:false`
    orphan that recovery deliberately does not remove. Only `created:true` empty directories are
    removed on rollback or recovery. Successful publication keeps the created parents and applies
    public modes; the old root's mode is preserved when an output is replaced.
-4. **Recovery before snapshot.** Export recovers authenticated pending project transactions under
+3. **Recovery before snapshot.** Export recovers authenticated pending project transactions under
    the project writer lock when a project state root exists, takes the project snapshot, then holds
    the user writer lock for the rest: user recovery, snapshot, marker, stage build, swap, registry,
    backup cleanup and marker deletion. The user writer lock is held for the entire export; a
@@ -956,14 +952,14 @@ staged tree and the desired registry entry.
    lock before planning, so it never meets a live export. The marker records phases ahead of each
    rename, and recovery either restores the old output and removes the stage or keeps the placed
    output and its registry entry, depending on what it finds. A conflict keeps the marker.
-5. **Backup cleanup.** Cleanup verifies the backup root's kind, device and inode before and while
+4. **Backup cleanup.** Cleanup verifies the backup root's kind, device and inode before and while
    traversing. It uses no-follow `lstat` at every child, unlinks symlinks, FIFOs and sockets as
    entries without touching their targets, never reads file contents, and never crosses into a
    child directory on another device. Any unreadable child, unexpected type or identity mismatch
    stops cleanup and retains the marker and remaining backup for manual inspection. The marker is
    deleted last, after the registry entry, stage, backup and any rollback cleanup of `created:true`
    directories are complete.
-6. **Crash handoff.** A killed writer leaves a stale lock that the next writer does not take over.
+5. **Crash handoff.** A killed writer leaves a stale lock that the next writer does not take over.
    A person runs the printed command, `node dist/cli/src/bin.js unlock` (user default) or, from the
    project directory, `node <clone>/dist/cli/src/bin.js unlock --project`; unlock
    clears only a confirmed-dead owner and holds the break file

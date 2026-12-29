@@ -31,7 +31,7 @@ function named(error: unknown): error is Error {
   return isNamedError(error);
 }
 
-const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove and repair take one root, so --scope all is refused there";
+const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove and repair take one root, so --scope all is refused there";
 
 type Plan = PlanInfo;
 
@@ -615,17 +615,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       return executed.code;
     }
     case "export": {
-      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out', '--replace', '--include-journal']), 0);
+      const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--out', '--include-journal']), 0);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
       const out = flag("--out");
       // D-126 (F5): no inferred ./dist - the site is written where --out names or not at all.
       if (!out) { deps.out("export needs --out <dir>: the site is written there, never ./dist by surprise"); return EXIT.needsHuman; }
       const { exportSite, previewExport } = await import("./site.js");
-      const replace = bool("--replace");
       const includeJournal = bool("--include-journal");
       const site = { home: deps.home, projectRoot: deps.projectRoot };
       try {
-        const preview = await previewExport(site, out, readScope, { replace, includeJournal });
+        const preview = await previewExport(site, out, readScope, { includeJournal });
         for (const line of preview.lines) deps.out(line);
         if (!confirmed) return EXIT.needsHuman;
         const info = preview.info;
@@ -633,13 +632,13 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         if (info.destinations.length > destinations.length) destinations.push(`... ${info.destinations.length - destinations.length} more destinations`);
         if (!(await askOs({
           verb: "export", name: info.outDir, scope: readScope, digest: info.planDigest,
-          summary: `export ${info.files.length} files to ${info.outDir}${info.replace ? " (replace existing output wholesale)" : ""}`,
+          summary: `export ${info.files.length} files to ${info.outDir}`,
           detail: [
-            `outDir: ${info.outDir}`, `replace: ${info.replace}`, `scope: ${readScope}`, `includeJournal: ${info.includeJournal}`,
-            `files: ${info.files.length}`, ...(info.replacement ? [`replacement: ${info.replacement}`] : []), ...destinations,
+            `outDir: ${info.outDir}`, `scope: ${readScope}`, `includeJournal: ${info.includeJournal}`,
+            `files: ${info.files.length}`, ...destinations,
           ],
         }))) return EXIT.needsHuman;
-        const answer = await exportSite(site, out, readScope, { replace, includeJournal, approved: true, expectedPlanDigest: info.planDigest });
+        const answer = await exportSite(site, out, readScope, { includeJournal, approved: true, expectedPlanDigest: info.planDigest });
         for (const line of answer.lines) deps.out(line);
         return answer.code;
       } catch (error) {

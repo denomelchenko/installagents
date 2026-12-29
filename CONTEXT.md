@@ -135,7 +135,7 @@ Where an artifact came from: source, ref, commit, licence; it is not proof of sa
 _Avoid_: signature
 
 **Export registry**:
-The hub-private record at `~/.installagents/exports/registry.json` that maps a canonical export directory to its device, inode, manifest digest and entries digest. Without `--replace`, an existing non-empty output is replaced only when it matches this record and its per-file manifest; otherwise it is foreign and refused. With `--replace`, every existing output is moved wholesale to backup and replaced without reading or enumerating it, and the preview says so.
+The hub-private record at `~/.installagents/exports/registry.json` that maps a canonical export directory to its device, inode, manifest digest and entries digest. An existing non-empty output is replaced only when it matches this record and its per-file manifest; otherwise it is foreign and refused.
 _Avoid_: cache, ownership badge
 
 **OS approval**:

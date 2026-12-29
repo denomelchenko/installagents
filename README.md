@@ -507,29 +507,23 @@ stays up until a signal stops it (Ctrl-C or `SIGTERM`, which a shell reports as 
 It installs no signal handler, so it is the signal itself that ends it, not a shutdown path of its
 own.
 
-### Ownership, `--replace` and crash recovery
+### Ownership and crash recovery
 
 An export is owned only through the hub's export registry at
 `~/.installagents/exports/registry.json`, keyed by canonical output directory and holding the
 directory's device and inode plus the manifest and entries digests. The manifest lists each
 regular file in `files`, including `.export-manifest.json`; its `entries` list one `{path, size,
 sha256}` per rendered file and exclude the manifest itself. The entries digest is taken over that
-sorted entries list.
+sorted entries list. A new or empty real directory is accepted. An existing non-empty output is
+replaced only when it verifies as an earlier export: it must be registered, on the same device and
+inode, with a no-follow manifest whose digest matches, an exact tree of regular files matching the
+manifest paths and sizes, and only then are its per-file contents hashed and compared. An output
+that fails any check (foreign, tampered, unregistered or produced by an older version without a
+registry entry) is refused; a foreign candidate is refused before its content is read or hashed.
+The error tells you to move it aside or choose another `--out`. An owned output previews that it
+was verified and will be replaced.
 
-- **Without `--replace`**, a new or empty real directory is accepted. An existing non-empty
-  output must be registered, on the same device and inode, with a no-follow manifest whose digest
-  matches, an exact tree of regular files matching the manifest paths and sizes, and only then are
-  its per-file contents hashed and compared. An output that fails any check (foreign, tampered,
-  unregistered or produced by an older version without a registry entry) is refused as not owned;
-  a foreign candidate is refused before its content is read or hashed. The error tells you to retry
-  with `export --replace`.
-- **With `--replace`**, for every existing non-empty output, owned or foreign or unregistered, the
-  preview states exactly:
-  `the existing tree will be moved wholesale to backup and replaced; contents not enumerated`.
-  No extras list is shown, and planning never enumerates, traverses, reads, hashes or sizes that
-  old tree. Without `--replace` an owned output previews that it was verified and will be replaced.
-
-The output directory is refused, with or without `--replace`, when it overlaps a hub-private root
+The output directory is refused when it overlaps a hub-private root
 (the user state root, keys, exports directory, project state root, store roots) or their parents
 or children, or when it equals or is a parent of the home directory or project root. It must not
 be a symbolic link or a non-directory.

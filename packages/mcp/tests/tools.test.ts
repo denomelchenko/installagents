@@ -4,7 +4,6 @@ import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readF
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { EXIT, runCli } from "../../cli/src/index.js";
-import { WHOLESALE_REPLACEMENT } from "../../cli/src/site.js";
 import { adapters } from "../../adapters/src/registry.js";
 import { canonical, formatOsApprovalText, runOsApproval } from "../../core/src/approval.js";
 import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../core/src/approval.js";
@@ -2461,7 +2460,6 @@ describe("Stage 5 documentation matches the implemented contract", () => {
   });
 
   it("pins the export wholesale preview and the unlock break path to the runtime constants", () => {
-    expect(WHOLESALE_REPLACEMENT).toBe("the existing tree will be moved wholesale to backup and replaced; contents not enumerated");
     expect(WRITER("/state/lock.json")).toBe("/state/lock.json.writer");
     expect(unlockBreakPath("/state/lock.json")).toBe("/state/lock.json.writer.unlock");
     expect(unlockCommand("/state/lock.json").endsWith("/dist/cli/src/bin.js' unlock")).toBe(true);
@@ -2471,7 +2469,6 @@ describe("Stage 5 documentation matches the implemented contract", () => {
     const context = doc("CONTEXT.md");
     const design = doc("docs/DESIGN.md");
     const copy = doc("docs/public-site/copy-deck.md");
-    for (const text of [readme, design, copy]) expect(text).toContain(WHOLESALE_REPLACEMENT);
     expect(readme).toContain("<stateRoot>/lock.json.writer.unlock");
     expect(readme).toContain("<stateRoot>/lock.json.writer`");
     expect(context).toContain("<stateRoot>/lock.json.writer.unlock");
@@ -2490,6 +2487,7 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       expect(text).not.toMatch(/[\u2014\u2013\u0400-\u04FF]/);
       expect(text).toContain("--include-journal");
     }
+    for (const text of [readme, context, design, copy]) expect(text).not.toContain("--replace");
     const css = doc("packages/web/src/tokens.css");
     expect(css).toContain("color-scheme: light;");
     expect(css).toContain("@media (prefers-color-scheme: dark)");
@@ -2503,13 +2501,13 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       if (!m) return [];
       return [{ id: m[1]!, cap: Number(m[3]), statedCh: Number(m[4]), statedWd: Number(m[5]), ch: [...m[2]!].length, wd: m[2]!.split(/\s+/).filter(Boolean).length }];
     });
-    expect(rows).toHaveLength(178);
+    expect(rows).toHaveLength(177);
     for (const row of rows) {
       expect(row.statedCh, row.id).toBe(row.ch);
       expect(row.statedWd, row.id).toBe(row.wd);
       expect(row.ch, row.id).toBeLessThanOrEqual(row.cap);
     }
-    expect(copy).toContain("rows 178, rows outside their cap or miscounted: 0");
+    expect(copy).toContain("rows 177, rows outside their cap or miscounted: 0");
   });
 });
 

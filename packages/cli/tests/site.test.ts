@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest } from "node:http";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,7 +12,7 @@ import { lockPath } from "../../core/src/state.js";
 import { installArtifact, installServer } from "../../core/src/usecases.js";
 import { adapters } from "../../adapters/src/registry.js";
 import { runCli, EXIT } from "../src/index.js";
-import { exportSite, previewExport, serveSite, WHOLESALE_REPLACEMENT } from "../src/site.js";
+import { exportSite, previewExport, serveSite } from "../src/site.js";
 
 // Read-only route tests count the bytes and digests the console touches. Every wrapper passes
 // through to the real module; only the counters are ours.
@@ -60,7 +60,7 @@ async function seeded() {
 }
 
 /** Preview then confirm with that digest: the only way a write verb publishes. */
-async function confirmExport(deps: { home: string; projectRoot: string }, out: string, scope: "user" | "project" | "all" = "all", options: { replace?: boolean; includeJournal?: boolean } = {}) {
+async function confirmExport(deps: { home: string; projectRoot: string }, out: string, scope: "user" | "project" | "all" = "all", options: { includeJournal?: boolean } = {}) {
   const preview = await previewExport(deps, out, scope, options);
   const answer = await exportSite(deps, out, scope, { ...options, approved: true, expectedPlanDigest: preview.info.planDigest });
   if (answer.code !== 0) throw new Error(answer.lines.join("\n"));
@@ -260,23 +260,22 @@ describe("site", () => {
   }, 30000);
 
   // D11: an existing export belongs to installagents only while its registry entry, manifest and
-  // exact tree still verify. A foreign file makes the tree unowned, so no-replace refuses and
-  // --replace moves the whole tree to backup and builds a fresh one without reading it.
-  it("refuses a foreign output without --replace and replaces it wholesale with --replace", async () => {
+  // exact tree still verify. A foreign file makes the tree unowned, so export refuses and leaves it.
+  it("refuses a foreign output and leaves its bytes unchanged", async () => {
     const deps = await seeded();
     const out = mkdtempSync(join(tmpdir(), "dist-"));
     const first = await confirmExport(deps, out);
     expect(first.files).toContain(".export-manifest.json");
     writeFileSync(join(out, "keep-me.txt"), "user file\n");
-    await expect(previewExport(deps, out)).rejects.toThrow(/not owned by installagents/);
+    const before = filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const);
+    await expect(previewExport(deps, out)).rejects.toThrow(/move it aside/);
+    await expect(exportSite(deps, out, "all", { approved: true, expectedPlanDigest: "0".repeat(64) })).rejects.toThrow(/move it aside/);
+    expect(filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const)).toEqual(before);
     expect(readFileSync(join(out, "keep-me.txt"), "utf8")).toBe("user file\n");
-    const replaced = await confirmExport(deps, out, "all", { replace: true });
-    expect(replaced.files).not.toContain("keep-me.txt");
-    expect(existsSync(join(out, "keep-me.txt"))).toBe(false);
     expect(readFileSync(join(out, "installed.html"), "utf8")).toContain("installagents");
   }, 30000);
 
-  it("replaces a stale output whose manifest was hand-edited and never touches outside paths", async () => {
+  it("replaces an intact earlier export, and refuses a hand-edited manifest without touching outside paths", async () => {
     const deps = await seeded();
     const parent = mkdtempSync(join(tmpdir(), "dist-parent-"));
     const out = join(parent, "out");
@@ -284,15 +283,15 @@ describe("site", () => {
     const stale = join(out, "a", `${deps.name}.html`);
     expect(existsSync(stale)).toBe(true);
     writeFileSync(join(deps.home, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries: [] }));
-    await confirmExport(deps, out, "all", { replace: true });
+    await confirmExport(deps, out);
     expect(existsSync(stale)).toBe(false);
     const outside = join(parent, "outside.txt");
     writeFileSync(outside, "keep\n");
     writeFileSync(join(out, ".export-manifest.json"), JSON.stringify({ version: 1, files: ["../outside.txt"] }));
-    await expect(previewExport(deps, out)).rejects.toThrow(/not owned by installagents/);
-    await confirmExport(deps, out, "all", { replace: true });
+    const manifestBytes = readFileSync(join(out, ".export-manifest.json"));
+    await expect(previewExport(deps, out)).rejects.toThrow(/move it aside/);
     expect(readFileSync(outside, "utf8")).toBe("keep\n");
-    expect(JSON.parse(readFileSync(join(out, ".export-manifest.json"), "utf8")).files).not.toContain("../outside.txt");
+    expect(readFileSync(join(out, ".export-manifest.json"))).toEqual(manifestBytes);
   }, 30000);
 
   it("exports through the CLI verb", async () => {
@@ -704,7 +703,6 @@ describe("site", () => {
     const preview = await previewExport({ home, projectRoot }, out);
     expect(preview.info.verb).toBe("export");
     expect(preview.info.scope).toBe("all");
-    expect(preview.info.replace).toBe(false);
     expect(preview.info.includeJournal).toBe(false);
     expect(preview.info.ownership).toEqual({ kind: "new", text: "no existing output; a new directory will be created" });
     const canonicalOut = join(realpathSync(root), "absent-parent", "site");
@@ -786,7 +784,7 @@ describe("site", () => {
     expect(readdirSync(join(parent, "created", "nested")).sort()).toEqual(["site"]);
   }, 30000);
 
-  it("refuses a tampered or unregistered output without --replace, and replaces it wholesale with --replace", async () => {
+  it("refuses a tampered or unregistered output without replacing it and leaves its bytes unchanged", async () => {
     const w = await seeded();
     const root = mkdtempSync(join(tmpdir(), "tamper-"));
     const sentinel = join(root, "sentinel.txt");
@@ -808,79 +806,34 @@ describe("site", () => {
       await confirmExport(w, out);
       expect((await previewExport(w, out)).info.ownership.kind, c.name).toBe("owned");
       c.tamper(out);
-      await expect(previewExport(w, out), c.name).rejects.toThrow(/not owned by installagents/);
-      await expect(exportSite(w, out, "all", { approved: true, expectedPlanDigest: "0".repeat(64) }), c.name).rejects.toThrow(/not owned by installagents/);
-      const replaced = await confirmExport(w, out, "all", { replace: true });
-      expect(replaced.code, c.name).toBe(EXIT.clean);
-      expect(registryAt(w.home)[realpathSync(out)], c.name).toMatchObject({ dev: treeInfo(out).dev, ino: treeInfo(out).ino });
+      const before = filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const);
+      await expect(previewExport(w, out), c.name).rejects.toThrow(/move it aside/);
+      await expect(exportSite(w, out, "all", { approved: true, expectedPlanDigest: "0".repeat(64) }), c.name).rejects.toThrow(/move it aside/);
+      expect(filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const), c.name).toEqual(before);
     }
     expect(readFileSync(sentinel, "utf8")).toBe("untouched");
     expect(markerFiles(w.home)).toEqual([]);
   }, 30000);
 
-  it("previews --replace as a wholesale move without reading or enumerating the old tree", async () => {
+  it("refuses a hand-written skills dir, a harness home and a non-empty foreign dir without touching them", async () => {
     const w = await seeded();
-    const root = mkdtempSync(join(tmpdir(), "wholesale-"));
-    const out = join(root, "site");
-    const external = join(root, "external");
-    mkdirSync(external);
-    writeFileSync(join(external, "keep.txt"), "sentinel");
-    mkdirSync(out);
-    writeFileSync(join(out, "keep-me.txt"), "old foreign bytes");
-    const huge = join(out, "huge.bin");
-    writeFileSync(huge, "");
-    truncateSync(huge, 1024 * 1024 * 1024);
-    const fifo = join(out, "pipe");
-    const mkfifo = spawnSync("mkfifo", [fifo]);
-    expect(mkfifo.status).toBe(0);
-    writeFileSync(join(out, "unreadable.txt"), "not yours");
-    chmodSync(join(out, "unreadable.txt"), 0o000);
-    mkdirSync(join(out, "locked-dir"));
-    writeFileSync(join(out, "locked-dir", "inside.txt"), "locked");
-    chmodSync(join(out, "locked-dir"), 0o000);
-    symlinkSync(external, join(out, "linked-dir"));
-    symlinkSync(join(external, "keep.txt"), join(out, "linked-file"));
-    const entriesBefore = readdirSync(out).sort();
-    try {
-      for (const opts of [{ replace: true }, { force: true }]) {
-        const preview = await previewExport(w, out, "all", opts);
-        expect(preview.info.replace).toBe(true);
-        expect(preview.info.ownership).toEqual({ kind: "wholesale", text: WHOLESALE_REPLACEMENT });
-        expect(preview.info.replacement).toBe(WHOLESALE_REPLACEMENT);
-        expect(preview.lines[1]).toBe("  output: " + WHOLESALE_REPLACEMENT);
-        for (const old of ["keep-me.txt", "huge.bin", "pipe", "unreadable.txt", "locked-dir", "linked-dir"]) expect(preview.lines.join("\n"), old).not.toContain(old);
-        expect(preview.lines.join("\n")).not.toMatch(/verified/i);
-      }
-      expect(readdirSync(out).sort()).toEqual(entriesBefore);
-      expect(readFileSync(join(out, "keep-me.txt"), "utf8")).toBe("old foreign bytes");
-      expect(readdirSync(root).filter((f) => f.includes(".installagents-"))).toEqual([]);
-      expect(markerFiles(w.home)).toEqual([]);
-    } finally {
-      chmodSync(join(out, "locked-dir"), 0o700);
-      chmodSync(join(out, "unreadable.txt"), 0o600);
+    const root = mkdtempSync(join(tmpdir(), "foreign-out-"));
+    const handSkills = join(root, "skills");
+    mkdirSync(join(handSkills, "my-skill"), { recursive: true });
+    writeFileSync(join(handSkills, "my-skill", "SKILL.md"), "# written by hand\n");
+    const harnessHome = join(w.home, ".claude");
+    mkdirSync(harnessHome, { recursive: true });
+    writeFileSync(join(harnessHome, "settings.json"), "{}\n");
+    const foreign = join(root, "foreign");
+    mkdirSync(foreign);
+    writeFileSync(join(foreign, "notes.txt"), "not ours\n");
+    for (const out of [handSkills, harnessHome, foreign]) {
+      const before = filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const);
+      await expect(previewExport(w, out), out).rejects.toThrow(/move it aside/);
+      await expect(exportSite(w, out, "all", { approved: true, expectedPlanDigest: "0".repeat(64) }), out).rejects.toThrow(/move it aside/);
+      expect(filesUnder(out).map((file) => [file, readFileSync(file, "utf8")] as const), out).toEqual(before);
     }
-    const answer = await confirmExport(w, out, "all", { replace: true });
-    expect(answer.code).toBe(EXIT.clean);
-    expect(existsSync(join(out, "keep-me.txt"))).toBe(false);
-    expect(existsSync(huge)).toBe(false);
-    expect(existsSync(fifo)).toBe(false);
-    expect(readFileSync(join(external, "keep.txt"), "utf8")).toBe("sentinel");
-    expect(JSON.parse(readFileSync(join(out, "catalog.json"), "utf8"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: w.name })]));
-    expect(readdirSync(root).sort()).toEqual(["external", "site"]);
     expect(markerFiles(w.home)).toEqual([]);
-    const info = treeInfo(out);
-    expect(registryAt(w.home)[realpathSync(out)]).toEqual({ dev: info.dev, ino: info.ino, manifestDigest: info.manifestDigest, entriesDigest: info.entriesDigest });
-
-    // An owned tree with a forged extra is still announced as wholesale, with no extras list.
-    const owned = join(root, "owned");
-    await confirmExport(w, owned);
-    writeFileSync(join(owned, "forged-old-only.txt"), "forged");
-    const ownedPreview = await previewExport(w, owned, "all", { replace: true });
-    expect(ownedPreview.info.ownership).toEqual({ kind: "wholesale", text: WHOLESALE_REPLACEMENT });
-    expect(ownedPreview.info.replacement).toBe(WHOLESALE_REPLACEMENT);
-    expect(ownedPreview.lines.join("\n")).not.toContain("forged-old-only.txt");
-    await confirmExport(w, owned, "all", { replace: true });
-    expect(existsSync(join(owned, "forged-old-only.txt"))).toBe(false);
   }, 30000);
 
   it("retains the backup marker when an unreadable backup subtree cannot be cleaned, and finishes on the next export", async () => {
@@ -888,26 +841,23 @@ describe("site", () => {
     const root = mkdtempSync(join(tmpdir(), "retain-"));
     const out = join(root, "site");
     await confirmExport(w, out);
-    mkdirSync(join(out, "locked"));
-    writeFileSync(join(out, "locked", "inside.txt"), "locked");
-    chmodSync(join(out, "locked"), 0o000);
+    chmodSync(join(out, "a"), 0o555);
     let backup = "";
     try {
-      await expect(confirmExport(w, out, "all", { replace: true })).rejects.toThrow(/export backup could not be cleaned/);
+      await expect(confirmExport(w, out)).rejects.toThrow(/export backup could not be cleaned/);
       const markers = markerFiles(w.home);
       expect(markers).toHaveLength(1);
       const marker = JSON.parse(readFileSync(join(markerDir(w.home), markers[0]!), "utf8")) as { phase: string; backup: string };
       expect(marker.phase).toBe("cleaning");
       backup = marker.backup;
       expect(existsSync(backup)).toBe(true);
-      chmodSync(join(backup, "locked"), 0o700);
-      expect(existsSync(join(backup, "locked", "inside.txt"))).toBe(true);
-      chmodSync(join(backup, "locked"), 0o000);
+      chmodSync(join(backup, "a"), 0o755);
+      expect(readdirSync(join(backup, "a")).length).toBeGreaterThan(0);
       expect(JSON.parse(readFileSync(join(out, "catalog.json"), "utf8"))).toEqual(expect.arrayContaining([expect.objectContaining({ name: w.name })]));
       const info = treeInfo(out);
       expect(registryAt(w.home)[realpathSync(out)]).toEqual({ dev: info.dev, ino: info.ino, manifestDigest: info.manifestDigest, entriesDigest: info.entriesDigest });
     } finally {
-      if (backup && existsSync(join(backup, "locked"))) chmodSync(join(backup, "locked"), 0o755);
+      if (backup && existsSync(join(backup, "a"))) chmodSync(join(backup, "a"), 0o755);
     }
     const trigger = join(root, "trigger");
     await previewExport(w, trigger);
@@ -1121,7 +1071,7 @@ describe("site", () => {
   }, 30000);
 
 
-  it("refuses hub-private outputs and home or project roots before creating anything, in both replace modes", async () => {
+  it("refuses hub-private outputs and home or project roots before creating anything", async () => {
     const w = await seeded();
     const stateFile = join(w.home, ".installagents", "state.json");
     const lockFile = join(w.home, ".installagents", "lock.json");
@@ -1140,9 +1090,7 @@ describe("site", () => {
       w.projectRoot,
     ];
     for (const target of targets) {
-      for (const replace of [false, true]) {
-        await expect(previewExport(w, target, "all", { replace }), target + " replace=" + replace).rejects.toThrow(/hub-private|home or project root|must be a directory|symbolic link/);
-      }
+      await expect(previewExport(w, target), target).rejects.toThrow(/hub-private|home or project root|must be a directory|symbolic link/);
     }
     expect(existsSync(join(w.home, ".installagents", "exports"))).toBe(false);
     expect(readFileSync(stateFile)).toEqual(stateBefore);
@@ -1151,26 +1099,20 @@ describe("site", () => {
 
     const aliasBase = mkdtempSync(join(tmpdir(), "alias-"));
     symlinkSync(join(w.home, ".installagents"), join(aliasBase, "alias"));
-    for (const replace of [false, true]) {
-      await expect(previewExport(w, join(aliasBase, "alias", "exports", "site"), "all", { replace })).rejects.toThrow(/hub-private/);
-    }
+    await expect(previewExport(w, join(aliasBase, "alias", "exports", "site"))).rejects.toThrow(/hub-private/);
     expect(existsSync(join(w.home, ".installagents", "exports"))).toBe(false);
 
     const linkBase = mkdtempSync(join(tmpdir(), "out-link-"));
     const realDir = join(linkBase, "real");
     mkdirSync(realDir);
     symlinkSync(realDir, join(linkBase, "link"));
-    for (const replace of [false, true]) {
-      await expect(previewExport(w, join(linkBase, "link"), "all", { replace })).rejects.toThrow(/symbolic link|must be a directory/);
-    }
+    await expect(previewExport(w, join(linkBase, "link"))).rejects.toThrow(/symbolic link|must be a directory/);
     expect(readdirSync(realDir)).toEqual([]);
 
     const freshHome = mkdtempSync(join(tmpdir(), "fresh-private-home-"));
     const freshProj = mkdtempSync(join(tmpdir(), "fresh-private-proj-"));
     for (const target of [join(freshHome, ".installagents"), freshHome, join(freshProj, ".installagents"), freshProj]) {
-      for (const replace of [false, true]) {
-        await expect(previewExport({ home: freshHome, projectRoot: freshProj }, target, "all", { replace }), target).rejects.toThrow(/hub-private|home or project root/);
-      }
+      await expect(previewExport({ home: freshHome, projectRoot: freshProj }, target), target).rejects.toThrow(/hub-private|home or project root/);
     }
     expect(readdirSync(freshHome)).toEqual([]);
     expect(readdirSync(freshProj)).toEqual([]);
@@ -1192,7 +1134,6 @@ describe("site", () => {
     const root = mkdtempSync(join(tmpdir(), "collision-"));
     const out = join(root, "site");
     await expect(previewExport(w, out, "all")).rejects.toThrow(LockError);
-    await expect(previewExport(w, out, "all", { replace: true })).rejects.toThrow(/unique ignoring case|collide/);
     await expect(exportSite(w, out, "all", { approved: true, expectedPlanDigest: "0".repeat(64) })).rejects.toThrow(/unique ignoring case|collide/);
     expect(existsSync(out)).toBe(false);
     expect(readdirSync(root)).toEqual([]);

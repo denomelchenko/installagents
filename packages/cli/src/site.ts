@@ -149,18 +149,15 @@ export type ExportScope = Scope | "all";
 
 export interface ExportFileDigest { path: string; size: number; sha256: string }
 
-export interface ExportOwnership { kind: "new" | "empty" | "owned" | "wholesale"; text: string }
+export interface ExportOwnership { kind: "new" | "empty" | "owned"; text: string }
 
 export interface ExportPlanInfo {
   verb: "export";
   scope: ExportScope;
   outDir: string;
   destinations: string[];
-  replace: boolean;
-  force: boolean;
   includeJournal: boolean;
   ownership: ExportOwnership;
-  replacement: string;
   files: ExportFileDigest[];
   planDigest: string;
 }
@@ -168,8 +165,6 @@ export interface ExportPlanInfo {
 export interface ExportPreview { info: ExportPlanInfo; lines: string[] }
 
 export interface ExportOptions {
-  replace?: boolean;
-  force?: boolean;
   includeJournal?: boolean;
   approved?: boolean;
   expectedPlanDigest?: string;
@@ -177,8 +172,6 @@ export interface ExportOptions {
 }
 
 export interface ExportAnswer { code: number; lines: string[]; files: string[]; plan?: ExportPlanInfo }
-
-export const WHOLESALE_REPLACEMENT = "the existing tree will be moved wholesale to backup and replaced; contents not enumerated";
 
 const EXPORT_MANIFEST = ".export-manifest.json";
 const OWNERSHIP_NEW = "no existing output; a new directory will be created";
@@ -515,13 +508,12 @@ function verifyTree(root: string, expectedManifestDigest?: string, expectedEntri
   return parsed;
 }
 
-const FOREIGN_OUTPUT = "export output is not owned by installagents or does not match its verified manifest; use export --replace to move it wholesale to backup";
+const FOREIGN_OUTPUT = "export output is not an installagents export this hub can verify; move it aside or choose another --out";
 
-function inspectOwnership(deps: SiteDeps, canonicalOut: string, replace: boolean): ExportOwnership {
+function inspectOwnership(deps: SiteDeps, canonicalOut: string): ExportOwnership {
   const st = lstatOrNull(canonicalOut);
   if (!st) return { kind: "new", text: OWNERSHIP_NEW };
   if (st.isSymbolicLink() || !st.isDirectory()) throw new StoreError("export output must be a real directory");
-  if (replace) return { kind: "wholesale", text: WHOLESALE_REPLACEMENT };
   // An empty real directory is an allowed destination without ownership verification (D11).
   let count = 0;
   try { count = readdirSync(canonicalOut).length; } catch { throw new StoreError(FOREIGN_OUTPUT); }
@@ -635,10 +627,10 @@ function mergeExportEvents(scope: ExportScope, shared: boolean, projectEvents: r
   return mergeJournalSnapshots([snapshotOf(projectEvents ?? []), snapshotOf(userEvents ?? [])], Infinity).events;
 }
 
-function makePreview(deps: SiteDeps, outDir: string, scope: ExportScope, options: { replace: boolean; force: boolean; includeJournal: boolean }, projectEvents: readonly JournalEvent[] | undefined, userEvents: readonly JournalEvent[] | undefined, projectSnap: ProjectSnapshot | undefined, userSnap: ScopeSnapshot): { preview: ExportPreview; build: ExportBuild; canonical: CanonicalOutput } {
+function makePreview(deps: SiteDeps, outDir: string, scope: ExportScope, options: { includeJournal: boolean }, projectEvents: readonly JournalEvent[] | undefined, userEvents: readonly JournalEvent[] | undefined, projectSnap: ProjectSnapshot | undefined, userSnap: ScopeSnapshot): { preview: ExportPreview; build: ExportBuild; canonical: CanonicalOutput } {
   const canonical = canonicalOutput(deps, outDir);
   assertNotPrivate(deps, canonical);
-  const ownership = inspectOwnership(deps, canonical.canonicalOut, options.replace);
+  const ownership = inspectOwnership(deps, canonical.canonicalOut);
   const shared = resolveAuthIdentity(deps, "user").shared;
   const events = options.includeJournal ? mergeExportEvents(scope, shared, projectEvents, userEvents) : [];
   const build = siteFiles(deps, scope, options.includeJournal, events, projectSnap, userSnap);
@@ -647,11 +639,8 @@ function makePreview(deps: SiteDeps, outDir: string, scope: ExportScope, options
     scope,
     outDir: canonical.canonicalOut,
     destinations: build.destinations,
-    replace: options.replace,
-    force: options.force,
     includeJournal: options.includeJournal,
     ownership,
-    replacement: options.replace ? WHOLESALE_REPLACEMENT : "no existing files are replaced",
     files: build.entries,
   };
   const digest = planDigest(payload);
@@ -717,15 +706,14 @@ export async function previewExport(
   deps: SiteDeps,
   outDir: string,
   scope: ExportScope = "all",
-  options: { replace?: boolean; force?: boolean; includeJournal?: boolean; waitMs?: number } = {},
+  options: { includeJournal?: boolean; waitMs?: number } = {},
 ): Promise<ExportPreview> {
-  const replace = Boolean(options.replace || options.force);
   const includeJournal = options.includeJournal === true;
   const waitMs = options.waitMs ?? 2000;
   const project = await captureProject(deps, scope, includeJournal, waitMs);
   let preview: ExportPreview | undefined;
   await withUserLock(deps, scope, includeJournal, waitMs, false, async (userEvents, userSnap, userRecovered) => {
-    const built = makePreview(deps, outDir, scope, { replace, force: replace, includeJournal }, project.events, userEvents, project.snapshot, userSnap).preview;
+    const built = makePreview(deps, outDir, scope, { includeJournal }, project.events, userEvents, project.snapshot, userSnap).preview;
     preview = project.recovered || userRecovered ? { info: built.info, lines: [RECOVERED_NOTE, ...built.lines] } : built;
   });
   return preview!;
@@ -1130,15 +1118,15 @@ function publishExport(deps: SiteDeps, plan: { preview: ExportPreview; build: Ex
 /**
  * Export the static public site. Without confirmation this is the plan-only preview (exit 5); with
  * confirmation and the previewed plan digest it publishes atomically under the user writer lock,
- * recovering unfinished work first. --replace moves any existing tree wholesale to backup without
- * reading it. The doctor page is never exported: it names this machine's drift.
+ * recovering unfinished work first. An existing non-empty output is replaced only when it verifies
+ * as an earlier installagents export; anything else is refused. The doctor page is never exported:
+ * it names this machine's drift.
  */
 export async function exportSite(deps: SiteDeps, outDir: string, scope: ExportScope = "all", options: ExportOptions = {}): Promise<ExportAnswer> {
-  const replace = Boolean(options.replace || options.force);
   const includeJournal = options.includeJournal === true;
   const waitMs = options.waitMs ?? 2000;
   if (options.approved !== true) {
-    const preview = await previewExport(deps, outDir, scope, { replace, force: replace, includeJournal, waitMs });
+    const preview = await previewExport(deps, outDir, scope, { includeJournal, waitMs });
     return { code: 5, lines: preview.lines, files: [], plan: preview.info };
   }
   if (typeof options.expectedPlanDigest !== "string" || options.expectedPlanDigest === "") {
@@ -1148,7 +1136,7 @@ export async function exportSite(deps: SiteDeps, outDir: string, scope: ExportSc
   const answer: ExportAnswer = { code: 0, lines: [], files: [] };
   const project = await captureProject(deps, scope, includeJournal, waitMs);
   await withUserLock(deps, scope, includeJournal, waitMs, true, async (userEvents, userSnap) => {
-    const planned = makePreview(deps, outDir, scope, { replace, force: replace, includeJournal }, project.events, userEvents, project.snapshot, userSnap);
+    const planned = makePreview(deps, outDir, scope, { includeJournal }, project.events, userEvents, project.snapshot, userSnap);
     answer.plan = planned.preview.info;
     if (planned.preview.info.planDigest !== expected) {
       answer.code = 5;

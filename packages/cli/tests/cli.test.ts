@@ -2511,7 +2511,6 @@ describe("OS approval", () => {
     expect(request.summary).toContain("export");
     expect(request.summary).toContain(canonical(out));
     expect(request.detail).toContain(`outDir: ${canonical(out)}`);
-    expect(request.detail).toContain("replace: false");
     expect(request.detail).toContain("scope: all");
     expect(existsSync(join(out, "index.html"))).toBe(true);
   });
@@ -2631,7 +2630,7 @@ describe("the durable record", () => {
     writeFileSync(join(out, ".export-manifest.json"), "{ not json");
     w.lines = [];
     expect(await runCli(["export", "--out", out], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("export output is not owned by installagents");
+    expect(w.lines.join("\n")).toContain("export output is not an installagents export this hub can verify; move it aside or choose another --out");
   });
 
   it("exports one row and one page per name when both scopes hold it", async () => {

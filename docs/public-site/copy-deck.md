@@ -455,7 +455,7 @@ Each check is mechanical and is meant to run against this file, not to be read.
    node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
    ```
 
-   The last run of it reports `rows 178, rows outside their cap or miscounted: 0`.
+   The last run of it reports `rows 177, rows outside their cap or miscounted: 0`.
 4. **Every control has a name.** The control list in section 12 is complete for the four pages, and each name in it appears as a visible string in the page sections or is one of the three landmarks labelled by `aria-label`.
 5. **No capability that the README and the spec do not state.** Every claim in a string traces to `README.md` or to the spec, and the four claims spec section 10 forbids appear nowhere.
 6. **The banned tokens.** The gate's own pattern runs over this file and over every emitted string, and this file is written so that the pattern finds nothing in it.
@@ -473,9 +473,8 @@ divergence).
 | --- | --- | --- | --- | --- | --- |
 | `EX-01` | Export preview, output line, no existing output | `no existing output; a new directory will be created` | 90 | 51 | 9 |
 | `EX-02` | Export preview, output line, existing empty directory | `the existing empty directory will be used` | 90 | 41 | 7 |
-| `EX-03` | Export preview, output line, verified owned output without --replace | `existing output verified as an installagents export and will be replaced` | 110 | 72 | 11 |
-| `EX-04` | Export preview, output line, any existing non-empty output with --replace | `the existing tree will be moved wholesale to backup and replaced; contents not enumerated` | 140 | 89 | 14 |
-| `EX-05` | Export preview or export, foreign, edited, legacy or unregistered non-empty output without --replace | `export output is not owned by installagents or does not match its verified manifest; use export --replace to move it wholesale to backup` | 200 | 136 | 23 |
+| `EX-03` | Export preview, output line, verified owned output | `existing output verified as an installagents export and will be replaced` | 110 | 72 | 11 |
+| `EX-05` | Export preview or export, foreign, edited, legacy or unregistered non-empty output | `export output is not an installagents export this hub can verify; move it aside or choose another --out` | 200 | 103 | 18 |
 | `EX-06` | Export preview or export, refused outDir overlapping a hub-private path | `refusing to export into a hub-private path or one of its parents/children: {target}` | 120 | 83 | 13 |
 | `EX-07` | Export preview or export, refused outDir equal to or above a home or project root | `refusing to export over a home or project root: {target}` | 120 | 56 | 10 |
 | `EX-08` | Export, missing --out | `export needs --out <dir>: the site is written there, never ./dist by surprise` | 120 | 77 | 13 |
@@ -530,13 +529,11 @@ divergence).
   `grant.json` or `projects/*.json` file is inert, never read as authority and never deleted
   automatically. OS approval is not a boundary against code running as the same OS user.
 - Ownership comes from the hub-private registry at `~/.installagents/exports/registry.json` and
-  the per-file manifest inside the exported tree. Without `--replace`, a new or empty directory
-  is accepted, a registered owned export is verified and every file hashed before replacement
-  (`EX-03`), and any other non-empty tree, including a legacy export without a registry entry, is
-  refused with `EX-05` without reading its file contents.
-- With `--replace`, preview states `EX-04` for any existing non-empty output, owned or foreign:
-  the old tree is moved wholesale to backup and replaced, its contents are never enumerated,
-  read, hashed or listed. The refusal rules `EX-06` and `EX-07` apply with and without `--replace`.
+  the per-file manifest inside the exported tree. A new or empty directory is accepted, a
+  registered owned export is verified and every file hashed before replacement (`EX-03`), and any
+  other non-empty tree, including a legacy export without a registry entry, is refused with
+  `EX-05` without reading its file contents. The refusal rules `EX-06` and `EX-07` apply to every
+  export.
 - The journal is opt-in: only `--include-journal` writes `journal.html` and `journal.jsonl` and
   adds the Journal nav link and artifact History. A default export writes neither file.
 - Nested output directories are created as needed. If an export is interrupted, the next export
