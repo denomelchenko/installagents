@@ -2095,8 +2095,16 @@ function requiresClaims(surface: Surface, scope: Scope): boolean {
   return identity.authScope === "project" || identity.shared || resolveAuthIdentity(surface, "project").shared;
 }
 /** D-225: what a shared root refuses for want of a claim, another directory can still record. */
-function elsewhereHint(surface: Surface, scope: Scope, name: string): string {
-  return resolveAuthIdentity(surface, scope).shared ? `; this directory shares the user state: run installagents repair ${name} --confirm from another directory, without --project, to record the claim, then retry` : "";
+/** The hint is printed only when a repair from another directory, which writes user sites only, can reach every refused site. */
+function elsewhereHint(adapterList: readonly Adapter[], surface: Surface, scope: Scope, name: string, ids: readonly string[]): string {
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  const reachable = ids.every((id) => {
+    const adapter = adapterList.find((a) => a.id === id);
+    const site = adapter?.config?.(scope, opts);
+    const user = adapter?.config?.("user", opts);
+    return !site || (!!user && siteKey(site) === siteKey(user));
+  });
+  return resolveAuthIdentity(surface, scope).shared && reachable ? `; this directory shares the user state: run installagents repair ${name} --confirm from another directory, without --project, to record the claim, then retry` : "";
 }
 function siteKey(site: ConfigTarget): string { return canonicalPath(site.file); }
 function valueDigest(value: unknown): string { return sha256Hex(stable(value)); }
@@ -2212,7 +2220,7 @@ export async function installServer(
               if (Object.hasOwn(entries, name) && previous?.targets.includes(id)) {
                 const expected = recorded?.find(({ site: recordedSite }) => siteKey(recordedSite) === siteKey(site));
                 if (managed && previous && (!expected || !covered.some((c) => c.adapterId === id && c.siteFile === siteKey(site) && c.artifactDigest === previous.digest && c.expectedFragmentDigest === valueDigest(expected.value)))) {
-                  throw new SharedRootClaimConflictError(`shared root claim conflict: ${site.file} holds ${name} without a matching signed claim for the recorded artifact; repair is refused${elsewhereHint(surface, scope, name)}`);
+                  throw new SharedRootClaimConflictError(`shared root claim conflict: ${site.file} holds ${name} without a matching signed claim for the recorded artifact; repair is refused${elsewhereHint(adapterList, surface, scope, name, [id])}`);
                 }
                 if ((!recorded || !expected) && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, replayGuidance(adapterList, previous, scope, surface)] });
                 if (expected && !sameJson(entries[name], expected.value) && !force) {
@@ -2533,14 +2541,14 @@ export function resolveRemoveTargets(
       const trusted = readTrustedState(surface, scope);
       const claims = (trusted.state.serverClaims ?? []).filter((cl) => cl.name === name);
       coveredClaims = claims.filter((cl) => coveredClaim(adapterList, surface, scope, effective, cl));
-      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force${elsewhereHint(surface, scope, name)}`);
-      if (!coveredClaims.length) throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} has no covered claim for the requested targets ${effective.join(", ")} in ${scope}; signed claims are at ${claims.map((cl) => cl.siteFile).join(", ")}${elsewhereHint(surface, scope, name)}`);
+      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force${elsewhereHint(adapterList, surface, scope, name, effective)}`);
+      if (!coveredClaims.length) throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} has no covered claim for the requested targets ${effective.join(", ")} in ${scope}; signed claims are at ${claims.map((cl) => cl.siteFile).join(", ")}${elsewhereHint(adapterList, surface, scope, name, effective)}`);
       remainingTargets = [...new Set(claims.filter((cl) => !coveredClaims!.includes(cl)).map((cl) => cl.adapterId))];
       scopedSites = [];
       for (const claim of coveredClaims) {
         const match = expected.find(({ site }) => siteKey(site) === claim.siteFile);
         if (!match || claim.artifactDigest !== entry.digest || claim.expectedFragmentDigest !== valueDigest(match.value) || claim.state !== "committed") {
-          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${claim.siteFile} does not match the recorded artifact; refusing to remove${elsewhereHint(surface, scope, name)}`);
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${claim.siteFile} does not match the recorded artifact; refusing to remove${elsewhereHint(adapterList, surface, scope, name, [claim.adapterId])}`);
         }
         const fileExists = lstatSync(match.site.file, { throwIfNoEntry: false }) !== undefined;
         const entries = readConfigEntries(match.site);
@@ -2809,14 +2817,14 @@ async function repairServer(
     if (requiresClaims(surface, scope)) {
       const state = readTrustedState(surface, scope).state;
       const claims = (state.serverClaims ?? []).filter((cl) => cl.name === name);
-      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force${elsewhereHint(surface, scope, name)}`);
+      if (!claims.length) throw new SharedRootClaimConflictError(`not ours: ${name} has no signed site claim in ${scope}; an unclaimed entry is foreign even with --force${elsewhereHint(adapterList, surface, scope, name, entry.targets)}`);
       const covered = claims.filter((cl) => coveredClaim(adapterList, surface, scope, entry.targets, cl));
       if (!covered.length) throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} is claimed only outside this repair; refusing to touch it`);
       managedCovered = covered;
       managedExpected = covered.map((cl) => {
         const match = expected.find(({ site }) => siteKey(site) === cl.siteFile && adapterList.find((a) => a.id === cl.adapterId)?.config?.(scope, opts)?.file === site.file);
         if (!match || cl.artifactDigest !== entry.digest || cl.expectedFragmentDigest !== valueDigest(match.value) || cl.state !== "committed") {
-          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${cl.siteFile} does not match the recorded artifact; repair is refused${elsewhereHint(surface, scope, name)}`);
+          throw new SharedRootClaimConflictError(`shared root claim conflict: the claim for ${name} at ${cl.siteFile} does not match the recorded artifact; repair is refused${elsewhereHint(adapterList, surface, scope, name, [cl.adapterId])}`);
         }
         return match;
       });

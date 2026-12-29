@@ -3467,6 +3467,29 @@ describe("server claims seen from home and from a project (D-225)", () => {
     await t.ok(remove(adapters, t.fromHome, "user", removal));
   });
 
+  it("names no way out for a project file that a repair from another directory cannot reach", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    t.request(["b.js"]);
+    await t.ok(updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true }));
+    const refused = await remove(adapters, t.fromHome, "project", removal);
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("does not match the recorded artifact");
+    expect(refused.lines.join("\n")).not.toContain("from another directory");
+  });
+
+  it("names the way out for a shared cursor file at project scope, and that way works", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"], ["cursor"])));
+    const state = readTrustedState(t.fromProject, "user").state;
+    writeTrustedState(t.fromProject, "user", { ...state, serverClaims: state.serverClaims!.map((c) => ({ ...c, expectedFragmentDigest: "0".repeat(64) })) });
+    const refused = await remove(adapters, t.fromHome, "project", removal);
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("from another directory");
+    await t.ok(repair(adapters, t.fromProject, "user", removal));
+    await t.ok(remove(adapters, t.fromHome, "project", removal));
+  });
+
   it("keeps an unclaimed harness in the lock when home removes a claimed one", async () => {
     const t = setup();
     await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));
