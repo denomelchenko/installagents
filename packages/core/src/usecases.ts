@@ -1825,14 +1825,26 @@ async function removeRecovered(
           before, after: { kind: "absent" },
         });
       }
-      const recordsAfter = state.records.filter((rec) => !removedTargets.has(canonicalTarget(rec.target)));
       const lockAfter: Lockfile = { version: 1, entries: current.entries.flatMap((e) => {
         if (e.name !== name) return [e];
         const remaining = e.targets.filter((id) => !effective.includes(id) && (byId(id)?.targets(scope, opts).length ?? 0) > 0);
         return remaining.length ? [{ ...e, targets: remaining }] : [];
       }) };
+      // D-241: a harness that stays keeps the proof of its link (the real directory) when the record that held it is dropped.
+      const kept = state.records.filter((rec) => !removedTargets.has(canonicalTarget(rec.target)));
+      const proof = resolveAuthIdentity(surface, scope).authScope === "user" ? state.records.find((rec) => rec.real !== undefined && removedTargets.has(canonicalTarget(rec.target))) : undefined;
+      const have = new Set(kept.map((rec) => canonicalTarget(rec.target)));
+      const copies: StateRecord[] = [];
+      for (const id of lockAfter.entries.find((e) => e.name === name)?.targets ?? []) {
+        for (const t of byId(id)?.targets(scope, opts) ?? []) {
+          const dest = join(t.base, name);
+          if (!proof || have.has(canonicalTarget(dest))) continue;
+          have.add(canonicalTarget(dest));
+          copies.push({ ...proof, target: dest });
+        }
+      }
       return {
-        artifactKind: "skill", force, lockAfter, recordsAfter, claimsAfter: state.serverClaims ?? [], entries,
+        artifactKind: "skill", force, lockAfter, recordsAfter: [...kept, ...copies], claimsAfter: state.serverClaims ?? [], entries,
         journal: { verb: "remove", name, digest: entry.digest, source: entry.source, targets: effective },
       };
     }, { planOnly, expectedPlanDigest: request.expectedPlanDigest }));

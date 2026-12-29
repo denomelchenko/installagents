@@ -3326,6 +3326,49 @@ describe("a repointed skill root (D-241)", () => {
     expect((await installArtifact(adapters, t.surface, "project", t.request)).code).toBe(EXIT.clean);
     expect(readTrustedState(t.surface, "project").state.records[0]).not.toHaveProperty("real");
   });
+
+  // After a partial remove the staying harness must still be refused at the moved link, and repair works once it points back.
+  const partialRemoveThenRepoint = async (t: Awaited<ReturnType<typeof repointed>>) => {
+    t.repoint(t.other);
+    const removed = await remove(adapters, t.surface, "user", { ...removal, targets: ["codex"] });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const was = canonicalPath(t.mine);
+    const refused = (said: string[]) => {
+      expect(said.join("\n")).toContain(`now leads into ${canonicalPath(t.other)}, not ${was}`);
+      expect(t.foreign()).toBe("MINE");
+    };
+    const repairing = await repair(adapters, t.surface, "user", removal);
+    expect(repairing.code).toBe(EXIT.needsHuman);
+    refused(repairing.lines);
+    const removing = await remove(adapters, t.surface, "user", removal);
+    expect(removing.code).toBe(EXIT.needsHuman);
+    refused(removing.lines);
+    const installing = await installArtifact(adapters, t.surface, "user", { ...t.request, targets: ["claude-code"] });
+    expect(installing.code).toBe(EXIT.needsHuman);
+    refused(installing.lines);
+    t.repoint(t.mine);
+    const repaired = await repair(adapters, t.surface, "user", removal);
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+  };
+
+  it("refuses the staying harness at a moved link after a partial remove, codex first", async () => {
+    await partialRemoveThenRepoint(await repointed(["codex", "claude-code"], "../.agents/skills"));
+  });
+
+  it("refuses the staying harness at a moved link after a partial remove, two installs", async () => {
+    const t = await repointed(["claude-code"], "../.agents/skills");
+    expect((await installArtifact(adapters, t.surface, "user", { ...t.request, targets: ["codex"] })).code).toBe(EXIT.clean);
+    await partialRemoveThenRepoint(t);
+  });
+
+  it("removes both harnesses on a partial remove while the link is unchanged", async () => {
+    const t = await repointed(["codex", "claude-code"], "../.agents/skills");
+    const partial = await remove(adapters, t.surface, "user", { ...removal, targets: ["codex"] });
+    expect(partial.code, partial.lines.join("\n")).toBe(EXIT.clean);
+    expect(lstatSync(join(t.w.home, ".claude", "skills", "demo"), { throwIfNoEntry: false })).toBeUndefined();
+    expect(lstatSync(join(t.mine, "demo"), { throwIfNoEntry: false })).toBeUndefined();
+    expect(readTrustedState(t.surface, "user").state.records).toEqual([]);
+  });
 });
 
 describe("a per-skill link under --force (D-240)", () => {
