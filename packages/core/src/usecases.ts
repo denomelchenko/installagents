@@ -556,7 +556,7 @@ export function findBlockingDest(
     // the same force and path set the second gate uses, so an edited copy of ours (D-31) still
     // installs and a swapped destination still refuses. A destination in the state or vouched for
     // by the lock carries the predicate verdict so install prints fingerprint wording.
-    const committed = state?.records.find((r) => canonicalPath(r.target) === canonicalPath(dest) && r.state === "committed");
+    const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
     if (!committed) {
       const previous = trustLock ? lock.entries.find((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === newDigest) : undefined;
       if (!previous) {
@@ -1923,7 +1923,7 @@ export async function installArtifact(
             throw new DecisionError({ code: EXIT.conflict, lines: conflictLines });
           }
           for (const { dest, id } of writes) {
-            const committed = state.records.find((r) => canonicalPath(r.target) === canonicalPath(dest) && r.state === "committed");
+            const committed = state.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
             const recorded = committed || (!managedProject && current.entries.some((e) => dest.endsWith(`/${e.name}`) && e.targets.includes(id) && e.digest === digest));
             const verdict = canReplaceWithoutForce(committed?.digest ?? null, dest, digest, force, recorded ? installing : undefined);
             lines.push(...verdict.lines);
@@ -1933,9 +1933,9 @@ export async function installArtifact(
           effectiveTargets = [...new Set([...(previous?.targets ?? []), ...targets])];
           const entry: LockEntry = { name, kind: "skill", source: "local", ref: resolve(dir), digest, license: meta.license, licenseSource: meta.license ? "declared" : "unknown", targets: effectiveTargets, renderVersion: 1 };
           const at = new Date().toISOString();
-          const dests = new Set(writes.map((w) => canonicalPath(w.dest)));
+          const dests = new Set(writes.map((w) => canonicalTarget(w.dest)));
           const recordsAfter: StateRecord[] = [
-            ...state.records.filter((r) => !(dests.has(canonicalPath(r.target)) && r.state === "committed")),
+            ...state.records.filter((r) => !(dests.has(canonicalTarget(r.target)) && r.state === "committed")),
             ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(w.dest) } : {}) })),
           ];
           return {

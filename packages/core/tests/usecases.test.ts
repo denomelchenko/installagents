@@ -3311,3 +3311,21 @@ describe("a repointed skill root (D-241)", () => {
     expect(readTrustedState(t.surface, "project").state.records[0]).not.toHaveProperty("real");
   });
 });
+
+describe("a per-skill link under --force (D-240)", () => {
+  it("keeps the other harness's record in project scope, so repair and remove still work", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "project", { ...request, targets: ["claude-code"] })).code).toBe(EXIT.clean);
+    mkdirSync(join(w.projectRoot, ".agents", "skills"), { recursive: true });
+    symlinkSync("../../.claude/skills/demo", join(w.projectRoot, ".agents", "skills", "demo"));
+    expect((await installArtifact(adapters, surface, "project", { ...request, targets: ["codex"], force: true })).code).toBe(EXIT.clean);
+    expect(readTrustedState(surface, "project").state.records).toHaveLength(2);
+    const repaired = await repair(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    const removed = await remove(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+});
