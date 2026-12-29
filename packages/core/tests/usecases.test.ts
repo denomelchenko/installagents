@@ -3758,3 +3758,41 @@ describe("refuses a project-scope server where the project root is home", () => 
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
   });
 });
+
+describe("project repair restores a deleted recorded copy", () => {
+  const setup = async () => {
+    const w = world();
+    mkdirSync(w.projectRoot, { recursive: true });
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const dest = join(w.projectRoot, ".agents", "skills", "demo");
+    return { w, surface, dest };
+  };
+
+  it("restores a deleted copy without --force and verify is clean", async () => {
+    const { surface, dest } = await setup();
+    rmSync(dest, { recursive: true });
+    const repaired = await repair(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(join(dest, "SKILL.md"), "utf8")).toBe("# demo");
+    expect(verify(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
+  });
+
+  it("still refuses a changed copy without --force", async () => {
+    const { surface, dest } = await setup();
+    writeFileSync(join(dest, "SKILL.md"), "# edited");
+    const repaired = await repair(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(repaired.code).toBe(EXIT.needsHuman);
+    expect(repaired.lines.join("\n")).toContain("config drift");
+  });
+
+  it("says not ours when the destination's record is removed", async () => {
+    const { surface, dest } = await setup();
+    const { state } = readTrustedState(surface, "project");
+    writeTrustedState(surface, "project", { ...state, records: state.records.filter((r) => !canonicalPath(r.target).startsWith(canonicalPath(dest))) });
+    const repaired = await repair(adapters, surface, "project", { name: "demo", approved: true, force: false });
+    expect(repaired.code).toBe(EXIT.needsHuman);
+    expect(repaired.lines.join("\n")).toContain("not ours");
+  });
+});

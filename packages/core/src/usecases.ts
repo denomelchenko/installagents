@@ -3133,7 +3133,7 @@ async function repairRecovered(
         if (managedProject) {
           const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
           if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
-          if (!force && (before.kind === "absent" || before.digest !== committed.digest)) throw new StoreError(`config drift: ${dest} has changed since it was recorded`);
+          if (!force && before.kind !== "absent" && before.digest !== committed.digest) throw new StoreError(`config drift: ${dest} has changed since it was recorded`);
         }
         entries.push({
           artifact: { name, kind: "skill" }, adapterId: adapter.id, target: dest, targetKind: "skill",
