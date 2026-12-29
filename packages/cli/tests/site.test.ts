@@ -1536,6 +1536,23 @@ describe("route-scoped console reads (C3)", () => {
     }
   }, 30000);
 
+  it("serves the doctor page in user scope when the project lock is unparsable", async () => {
+    const w = await seeded();
+    const projectState = join(w.projectRoot, ".installagents");
+    mkdirSync(projectState, { recursive: true });
+    writeFileSync(join(projectState, "lock.json"), "{ not json");
+    const { url, close } = await serveSite(w, 0, "user");
+    try {
+      const res = await fetch(new URL("/doctor.html", url));
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("Doctor");
+      expect(html).not.toContain("cannot read the lock");
+    } finally {
+      await close();
+    }
+  }, 30000);
+
   it("reads only the requested scope and only the artifact rows for an artifact page", async () => {
     const w = await seeded();
     const lines: string[] = [];

@@ -1302,7 +1302,7 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
       return { status: 200, type: HTML, body: installedPage(session.rows(), { mode: "served", home: deps.home }) };
     case "/doctor.html": {
       const projectLinked = projectStateLink(deps) !== null;
-      const projectLock = projectLinked ? null : readLock(lockPath(deps, "project"));
+      const projectLock = scope === "user" || projectLinked ? null : readLock(lockPath(deps, "project"));
       const skipped = scope !== "user" && projectNotVerified(deps, projectLock) !== null ? statePath(deps, "project") : undefined;
       const notes = scope !== "user" ? projectUncovered(adapters, deps, projectLock) : [];
       if (scope !== "project") {
