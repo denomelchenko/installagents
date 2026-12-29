@@ -4030,3 +4030,16 @@ describe("a project state link is never followed (CLI)", () => {
     expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 });
+
+describe("install refuses a manifest whose source.kind is not local", () => {
+  it("refuses install <dir> --target codex --confirm and writes nothing", async () => {
+    const w = world();
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "skill", name: w.name, source: { kind: "git", ref: "https://example.invalid/r" },
+    }));
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("manifest.json source.kind git is not supported; only local");
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+});

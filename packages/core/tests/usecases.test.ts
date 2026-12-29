@@ -4192,3 +4192,81 @@ describe("a same-name destination no entry target writes is foreign, not drift",
     expect(out).not.toContain("repair srv");
   });
 });
+
+describe("manifest source.kind other than local is refused where the source is taken in", () => {
+  it.each(["git", "registry"])("installArtifact refuses a skill manifest with source.kind %s", async (kind) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "skill", name: "demo", source: { kind, ref: "https://example.invalid/r" },
+    }));
+    const answer = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`manifest.json source.kind ${kind} is not supported; only local`);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", "demo"))).toBe(false);
+  });
+
+  it("installServer refuses a git mcp_server manifest before the dialog, journal or write", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc");
+    mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "srv", source: { kind: "git", ref: "https://example.invalid/r" }, server: { command: "node" },
+    }));
+    const answer = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines).toEqual(["manifest.json source.kind git is not supported; only local"]);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.home, ".codex"))).toBe(false);
+  });
+
+  it("updateArtifact refuses a source whose manifest has changed to source.kind git", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "skill", name: "demo", source: { kind: "local", ref: w.skill },
+    }));
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "skill", name: "demo", source: { kind: "git", ref: "https://example.invalid/r" },
+    }));
+    const answer = await updateArtifact(adapters, surface, "user", { name: "demo", approved: true });
+    expect(answer.code).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("manifest.json source.kind git is not supported; only local");
+  });
+
+  it("verifies clean and removes a server whose stored manifest has source.kind git", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc");
+    mkdirSync(serverDir, { recursive: true });
+    const manifest = {
+      kind: "mcp_server", name: "srv", source: { kind: "local", ref: serverDir }, server: { command: "node" },
+    };
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify(manifest));
+    const registered = await installServer(adapters, surface, "user", {
+      name: "srv", dir: serverDir, server: { command: "node" }, targets: ["codex"], approved: true,
+    });
+    expect(registered.code, registered.lines.join("\n")).toBe(EXIT.clean);
+    const storedGit = JSON.stringify({ ...manifest, source: { kind: "git", ref: "https://example.invalid/r" } });
+    const digest = new Store(join(w.home, ".installagents", "store")).putTree([
+      { path: "manifest.json", mode: "file", content: Buffer.from(storedGit) },
+    ]);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { version: number; entries: { name: string; digest: string }[] };
+    writeFileSync(lockFile, `${JSON.stringify({ ...lock, entries: lock.entries.map((e) => (e.name === "srv" ? { ...e, digest } : e)) }, null, 2)}\n`);
+    const state = readTrustedState(surface, "user").state;
+    writeTrustedState(surface, "user", {
+      ...state,
+      serverClaims: (state.serverClaims ?? []).map((claim) => ({ ...claim, artifactDigest: digest })),
+    });
+    const checked = verify(adapters, surface, readRoots(surface), "user");
+    expect(checked.code, checked.lines.join("\n")).toBe(EXIT.clean);
+    expect(checked.lines.join("\n")).toContain("ok:");
+    expect(checked.lines.join("\n")).not.toContain("not verified:");
+    const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+});

@@ -103,6 +103,7 @@ export function readArtifact(files: TreeFile[]): { kind: Kind; server: McpServer
     const reason = e instanceof ManifestError ? e.message.replace(/^manifest /, "") : "is not valid JSON";
     throw new ManifestError(e instanceof ManifestError && e.message === "manifest is not valid JSON" ? "manifest.json is not valid JSON" : `manifest.json ${reason}`);
   }
+  if (parsed.source.kind !== "local") throw new ManifestError(`manifest.json source.kind ${parsed.source.kind} is not supported; only local`);
   if (parsed.kind !== "mcp_server") return { kind: parsed.kind, server: null };
   if (!parsed.server) throw new ManifestError("manifest.json requires server.command");
   return { kind: "mcp_server", server: parsed.server };

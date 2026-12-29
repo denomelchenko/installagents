@@ -2021,6 +2021,7 @@ export async function installArtifact(
   // D-38's memory worry is the ceiling's to hold now — 64 MB, refused before the door spends the
   // rest. A link is recorded, never followed, so the escape check reads names and never bytes.
   const files = readSource(dir);
+  try { readArtifact(files); } catch (error) { if (!(error instanceof ManifestError)) throw error; return { code: EXIT.needsHuman, lines: [error.message] }; }
   // `treeDigest` is the value `putTree` returns; taken before the door and the store so a refused
   // install leaves the caller's home untouched and the preview names the same bytes the lock will.
   const digest = treeDigest(files);
@@ -2281,6 +2282,14 @@ export async function installServer(
   if (!targets.length) {
     return { code: EXIT.needsHuman, lines: [`install requires --target: the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
   }
+  // D-55: the door is asked before the tree is read, so only the manifest is read here to refuse a
+  // source kind this hub does not take in before any dialog, journal line or write.
+  const manifestPath = join(dir, "manifest.json");
+  const manifestInfo = lstatSync(manifestPath, { throwIfNoEntry: false });
+  const manifestOnly: TreeFile[] = manifestInfo?.isFile()
+    ? [{ path: "manifest.json", mode: "file" as const, content: new Uint8Array(readFileSync(manifestPath)) }]
+    : [];
+  try { readArtifact(manifestOnly); } catch (error) { if (!(error instanceof ManifestError)) throw error; return { code: EXIT.needsHuman, lines: [error.message] }; }
   const loader = loaderEnvRefusal(server);
   if (loader) return { code: EXIT.needsHuman, lines: [loader] };
   const opts = { home: surface.home, projectRoot: surface.projectRoot };

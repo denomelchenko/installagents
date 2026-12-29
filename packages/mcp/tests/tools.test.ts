@@ -2769,3 +2769,21 @@ describe("a project state link is never followed (MCP)", () => {
     expect(os.requests).toHaveLength(before);
   });
 });
+
+describe("hub_install refuses a manifest whose source.kind is not local", () => {
+  it("refuses a git manifest before the OS dialog and writes nothing", async () => {
+    const w = world();
+    const os = osRecorder();
+    writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({
+      kind: "skill", name: w.name, source: { kind: "git", ref: "https://example.invalid/r" },
+    }));
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
+    expect(answer.ok).toBe(false);
+    expect(answer.exit).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("manifest.json source.kind git is not supported; only local");
+    expect(os.requests).toHaveLength(0);
+    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+});

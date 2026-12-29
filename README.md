@@ -103,7 +103,7 @@ source directory as `ref` (so a project `lock.json` holds a path from your machi
 refuses a relative `ref` written by an earlier build: install from the directory again. A local
 artifact's manifest declares `source` as `{ "kind": "local", "ref": … }`; the lock reader also
 accepts a canonical `https://` URL without credentials as an entry `source`.
-There is no git, registry or remote catalog fetch.
+There is no git, registry or remote catalog fetch. A manifest whose source.kind is git or registry is refused.
 
 `install` and `update` leave `.git` (any depth, any case, directory or file) out of what they take
 from the source, and refuse a source holding a name that may hold a secret: `.env*` except
