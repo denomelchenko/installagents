@@ -3452,4 +3452,58 @@ describe("server claims seen from home and from a project (D-225)", () => {
     await t.ok(remove(adapters, t.fromProject, "user", { ...removal, targets: ["cursor"] }));
     expect(t.claims().map((c) => c.adapterId)).toEqual(["claude-code"]);
   });
+
+  const projectFile = (t: ReturnType<typeof setup>) => join(t.w.home, ".mcp.json");
+  const holdsSrv = (file: string) => existsSync(file) && readFileSync(file, "utf8").includes('"srv"');
+  const lockEntries = (t: ReturnType<typeof setup>) => JSON.parse(readFileSync(join(t.w.home, ".installagents", "lock.json"), "utf8")).entries;
+
+  it("keeps the project claim when a project repairs the user site, and home removes both", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(repair(adapters, t.fromProject, "user", removal));
+    expect(t.claims().map((c) => c.siteFile)).toContain(join(canonicalPath(t.w.home), ".mcp.json"));
+    await t.ok(remove(adapters, t.fromHome, "project", removal));
+    expect(holdsSrv(projectFile(t))).toBe(false);
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+  });
+
+  it("keeps both claims when both scopes are at home and a project repairs the user site", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(repair(adapters, t.fromProject, "user", removal));
+    expect(t.claims()).toHaveLength(2);
+    await t.ok(remove(adapters, t.fromHome, "project", removal));
+    expect(holdsSrv(projectFile(t))).toBe(false);
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+  });
+
+  it("keeps the project claim when a project removes the user site, and home removes the project one", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+    expect(t.claims().map((c) => c.siteFile)).toEqual([join(canonicalPath(t.w.home), ".mcp.json")]);
+    expect(lockEntries(t)).toHaveLength(1);
+    await t.ok(remove(adapters, t.fromHome, "project", removal));
+    expect(holdsSrv(projectFile(t))).toBe(false);
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+  });
+
+  it("keeps the project claim when a project removes one harness of two at user scope", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"], ["claude-code", "cursor"])));
+    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(remove(adapters, t.fromProject, "user", { ...removal, targets: ["claude-code"] }));
+    await t.ok(remove(adapters, t.fromHome, "project", { ...removal, targets: ["claude-code"] }));
+    expect(holdsSrv(projectFile(t))).toBe(false);
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+    expect(t.claims()).toEqual([]);
+    expect(lockEntries(t)).toEqual([]);
+  });
 });
