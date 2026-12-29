@@ -230,7 +230,11 @@ Ownership is per artifact kind:
   the harness config by hand and reinstall the server.
 - Two servers in one config file are independent: each has its own claim and digest, and removing
   or repairing one leaves the other's entry untouched.
-- On a shared root (project root equal to home, or aliased state roots), every user or project
+- A user-scope server write records claims from whatever directory it runs in; they are required
+  only on a shared root (project root equal to home, or aliased state roots). A server that an earlier
+  build installed from another directory has none: run `repair <name> --confirm` once from a directory
+  other than home, and it can then be removed from anywhere.
+- On a shared root, every user or project
   MCP server write maintains `ServerClaim` records atomically. A mutation with a different digest
   that would not rewrite every claimed site is refused with `SharedRootClaimConflictError` before
   any mutation. Removal and repair advance per covered physical claimed site, preserving uncovered

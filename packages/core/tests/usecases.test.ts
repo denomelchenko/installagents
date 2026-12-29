@@ -3329,3 +3329,96 @@ describe("a per-skill link under --force (D-240)", () => {
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
   });
 });
+
+describe("server claims seen from home and from a project (D-225)", () => {
+  const setup = () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const fromProject = { home: w.home, projectRoot: w.projectRoot };
+    const fromHome = { home: w.home, projectRoot: w.home };
+    const request = (args: string[], targets = ["claude-code"]) => {
+      const server = { command: "node", args };
+      writeFileSync(join(w.skill, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: w.skill }, digest: "a".repeat(64), server }));
+      return { name: "srv", dir: w.skill, server, targets, approved: true, force: false };
+    };
+    const ok = async (decision: Promise<{ code: number; lines: string[] }>) => {
+      const answer = await decision;
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+      return answer.lines.join("\n");
+    };
+    const claims = () => readTrustedState(fromProject, "user").state.serverClaims ?? [];
+    const olderBuild = () => writeTrustedState(fromProject, "user", { ...readTrustedState(fromProject, "user").state, serverClaims: [] });
+    const config = () => join(w.home, ".claude.json");
+    return { w, fromProject, fromHome, request, ok, claims, olderBuild, config };
+  };
+  const removal = { name: "srv", approved: true, force: false };
+
+  it("installs from a project and removes from home", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+    expect(t.claims()).toEqual([]);
+  });
+
+  it("installs from home, updates from a project and removes from home", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
+    t.request(["b.js"]);
+    await t.ok(updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true }));
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+  });
+
+  it("installs from home and removes from a project without leaving a claim", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+    expect(t.claims()).toEqual([]);
+  });
+
+  it("still removes an unclaimed older install from a project", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));
+    t.olderBuild();
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+  });
+
+  it("names the way out for an unclaimed older install, and that way works", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));
+    t.olderBuild();
+    const refused = await remove(adapters, t.fromHome, "user", removal);
+    expect(refused.code).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("installagents repair srv --confirm from another directory");
+    await t.ok(repair(adapters, t.fromProject, "user", removal));
+    await t.ok(remove(adapters, t.fromHome, "user", removal));
+  });
+
+  it("keeps an unclaimed harness in the lock when home removes a claimed one", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"])));
+    t.olderBuild();
+    await t.ok(installServer(adapters, t.fromProject, "user", t.request(["a.js"], ["cursor"])));
+    const said = await t.ok(remove(adapters, t.fromHome, "user", removal));
+    expect(said).toContain("srv stays installed for claude-code");
+    expect(JSON.parse(readFileSync(t.config(), "utf8")).mcpServers).toHaveProperty("srv");
+    await t.ok(remove(adapters, t.fromProject, "user", removal));
+    expect(t.claims()).toEqual([]);
+  });
+
+  it("changes nothing for a project of its own with an unclaimed harness", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromProject, "project", t.request(["a.js"], ["claude-code", "cursor"])));
+    const state = readTrustedState(t.fromProject, "project").state;
+    writeTrustedState(t.fromProject, "project", { ...state, serverClaims: state.serverClaims!.filter((c) => c.adapterId !== "cursor") });
+    const said = await t.ok(remove(adapters, t.fromProject, "project", removal));
+    expect(said).not.toContain("stays installed");
+    expect(JSON.parse(readFileSync(join(t.w.projectRoot, ".installagents", "lock.json"), "utf8")).entries).toEqual([]);
+  });
+
+  it("drops the claim of the one harness a project removes", async () => {
+    const t = setup();
+    await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"], ["claude-code", "cursor"])));
+    await t.ok(remove(adapters, t.fromProject, "user", { ...removal, targets: ["cursor"] }));
+    expect(t.claims().map((c) => c.adapterId)).toEqual(["claude-code"]);
+  });
+});
