@@ -155,6 +155,7 @@ export function buildMatrix(
     metaProbes.set(key, reason);
     return reason;
   };
+  const adaptersById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   for (const adapter of adapters) {
     for (const scope of scopes) {
       const lock = lockByName.get(scope)!;
@@ -176,7 +177,11 @@ export function buildMatrix(
             }
             continue;
           }
-          const entry = lock.get(name);
+          const named = lock.get(name);
+          const key = destKey(path);
+          const writes = !!named && named.kind !== "mcp_server" && (recordIndex.committedTargets.has(key) || named.targets.some((id) =>
+            (adaptersById.get(id)?.targets(scope, scopeOpts) as InstallTarget[] | undefined)?.some((t) => destKey(join(t.base, name)) === key)));
+          const entry = writes ? named : undefined;
           let digest: string | null = null;
           let reason: string | undefined;
           if (!isLink) {
@@ -264,7 +269,6 @@ export function buildMatrix(
     }
   }
   const seen = new Set(rows.map((r) => `${r.name}\u0000${r.harness}\u0000${r.scope}\u0000${r.kind ?? ""}`));
-  const adaptersById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   for (const scope of scopes) {
     const trusted = scope !== "project" || opts.authenticated?.project === true;
     const recordIndex = recordsByScope.get(scope)!;

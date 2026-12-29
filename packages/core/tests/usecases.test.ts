@@ -4142,3 +4142,53 @@ describe("verify with no user state or an unsigned legacy user state", () => {
     expect(answer.lines.join("\n")).not.toContain("not verified:");
   });
 });
+
+describe("a same-name destination no entry target writes is foreign, not drift", () => {
+  it("reports a hand-written directory in another harness's skills root as foreign and advises no repair", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const foreign = join(w.home, ".cursor", "skills", "demo");
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# mine, by hand");
+    const checked = verify(adapters, surface, readRoots(surface), "user");
+    expect(checked.code, checked.lines.join("\n")).toBe(EXIT.clean);
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain(`foreign: ${foreign}`);
+    expect(out).not.toContain("drift: demo @ cursor");
+    expect(out).not.toContain("repair demo");
+  });
+
+  it("still reports drift for both harnesses that share a skills root", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    writeFileSync(join(w.home, ".agents", "skills", "demo", "SKILL.md"), "# edited");
+    const checked = verify(adapters, surface, readRoots(surface), "user");
+    expect(checked.code, checked.lines.join("\n")).toBe(EXIT.drift);
+    const lines = diagnose(adapters, surface, readRoots(surface), "user").lines;
+    expect(lines.some((line) => line.startsWith("drift: demo @ codex"))).toBe(true);
+    expect(lines.some((line) => line.startsWith("drift: demo @ openhands"))).toBe(true);
+  });
+
+  it("reports a manifest-less skill directory named like an installed MCP server as foreign, not drift", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const serverDir = join(w.home, "srvsrc");
+    mkdirSync(serverDir, { recursive: true });
+    writeFileSync(join(serverDir, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: serverDir }, server: { command: "sh" } }));
+    const registered = await installServer(adapters, surface, "user", { name: "srv", dir: serverDir, server: { command: "sh" }, targets: ["claude-code"], approved: true });
+    expect(registered.code, registered.lines.join("\n")).toBe(EXIT.clean);
+    const foreign = join(w.home, ".cursor", "skills", "srv");
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(foreign, "SKILL.md"), "# mine, by hand");
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    const out = answer.lines.join("\n");
+    expect(out).toContain(`foreign: ${foreign}`);
+    expect(out).not.toContain("drift: srv @ cursor");
+    expect(out).not.toContain("repair srv");
+  });
+});
