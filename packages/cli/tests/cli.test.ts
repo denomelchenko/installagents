@@ -3733,3 +3733,23 @@ describe("install names the artifact from the resolved path (D-247)", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 });
+
+describe("prune --scope all (D-248)", () => {
+  it("is prune with no scope, in the preview and with --confirm", async () => {
+    const w = world();
+    for (const body of ["# demo", "# demo v2"]) {
+      writeFileSync(join(w.skill, "SKILL.md"), body);
+      expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+      expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    }
+    w.lines = [];
+    const code = await runCli(["prune"], deps(w));
+    const preview = w.lines;
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "all"], deps(w))).toBe(code);
+    expect(w.lines).toEqual(preview);
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "all", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain("would delete");
+  });
+});

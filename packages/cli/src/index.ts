@@ -31,7 +31,7 @@ function named(error: unknown): error is Error {
   return isNamedError(error);
 }
 
-const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove, repair and prune take one root, so --scope all is refused there";
+const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--replace] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove and repair take one root, so --scope all is refused there";
 
 type Plan = PlanInfo;
 
@@ -155,7 +155,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   // A writing verb touches one root, so `--scope` answers it exactly as `--project` does. `--scope
   // all` names two roots and a write has one, so it is refused rather than narrowed in silence.
   const writes = cmd === "install" || cmd === "remove" || cmd === "repair" || cmd === "update" || cmd === "prune";
-  if ((writes || cmd === "unlock") && asked === "all") {
+  // `prune` alone may name both: with no scope it already visits both roots.
+  if (((writes && cmd !== "prune") || cmd === "unlock") && asked === "all") {
     deps.out(`a writing verb touches one root: name it with --project or --scope project`);
     return EXIT.needsHuman;
   }
