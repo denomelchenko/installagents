@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
@@ -3391,6 +3391,38 @@ describe("a repointed skill root (D-241)", () => {
     rmSync(join(w.home, ".installagents", "state.json"));
     expect((await installArtifact(adapters, surface, "user", { ...request, targets: ["claude-code"] })).code).toBe(EXIT.clean);
     const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false, targets: ["claude-code"] });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("refuses a foreign byte-identical copy at the staying plain copy (D-241)", async () => {
+    const t = await repointed(["codex", "claude-code"], "../.agents/skills");
+    rmSync(t.link);
+    cpSync(t.mine, t.link, { recursive: true });
+    const removed = await remove(adapters, t.surface, "user", { ...removal, targets: ["codex"] });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+    const moved = join(t.w.home, "moved");
+    renameSync(t.link, moved);
+    symlinkSync(moved, t.link);
+    const answer = await remove(adapters, t.surface, "user", removal);
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(readFileSync(join(moved, "demo", "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("counts a plain copy under a symlinked HOME as plain, so repair succeeds (D-241)", async () => {
+    const w = world();
+    renameSync(w.home, `${w.home}-real`);
+    symlinkSync(`${w.home}-real`, w.home);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["codex", "claude-code"], approved: true, force: false };
+    mkdirSync(join(w.home, ".agents", "skills"), { recursive: true });
+    mkdirSync(join(w.home, ".claude"), { recursive: true });
+    symlinkSync("../.agents/skills", join(w.home, ".claude", "skills"));
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    rmSync(join(w.home, ".claude", "skills"));
+    cpSync(join(w.home, ".agents", "skills"), join(w.home, ".claude", "skills"), { recursive: true });
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false, targets: ["codex"] });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
     const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
     expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);

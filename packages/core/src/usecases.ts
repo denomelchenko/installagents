@@ -1113,7 +1113,7 @@ function committedAt(state: UserState | null, dest: string): StateRecord | undef
 
 /** D-241: a copy at a destination reached through a link may be another root's, so only a plain copy counts. */
 function holdsPlainBytes(surface: Surface, scope: Scope, dest: string, digest: string): boolean {
-  if (!pathPresent(dest) || canonicalTarget(dest) !== join(canonicalTarget(surface.home), relative(surface.home, dest))) return false;
+  if (!pathPresent(dest) || canonicalTarget(dest) !== join(canonicalPath(surface.home), relative(surface.home, dest))) return false;
   try { return holdsBytes(dest, digest, join(stateRoot(surface, scope), "store")); } catch { return false; }
 }
 
@@ -1852,9 +1852,10 @@ async function removeRecovered(
       for (const id of lockAfter.entries.find((e) => e.name === name)?.targets ?? []) {
         for (const t of byId(id)?.targets(scope, opts) ?? []) {
           const dest = join(t.base, name);
-          if (!proof || have.has(canonicalTarget(dest)) || holdsPlainBytes(surface, scope, dest, entry.digest)) continue;
+          if (!proof || have.has(canonicalTarget(dest))) continue;
           have.add(canonicalTarget(dest));
-          copies.push({ ...proof, target: dest });
+          // A plain copy holding our bytes is recorded where it is; anything else keeps the old real directory.
+          copies.push({ ...proof, target: dest, ...(holdsPlainBytes(surface, scope, dest, entry.digest) ? { real: canonicalTarget(dest) } : {}) });
         }
       }
       return {
