@@ -52,7 +52,7 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
 - A writing tool never takes scope `all`. `hub_install` writes one root (`project: true` for
   project, user otherwise), and so does `hub_repair` (without `project`, the root that records the
   name). `hub_remove` and `hub_update` write every root that records the name. On the CLI every write
-  takes one root. `hub_verify`, `hub_doctor` and `hub_list` read both roots.
+  except `prune` takes one root. `hub_verify`, `hub_doctor` and `hub_list` read both roots.
 
 ## For humans
 
@@ -205,7 +205,8 @@ identity and canonicalises both scopes to the canonical user state root for priv
 An unsigned or wrongly signed **project** state is untrusted. The hub refuses every project write,
 including an explicit `--force`, until the metadata is reset by hand: remove the project's
 `.installagents/state.json` (inspect `installagents doctor` first). `verify` and `hub_verify` then
-print `not verified:` with that file's path and exit `5` (`3` when other rows have drifted), never `ok`. A project lock that lists
+print `not verified:` with that file's path and exit `5` (`3` when rows have drifted, `1` when rows
+are missing or unreadable), never `ok`. A project lock that lists
 entries with no `state.json` beside it, as in a fresh clone, gets the same answer. A forged or
 unsigned project lock is never ownership evidence. Legacy unsigned user state is read as legacy and re-signed on the
 next user write.
