@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -3885,6 +3885,161 @@ describe("verify with an untrusted project state (D-249)", () => {
     expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain(`not verified: mate at ${join(w.projectRoot, ".agents", "skills", "mate")} - the project lock lists it and no record on this machine covers it`);
     expect(w.lines.join("\n")).not.toContain("ok:");
+  });
+});
+
+describe("recovery commands projectUncovered prints run as printed", () => {
+  const lockFile = (root: string) => join(root, ".installagents", "lock.json");
+  const editLock = (root: string, edit: (lock: { entries: { name: string; kind: string; digest: string; targets: string[] }[] }) => void) => {
+    const file = lockFile(root);
+    const lock = JSON.parse(readFileSync(file, "utf8")) as { entries: { name: string; kind: string; digest: string; targets: string[] }[] };
+    edit(lock);
+    writeFileSync(file, JSON.stringify(lock) + "\n");
+  };
+  const writeServerManifest = (dir: string, name: string, args: string[]) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+    kind: "mcp_server", name, source: { kind: "local", ref: dir }, digest: "a".repeat(64),
+    targets: ["claude-code", "cursor"], provenance: { source: dir }, server: { command: "node", args },
+  }));
+  const serverSource = (name: string, args: string[]): string => {
+    const dir = join(mkdtempSync(join(tmpdir(), "recover-srv-")), name);
+    mkdirSync(dir);
+    writeServerManifest(dir, name, args);
+    return dir;
+  };
+  const recovery = (lines: string[], source: string): { line: string; argv: string[] } => {
+    const line = lines.find((l) => l.startsWith("not verified: ") && l.includes("installagents install "));
+    expect(line, lines.join("\n")).toBeDefined();
+    const at = line!.indexOf("installagents install ") + "installagents ".length;
+    const rest = line!.slice(at);
+    const keep = rest.indexOf(" to keep it");
+    const command = (keep >= 0 ? rest.slice(0, keep) : rest).replace(/<source of [^>]+>/, source);
+    return { line: line!, argv: command.split(/\s+/) };
+  };
+  const fixFiles = (line: string, name: string): string[] => {
+    const match = new RegExp(`delete the ${name} entry from (.*?)(?: to drop it| if it is there, then run|, then run)`).exec(line);
+    expect(match, line).not.toBeNull();
+    return match![1]!.split(", ");
+  };
+  const deleteEntry = (files: string[], name: string): void => {
+    for (const file of files) {
+      const doc = JSON.parse(readFileSync(file, "utf8")) as { mcpServers: Record<string, unknown> };
+      delete doc.mcpServers[name];
+      writeFileSync(file, JSON.stringify(doc) + "\n");
+    }
+  };
+
+  it("recovers a server whose lock target shrank and whose other config entry is gone", async () => {
+    const w = world();
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code,cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    editLock(w.projectRoot, (lock) => { lock.entries[0]!.digest = "b".repeat(64); lock.entries[0]!.targets = ["claude-code"]; });
+    const cursorFile = join(w.projectRoot, ".cursor", "mcp.json");
+    deleteEntry([cursorFile], "srv");
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    const { line, argv } = recovery(w.lines, source);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    expect(line).toContain(`delete the srv entry from ${mcp}, then run `);
+    expect(argv[argv.indexOf("--name") + 1]).toBe("srv");
+    expect(argv[argv.indexOf("--target") + 1]).toBe("claude-code,cursor");
+    deleteEntry(fixFiles(line, "srv"), "srv");
+    w.lines = [];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
+  });
+
+  it("recovers a server whose lock was deleted and whose source changed", async () => {
+    const w = world();
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code,cursor", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    rmSync(lockFile(w.projectRoot));
+    writeServerManifest(source, "srv", ["server-v2.js"]);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.needsHuman);
+    const { line, argv } = recovery(w.lines, source);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const cursorFile = join(w.projectRoot, ".cursor", "mcp.json");
+    expect(fixFiles(line, "srv").sort()).toEqual([mcp, cursorFile].sort());
+    expect(argv[argv.indexOf("--name") + 1]).toBe("srv");
+    expect(argv[argv.indexOf("--target") + 1]).toBe("claude-code,cursor");
+    deleteEntry(fixFiles(line, "srv"), "srv");
+    w.lines = [];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
+  });
+
+  it("recovers a skill installed under another name after its lock digest changed", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--name", "other", "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    editLock(w.projectRoot, (lock) => { lock.entries[0]!.digest = "b".repeat(64); });
+    const dest = join(w.projectRoot, ".agents", "skills", "other");
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.drift);
+    const { line, argv } = recovery(w.lines, w.skill);
+    expect(line).toContain("installagents install <source of other> --name other --target codex --project --confirm");
+    expect(argv[argv.indexOf("--name") + 1]).toBe("other");
+    renameSync(dest, `${dest}.aside`);
+    w.lines = [];
+    expect(await runCli(argv, deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
+  });
+
+  it("recovers a skill in a fresh clone with no state", async () => {
+    const installed = world();
+    expect(await runCli(["install", installed.skill, "--target", "codex", "--project", "--confirm"], deps(installed))).toBe(EXIT.clean);
+    const projectRoot = mkdtempSync(join(tmpdir(), "clone-"));
+    cpSync(join(installed.projectRoot, ".agents"), join(projectRoot, ".agents"), { recursive: true });
+    mkdirSync(join(projectRoot, ".installagents"), { recursive: true });
+    cpSync(lockFile(installed.projectRoot), lockFile(projectRoot));
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const lines: string[] = [];
+    const cloneDeps = { home, projectRoot, out: (line: string) => lines.push(line), approveOs: async () => ({ approved: true as const }) };
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.needsHuman);
+    const { line, argv } = recovery(lines, installed.skill);
+    const dest = join(projectRoot, ".agents", "skills", installed.name);
+    expect(line).toContain(`installagents install <source of ${installed.name}> --name ${installed.name} --target codex --project --confirm`);
+    renameSync(dest, `${dest}.aside`);
+    lines.length = 0;
+    expect(await runCli(argv, cloneDeps)).toBe(EXIT.clean);
+    lines.length = 0;
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.clean);
+  });
+
+  it("recovers a server in a fresh clone with no state", async () => {
+    const installed = world();
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code", "--project", "--confirm"], deps(installed))).toBe(EXIT.clean);
+    const projectRoot = mkdtempSync(join(tmpdir(), "clone-"));
+    mkdirSync(join(projectRoot, ".installagents"), { recursive: true });
+    cpSync(lockFile(installed.projectRoot), lockFile(projectRoot));
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const lines: string[] = [];
+    const cloneDeps = { home, projectRoot, out: (line: string) => lines.push(line), approveOs: async () => ({ approved: true as const }) };
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.needsHuman);
+    const mcp = join(projectRoot, ".mcp.json");
+    expect(lines.join("\n")).toContain(`delete the srv entry from ${mcp} if it is there`);
+    const { argv } = recovery(lines, source);
+    lines.length = 0;
+    expect(await runCli(argv, cloneDeps)).toBe(EXIT.clean);
+    lines.length = 0;
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.clean);
+  });
+
+  it("verify exits 0 after update of a project skill and a project server", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    writeServerManifest(source, "srv", ["server-v2.js"]);
+    expect(await runCli(["update", w.name, "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["update", "srv", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("ok:");
   });
 });
 

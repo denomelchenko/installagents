@@ -4177,7 +4177,7 @@ describe("project lock entries no local record covers", () => {
     const dest = join(w.projectRoot, ".agents", "skills", "demo");
     rmSync(dest, { recursive: true, force: true });
     writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: "x; rm -rf y" })]);
-    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`;
+    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --name demo --target codex --project --confirm`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain(expected);
@@ -4191,7 +4191,7 @@ describe("project lock entries no local record covers", () => {
     expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
     const dest = join(w.projectRoot, ".agents", "skills", "demo");
     writeLock(w.projectRoot, [mate("b".repeat(64), { name: "demo", ref: "x; rm -rf y" })]);
-    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`;
+    const expected = `not verified: demo at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run installagents install <source of demo> --name demo --target codex --project --confirm`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code).toBe(EXIT.drift);
     expect(answer.lines.join("\n")).toContain(expected);
@@ -4205,7 +4205,7 @@ describe("project lock entries no local record covers", () => {
     const dest = join(w.projectRoot, ".agents", "skills", "demo");
     writeLock(w.projectRoot, []);
     writeFileSync(join(dest, "SKILL.md"), "# edited");
-    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --target codex --project --confirm to keep it`;
+    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --name demo --target codex --project --confirm to keep it`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain(expected);
@@ -4218,7 +4218,7 @@ describe("project lock entries no local record covers", () => {
     expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
     const dest = join(w.projectRoot, ".agents", "skills", "demo");
     rmSync(lockFile(w));
-    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --target codex --project --confirm to keep it`;
+    const expected = `not verified: demo at ${dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of demo> --name demo --target codex --project --confirm to keep it`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain(expected);
@@ -4232,7 +4232,8 @@ describe("project lock entries no local record covers", () => {
     expect((await installSrv(surface, dir, ["claude-code", "cursor"])).code).toBe(EXIT.clean);
     editLock(w, (lock) => { lock.entries[0]!.targets = ["claude-code"]; });
     const file = join(w.projectRoot, ".cursor", "mcp.json");
-    const expected = `not verified: srv at ${file} - this machine installed it and the project lock has no entry for it; delete the srv entry from ${file} to drop it, or delete the srv entry from ${file} and then run installagents install <source of srv> --target cursor --project --confirm to keep it`;
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const expected = `not verified: srv at ${file} - this machine installed it and the project lock has no entry for it; delete the srv entry from ${mcp}, ${file} to drop it, or delete the srv entry from ${mcp}, ${file} and then run installagents install <source of srv> --name srv --target claude-code,cursor --project --confirm to keep it`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain(expected);
@@ -4324,7 +4325,7 @@ describe("project lock entries no local record covers", () => {
     const first = verify(adapters, surface, readRoots(surface), "project");
     const line = first.lines.find((l) => l.startsWith(`not verified: demo at ${dest} - the project lock names a different version`));
     expect(line).toBeDefined();
-    expect(line).toContain(`move that copy aside if it is there, then run installagents install <source of demo> --target codex --project --confirm`);
+    expect(line).toContain(`move that copy aside if it is there, then run installagents install <source of demo> --name demo --target codex --project --confirm`);
     expect(first.code).toBe(EXIT.drift);
     renameSync(dest, `${dest}.backup`);
     expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
@@ -4342,7 +4343,7 @@ describe("project lock entries no local record covers", () => {
     const first = verify(adapters, surface, readRoots(surface), "project");
     const line = first.lines.find((l) => l.startsWith(`not verified: srv at ${file} - the project lock names a different version`));
     expect(line).toBeDefined();
-    expect(line).toContain(`delete the srv entry from ${file}, then run installagents install <source of srv> --target claude-code --project --confirm`);
+    expect(line).toContain(`delete the srv entry from ${file}, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`);
     expect(first.code).toBe(EXIT.needsHuman);
     writeFileSync(file, JSON.stringify({ mcpServers: {} }) + "\n");
     expect((await installSrv(surface, dir, ["claude-code"])).code).toBe(EXIT.clean);

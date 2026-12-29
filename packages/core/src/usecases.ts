@@ -178,10 +178,28 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     seen.add(key);
     lines.push(line);
   };
+  const known = (id: string): boolean => adapterList.some((a) => a.id === id);
+  const serverTargets = (name: string): string[] => [...new Set([
+    ...entries.filter((e) => e.name === name).flatMap((e) => e.targets),
+    ...(state.serverClaims ?? []).filter((c) => c.name === name).map((c) => c.adapterId),
+  ].filter(known))];
+  const holdingFiles = (name: string, targets: readonly string[]): string[] => {
+    const files: string[] = [];
+    for (const id of targets) {
+      const site = adapterList.find((a) => a.id === id)?.config?.("project", opts);
+      if (!site) continue;
+      let config: Record<string, unknown>;
+      try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }); } catch { continue; }
+      if (Object.hasOwn(config, name) && !files.includes(site.file)) files.push(site.file);
+    }
+    return files;
+  };
   for (const entry of entries) {
     if (onlyName !== undefined && entry.name !== onlyName) continue;
     let resolved = false;
-    const reinstall = `installagents install <source of ${entry.name}> --target ${entry.targets.join(",")} --project --confirm`;
+    const targets = entry.kind === "mcp_server" ? serverTargets(entry.name) : entry.targets.filter(known);
+    const reinstall = `installagents install <source of ${entry.name}> --name ${entry.name} --target ${targets.join(",")} --project --confirm`;
+    const fixFrom = entry.kind === "mcp_server" ? holdingFiles(entry.name, targets).join(", ") : "";
     for (const id of entry.targets) {
       const adapter = adapterList.find((a) => a.id === id);
       if (!adapter) continue;
@@ -190,8 +208,9 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         if (!site) continue;
         resolved = true;
         const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site));
-        if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it`);
-        else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${site.file}, then run ${reinstall}`);
+        const from = fixFrom || site.file;
+        if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it; delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
+        else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
       } else {
         for (const target of adapter.targets("project", opts)) {
           const dest = join(target.base, entry.name);
@@ -199,7 +218,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
           const found = [committedAt(state, dest), committedAt(state, canonicalPath(dest))].filter((r): r is StateRecord => r !== undefined);
           const covered = found.some((r) => r.digest === entry.digest);
           if (!covered && found.length) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run ${reinstall}`);
-          else if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock lists it and no record on this machine covers it`);
+          else if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock lists it and no record on this machine covers it; move that copy aside if it is there, then run ${reinstall}`);
         }
       }
     }
@@ -224,7 +243,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
       if (match !== undefined) break;
     }
     if (match === undefined) continue;
-    add(`${name}\u0000${at}`, `not verified: ${name} at ${match.dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of ${name}> --target ${match.id} --project --confirm to keep it`);
+    add(`${name}\u0000${at}`, `not verified: ${name} at ${match.dest} - this machine installed it and the project lock has no entry for it; move that copy aside to drop it, or move that copy aside and then run installagents install <source of ${name}> --name ${name} --target ${match.id} --project --confirm to keep it`);
   }
   for (const claim of state.serverClaims ?? []) {
     if (onlyName !== undefined && claim.name !== onlyName) continue;
@@ -234,7 +253,9 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     const config = readConfigEntries({ file: site.file, format: site.format, key: site.key });
     if (!Object.hasOwn(config, claim.name)) continue;
     if (entries.some((e) => e.kind === "mcp_server" && e.name === claim.name && e.targets.includes(claim.adapterId))) continue;
-    add(`${claim.name}\u0000${claim.adapterId}`, `not verified: ${claim.name} at ${site.file} - this machine installed it and the project lock has no entry for it; delete the ${claim.name} entry from ${site.file} to drop it, or delete the ${claim.name} entry from ${site.file} and then run installagents install <source of ${claim.name}> --target ${claim.adapterId} --project --confirm to keep it`);
+    const targets = serverTargets(claim.name);
+    const fixFrom = holdingFiles(claim.name, targets).join(", ");
+    add(`${claim.name}\u0000${claim.adapterId}`, `not verified: ${claim.name} at ${site.file} - this machine installed it and the project lock has no entry for it; delete the ${claim.name} entry from ${fixFrom} to drop it, or delete the ${claim.name} entry from ${fixFrom} and then run installagents install <source of ${claim.name}> --name ${claim.name} --target ${targets.join(",")} --project --confirm to keep it`);
   }
   return lines;
 }
