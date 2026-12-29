@@ -3397,8 +3397,8 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     const stateBefore = readFileSync(statePathNow, "utf8");
     const lockBefore = readFileSync(lockPathNow, "utf8");
     w.lines = [];
-    expect(await runCli(["install", s.dir, "--target", "claude-code,codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain("shared root claim conflict");
+    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("srv is already installed for claude-code; install cannot replace its content for only codex");
     expect(readFileSync(statePathNow, "utf8")).toBe(stateBefore);
     expect(readFileSync(lockPathNow, "utf8")).toBe(lockBefore);
     expect(readFileSync(claudeConfig, "utf8")).toBe(claudeBefore);
@@ -3439,6 +3439,22 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     expect(state.records).toEqual([]);
     expect(state.pending).toBeUndefined();
     expect(existsSync(claudeConfig)).toBe(false);   // the hub created this file, so the removal took it
+  });
+
+  it("refuses a project MCP server install at home for a split harness while the user-scope server still updates", async () => {
+    const w = sharedWorld();
+    const s = makeServer("srv", "a".repeat(64), ["-e", "1"]);
+    const before = readdirSync(w.home).sort();
+    w.lines = [];
+    expect(await runCli(["install", s.dir, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("drop --project");
+    expect(readdirSync(w.home).sort()).toEqual(before);
+    expect(existsSync(join(w.home, ".claude.json"))).toBe(false);
+    expect(existsSync(join(w.home, ".mcp.json"))).toBe(false);
+    expect(await runCli(["install", s.dir, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeServer(s.dir, "srv", "b".repeat(64), ["-e", "2"]);
+    w.lines = [];
+    expect(await runCli(["update", "srv", "--confirm"], deps(w))).toBe(EXIT.clean);
   });
 
   it("removes only the requested shared-root server target and keeps every other claim, config, lock record and manifest", async () => {

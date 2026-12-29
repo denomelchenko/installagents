@@ -6,7 +6,7 @@ import { dirname, join, relative } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
 import { canonical, recordedSource } from "../src/approval.js";
-import type { Adapter, Artifact, InstallTarget } from "../src/adapter.js";
+import type { Adapter, Artifact, InstallTarget, Scope } from "../src/adapter.js";
 import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate, readRoots, recoverPendingUnderLock, remove, repair, updateArtifact, verify } from "../src/usecases.js";
 import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
 import { readJournal } from "../src/journal.js";
@@ -1832,7 +1832,8 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const stateBefore = readFileSync(stateAt(w, "project"), "utf8");
     const lockBefore = readFileSync(lockAt(w, "project"), "utf8");
     const claudeBefore = readFileSync(join(w.root, ".claude.json"), "utf8");
-    const conflict = await installServer(adapters, surface, "project", { name: "srv", dir: dirB, server: { command: "node", args: ["-e", "2"] }, targets: ["claude-code", "codex"], approved: true });
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
+    const conflict = await installServer(older, surface, "project", { name: "srv", dir: dirB, server: { command: "node", args: ["-e", "2"] }, targets: ["claude-code", "codex"], approved: true });
     expect(conflict.code).toBe(EXIT.needsHuman);
     expect(conflict.lines.join("\n")).toContain("shared root claim conflict");
     expect(readFileSync(stateAt(w, "project"), "utf8")).toBe(stateBefore);
@@ -2478,7 +2479,8 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const dir = serverSource(w, "srv", "a".repeat(64));
     const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, approved: true };
-    const first = await installServer(adapters, surface, "project", { ...request, targets: ["codex", "claude-code"] });
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
+    const first = await installServer(older, surface, "project", { ...request, targets: ["codex", "claude-code"] });
     expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
     const partial = await installServer(adapters, surface, "project", { ...request, targets: ["codex"] });
     expect(partial.code, partial.lines.join("\n")).toBe(EXIT.clean);
@@ -2504,7 +2506,8 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const surface = { home: w.home, projectRoot: w.projectRoot };
     const dir = serverSource(w, "srv", "a".repeat(64));
     const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, approved: true };
-    const installed = await installServer(adapters, surface, "project", { ...request, targets: ["codex", "claude-code"] });
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
+    const installed = await installServer(older, surface, "project", { ...request, targets: ["codex", "claude-code"] });
     expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
     const claude = join(w.root, ".mcp.json");
     writeFileSync(claude, "{}\n");
@@ -3465,8 +3468,9 @@ describe("server claims seen from home and from a project (D-225)", () => {
     };
     const claims = () => readTrustedState(fromProject, "user").state.serverClaims ?? [];
     const olderBuild = () => writeTrustedState(fromProject, "user", { ...readTrustedState(fromProject, "user").state, serverClaims: [] });
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
     const config = () => join(w.home, ".claude.json");
-    return { w, fromProject, fromHome, request, ok, claims, olderBuild, config };
+    return { w, fromProject, fromHome, request, ok, claims, olderBuild, older, config };
   };
   const removal = { name: "srv", approved: true, force: false };
 
@@ -3527,7 +3531,7 @@ describe("server claims seen from home and from a project (D-225)", () => {
 
   it("names no way out for a project file that a repair from another directory cannot reach", async () => {
     const t = setup();
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     t.request(["b.js"]);
     await t.ok(updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true }));
     const refused = await remove(adapters, t.fromHome, "project", removal);
@@ -3583,7 +3587,7 @@ describe("server claims seen from home and from a project (D-225)", () => {
 
   it("keeps the project claim when a project repairs the user site, and home removes both", async () => {
     const t = setup();
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     await t.ok(repair(adapters, t.fromProject, "user", removal));
     expect(t.claims().map((c) => c.siteFile)).toContain(join(canonicalPath(t.w.home), ".mcp.json"));
     await t.ok(remove(adapters, t.fromHome, "project", removal));
@@ -3596,7 +3600,7 @@ describe("server claims seen from home and from a project (D-225)", () => {
   it("keeps both claims when both scopes are at home and a project repairs the user site", async () => {
     const t = setup();
     await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     await t.ok(repair(adapters, t.fromProject, "user", removal));
     expect(t.claims()).toHaveLength(2);
     await t.ok(remove(adapters, t.fromHome, "project", removal));
@@ -3609,7 +3613,7 @@ describe("server claims seen from home and from a project (D-225)", () => {
   it("keeps the project claim when a project removes the user site, and home removes the project one", async () => {
     const t = setup();
     await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"])));
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     await t.ok(remove(adapters, t.fromProject, "user", removal));
     expect(t.claims().map((c) => c.siteFile)).toEqual([join(canonicalPath(t.w.home), ".mcp.json")]);
     expect(lockEntries(t)).toHaveLength(1);
@@ -3622,7 +3626,7 @@ describe("server claims seen from home and from a project (D-225)", () => {
   it("keeps the project claim when a project removes one harness of two at user scope", async () => {
     const t = setup();
     await t.ok(installServer(adapters, t.fromHome, "user", t.request(["a.js"], ["claude-code", "cursor"])));
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     await t.ok(remove(adapters, t.fromProject, "user", { ...removal, targets: ["claude-code"] }));
     await t.ok(remove(adapters, t.fromHome, "project", { ...removal, targets: ["claude-code"] }));
     expect(holdsSrv(projectFile(t))).toBe(false);
@@ -3664,10 +3668,83 @@ describe("server claims seen from home and from a project (D-225)", () => {
 
   it.each(["remove", "repair"])("installs new content at home after a project %s of a file it wrote from home", async (verb) => {
     const t = setup();
-    await t.ok(installServer(adapters, t.fromHome, "project", t.request(["a.js"])));
+    await t.ok(installServer(t.older, t.fromHome, "project", t.request(["a.js"])));
     t.request(["b.js"]);
     await t.ok(updateArtifact(adapters, t.fromProject, "user", { name: "srv", approved: true }));
     await t.ok(verb === "remove" ? remove(adapters, t.fromProject, "user", removal) : repair(adapters, t.fromProject, "user", removal));
     await t.ok(installServer(adapters, t.fromHome, "user", t.request(["c.js"])));
+  });
+});
+
+describe("refuses a project-scope server where the project root is home", () => {
+  const setup = () => {
+    const root = mkdtempSync(join(tmpdir(), "uc-home-project-"));
+    const home = join(root, "home");
+    const dir = join(root, "srv");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(dir, { recursive: true });
+    const writeManifest = (args: string[] = []) => writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "srv", source: { kind: "local", ref: dir }, digest: "a".repeat(64),
+      server: { command: "node", ...(args.length ? { args } : {}) },
+    }));
+    writeManifest();
+    const request = (targets: string[]) => ({ name: "srv", dir, server: { command: "node" }, targets, approved: true, force: false });
+    return { root, home, dir, writeManifest, request };
+  };
+
+  it.each(["home", "symlink"] as const)("refuses claude-code, opencode and windsurf-devin when projectRoot is %s, while cursor and codex install", async (kind) => {
+    const makeSurface = (t: ReturnType<typeof setup>) => {
+      const projectRoot = kind === "home" ? t.home : join(t.root, "home-link");
+      if (kind === "symlink") symlinkSync(t.home, projectRoot);
+      return { home: t.home, projectRoot };
+    };
+    for (const id of ["claude-code", "opencode", "windsurf-devin"]) {
+      const t = setup();
+      const answer = await installServer(adapters, makeSurface(t), "project", t.request([id]));
+      expect(answer.code, `${kind} ${id}: ${answer.lines.join("\n")}`).toBe(EXIT.needsHuman);
+      expect(existsSync(join(t.home, ".installagents", "lock.json")), `${kind} ${id} lock`).toBe(false);
+      for (const file of [join(t.home, ".mcp.json"), join(t.home, "opencode.json"), join(t.home, ".devin", "mcp_config.json")]) {
+        expect(existsSync(file), `${kind} ${id} ${file}`).toBe(false);
+      }
+    }
+    for (const id of ["cursor", "codex"]) {
+      const t = setup();
+      const answer = await installServer(adapters, makeSurface(t), "project", t.request([id]));
+      expect(answer.code, `${kind} ${id}: ${answer.lines.join("\n")}`).toBe(EXIT.clean);
+    }
+  });
+
+  it("refuses the whole target list when one harness would keep a second file", async () => {
+    const t = setup();
+    const answer = await installServer(adapters, { home: t.home, projectRoot: t.home }, "project", t.request(["cursor", "claude-code"]));
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toBe("refused: the project root is your home directory, and claude-code would keep a second server file there; drop --project (MCP: project: true)");
+    expect(existsSync(join(t.home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
+  it("updates at user scope from home after a manifest change", async () => {
+    const t = setup();
+    const fromHome = { home: t.home, projectRoot: t.home };
+    expect((await installServer(adapters, fromHome, "user", t.request(["claude-code"]))).code).toBe(EXIT.clean);
+    t.writeManifest(["b.js"]);
+    const updated = await updateArtifact(adapters, fromHome, "user", { name: "srv", approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("refuses update of a project entry recorded by an older build, while repair and remove still succeed", async () => {
+    const t = setup();
+    const fromHome = { home: t.home, projectRoot: t.home };
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
+    expect((await installServer(older, fromHome, "project", t.request(["claude-code"]))).code).toBe(EXIT.clean);
+    const unchanged = await updateArtifact(adapters, fromHome, "project", { name: "srv", approved: true });
+    expect(unchanged.code, unchanged.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(unchanged.lines.join("\n")).toContain("the project root is your home directory, and claude-code would keep a second server file there");
+    t.writeManifest(["b.js"]);
+    const changed = await updateArtifact(adapters, fromHome, "project", { name: "srv", approved: true });
+    expect(changed.code, changed.lines.join("\n")).toBe(EXIT.needsHuman);
+    const repaired = await repair(adapters, fromHome, "project", { name: "srv", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    const removed = await remove(adapters, fromHome, "project", { name: "srv", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
   });
 });

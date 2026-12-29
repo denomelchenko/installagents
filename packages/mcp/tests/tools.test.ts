@@ -141,6 +141,28 @@ describe("mcp tools", () => {
     expect(second.ok).toBe(true);
     expect(second.exit).toBe(EXIT.clean);
   });
+  it("refuses a project install at home for a split harness while a user-scope server still updates", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const base = mkdtempSync(join(tmpdir(), "mcp-"));
+    const artifact = join(base, "files");
+    mkdirSync(artifact);
+    const manifest = (digest: string, args: string[]) => writeFileSync(join(artifact, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: artifact }, digest,
+      targets: ["claude-code"], provenance: { source: artifact }, server: { command: "node", args },
+    }));
+    manifest("a".repeat(64), ["one.js"]);
+    const os = osRecorder();
+    const hub = createHubTools({ home, projectRoot: home, approveOs: os.approveOs });
+    expect((await hub.call("hub_install", { path: artifact, target: "claude-code" })).exit).toBe(EXIT.clean);
+    manifest("b".repeat(64), ["two.js"]);
+    expect((await hub.call("hub_update", { name: "files" })).exit).toBe(EXIT.clean);
+    const requestsBefore = os.requests.length;
+    const refused = await hub.call("hub_install", { path: artifact, target: "claude-code", project: true });
+    expect(refused.ok).toBe(false);
+    expect(refused.exit).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("drop --project");
+    expect(os.requests).toHaveLength(requestsBefore);
+  });
   // D-20: one name lives in one root. A second entry with the same name would be deleted by the
   // same `hub_remove` call that deletes the first, so the install is refused and the root is named.
   it("refuses a second root for a name it already holds, and names the root", async () => {

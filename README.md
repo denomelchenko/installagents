@@ -439,6 +439,8 @@ node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --
 The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
 MCP entry file, so an MCP install for them refuses and writes nothing.
 
+When the project directory is your home directory, a server cannot be installed with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`.
+
 The hub adds, replaces or removes only this server's entry: every other byte of the file, its
 formatting and comments included, stays. `install` followed by `remove` returns the file byte for
 byte, and removes a file the hub created; directories created for it stay. No permanent backup file
