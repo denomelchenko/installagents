@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { StoreError, listStore, readTreeRecordAt, type TreeFile } from "../../core/src/store.js";
 import { LockError, assertArtifactName, readLock, unlockWriterLock, withWriterLock, type Lockfile } from "../../core/src/lock.js";
 import { RECOVERED_NOTE, diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, recoverPendingUnderLock, remove, repair, updateArtifact, verify, type Decision, type PlanInfo, type TransactionPlanInfo } from "../../core/src/usecases.js";
@@ -263,7 +263,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // S1.7: the name is the artifact's identity in the lock, so a caller that already holds it —
       // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
       // instead of letting the directory decide. `assertArtifactName` judges the value either way.
-      const name = flag("--name") ?? dir.split("/").filter(Boolean).pop() ?? "artifact";
+      const name = flag("--name") ?? (basename(resolve(dir)) || "artifact");
       if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
       // S1.12: a write names the harness it lands in. A default would write into one nobody named.
       const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);

@@ -3725,3 +3725,11 @@ describe("a harness directory variable (D-42)", () => {
     expect(w.lines.join("\n")).toContain("refused: CLAUDE_CONFIG_DIR is set to ");
   });
 });
+
+describe("install names the artifact from the resolved path (D-247)", () => {
+  it.each(["/.", "/", "/scripts/.."])("install <dir>%s", async (tail) => {
+    const w = world();
+    expect(await runCli(["install", w.skill + tail, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+});

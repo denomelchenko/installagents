@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
 import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
@@ -228,7 +228,7 @@ export function createHubTools(deps: HubDeps) {
           const error = `unknown harness: ${unknown[0]}`;
           return { ok: false, exit: EXIT.needsHuman, data: { error }, lines: [error] };
         }
-        const name = basename(dir);
+        const name = basename(resolve(dir));
         // The same rule the CLI applies: a writing verb touches one root, and the caller says which.
         const scope: Scope = args["project"] === true ? "project" : "user";
         // D-227: finished here rather than inside the plan, so a refusal discloses it too.

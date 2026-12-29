@@ -667,6 +667,14 @@ describe("mcp tools", () => {
     for (const scope of scopes) expect(text).toContain(join(scope === "user" ? w.home : w.projectRoot, ".claude", "skills", w.name));
   });
 
+  // D-247: the name is the resolved directory's, not the last segment as typed.
+  it("names a skill installed from `<dir>/.` after the directory (D-247)", async () => {
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: `${w.skill}/.`, target: "codex" })).exit).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.
