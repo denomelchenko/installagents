@@ -607,8 +607,8 @@ reader leaves with a command rather than with alarm.
    the literal text `Nothing to repair` at step 1 in `--text-primary`, one supporting line at step -1
    (`Nothing has drifted and nothing is missing.`), and a link to the matrix page. The list is not
    rendered at all. The phrase is fixed because a reader, a test and a script all look for it.
-   When the project state was skipped, the page says `Project state not checked` and names the
-   file, never `Nothing to repair`.
+   When the project state was skipped, or when `state.json` is missing under a lock with entries,
+   the page says `Project state not checked` and names the file, never `Nothing to repair`.
 5. No action is offered that the page cannot perform: the repair command is text, and there is no
    button, because without a script a button cannot run anything.
 

@@ -439,6 +439,18 @@ describe("site", () => {
     expect(html).not.toContain("Nothing to repair");
   }, 30000);
 
+  it("says the project state was skipped when state.json is missing under a lock with entries", async () => {
+    const deps = await seeded();
+    const lines: string[] = [];
+    expect(await runCli(["install", deps.skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) }), lines.join("\n")).toBe(EXIT.clean);
+    unlinkSync(join(deps.projectRoot, ".installagents", "state.json"));
+    const { url, close } = await serveSite(deps, 0);
+    const html = await (await fetch(new URL("/doctor.html", url))).text();
+    await close();
+    expect(html).toContain("Project state not checked");
+    expect(html).not.toContain("Nothing to repair");
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

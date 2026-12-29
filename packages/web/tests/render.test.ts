@@ -104,7 +104,7 @@ describe("catalogue, doctor and the page functions", () => {
     expect(empty).toContain(skipped);
     expect(empty).not.toContain("Nothing to repair");
     expect(empty).toContain("Installed matrix");
-    const failing = doctorPage([row], { skipped });
+    const failing = doctorPage([{ ...row, scope: "user" }], { skipped });
     expect(failing).toContain("demo");
     expect(failing).toContain("Project state not checked");
     const plain = doctorPage([]);
@@ -112,11 +112,29 @@ describe("catalogue, doctor and the page functions", () => {
     expect(plain).not.toContain("Project state not checked");
   });
 
+  it("names the skipped state file as missing or untrusted and prints verify", () => {
+    const skipped = "/p/.installagents/state.json";
+    const html = doctorPage([], { skipped });
+    expect(html).toContain("/p/.installagents/state.json is missing or untrusted, so this page says nothing about the project.");
+    expect(html).toContain("node dist/cli/src/bin.js verify");
+  });
+
+  it("leaves out project rows when the project state was skipped", () => {
+    const skipped = "/p/.installagents/state.json";
+    const projectRow = { ...row, name: "alpha", scope: "project" as const };
+    const userRow = { ...row, name: "beta", scope: "user" as const };
+    const html = doctorPage([projectRow, userRow], { skipped });
+    expect(html).toContain("Project state not checked");
+    expect(html).toContain("beta");
+    expect(html).not.toContain("alpha");
+  });
+
   // D-79 (ticket 03 tail): the served doctor page carries the same advice as the CLI - the
   // force form where the row cannot prove ownership, the install form for a hub drift row.
   it("advises --force on the doctor page only where ownership is unproven (D-79)", () => {
     const html = doctorPage([row, { ...row, name: "other", origin: "foreign" as const }]);
-    expect(html).toContain("repair other --confirm --force");
+    expect(html).toContain("the hub did not install this");
+    expect(html).not.toContain("repair other");
     expect(html).toContain("cannot prove");
     expect(html).toContain("repair demo --confirm --force");
     expect(html).not.toContain("install &lt;path/to/artifact&gt; --target codex --confirm");

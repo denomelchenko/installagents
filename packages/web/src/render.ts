@@ -479,13 +479,13 @@ export interface DoctorOptions {
  */
 export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string {
   const mode = MODE(opts.mode);
-  const bad = rows.filter((r) => failingState(r.state));
+  const bad = rows.filter((r) => failingState(r.state) && !(opts.skipped && r.scope === "project"));
   const caption = "Rows that need repair on this machine.";
   const skipped = opts.skipped
     ? emptyState({
         sentence: "Project state not checked",
-        support: `${opts.skipped} was skipped, so this page says nothing about the project.`,
-        command: COMMANDS.doctor,
+        support: `${opts.skipped} is missing or untrusted, so this page says nothing about the project.`,
+        command: `${COMMANDS.launcher} verify`,
         ...(bad.length === 0 ? { link: { href: href("root", "installed.html"), label: "Installed matrix" } } : {}),
       })
     : null;

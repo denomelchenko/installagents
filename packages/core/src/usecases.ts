@@ -118,6 +118,24 @@ export function list(
 }
 
 /**
+ * D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
+ * Returns the `not verified:` line, or null when the project state answers for the lock.
+ */
+export function projectNotVerified(surface: Surface, lock: Lockfile | null, onlyName?: string): string | null {
+  try {
+    const project = readTrustedState(surface, "project");
+    if (!project.exists && lock?.entries.some((e) => onlyName === undefined || e.name === onlyName)) {
+      return `not verified: ${lockPath(surface, "project")} lists entries but there is no project state at ${statePath(surface, "project")}`;
+    }
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return `not verified: the project state at ${statePath(surface, "project")} was skipped: ${(error as Error).message}`;
+  }
+  return null;
+}
+
+/**
  * C2.4: one line per failing row, and the worst code wins. The old shape returned at the first
  * drifted row, so every missing and unreadable line behind it was never printed — a person fixed
  * what they were shown, ran again, and only then learned the rest.
@@ -141,17 +159,9 @@ export function verify(
   // D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
   let skipped = false;
   if (scope !== "user") {
-    try {
-      const project = readTrustedState(surface, "project");
-      if (!project.exists && roots.locks.project?.entries.some((e) => onlyName === undefined || e.name === onlyName)) {
-        lines.push(`not verified: ${lockPath(surface, "project")} lists entries but there is no project state at ${statePath(surface, "project")}`);
-        skipped = true;
-      }
-    }
-    catch (error) {
-      const code = exitFor(error);
-      if (code === null) throw error;
-      lines.push(`not verified: the project state at ${statePath(surface, "project")} was skipped: ${(error as Error).message}`);
+    const line = projectNotVerified(surface, roots.locks.project, onlyName);
+    if (line !== null) {
+      lines.push(line);
       skipped = true;
     }
   }

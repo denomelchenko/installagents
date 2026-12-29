@@ -8,7 +8,7 @@ import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, t
 import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
-import { RECOVERED_NOTE, planDigest, recoverPendingUnderLock } from "../../core/src/usecases.js";
+import { RECOVERED_NOTE, planDigest, projectNotVerified, recoverPendingUnderLock } from "../../core/src/usecases.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, type Mode, type Trust } from "../../web/src/components.js";
@@ -1297,7 +1297,7 @@ async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): 
     case "/installed.html":
       return { status: 200, type: HTML, body: installedPage(session.rows(), { mode: "served", home: deps.home }) };
     case "/doctor.html": {
-      const skipped = scope !== "user" && !readSiteScope(deps, "project").authenticated ? statePath(deps, "project") : undefined;
+      const skipped = scope !== "user" && projectNotVerified(deps, readLock(lockPath(deps, "project"))) !== null ? statePath(deps, "project") : undefined;
       return { status: 200, type: HTML, body: doctorPage(session.rows(), { mode: "served", ...(skipped ? { skipped } : {}) }) };
     }
     case "/catalog.html": {

@@ -353,7 +353,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-17` | Doctor page, Next step cell, note under an unproven command | `cannot prove this destination is ours; --force replaces it anyway` | 90 | 65 | 10 |
 | `ER-18` | Doctor page, Next step cell, row no lock entry names | `the hub did not install this; move it aside or remove it yourself` | 90 | 65 | 13 |
 | `ER-19` | Doctor page, skipped project state, empty state literal | `Project state not checked` | 60 | 25 | 4 |
-| `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} was skipped, so this page says nothing about the project.` | 90 | 64 | 11 |
+| `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} is missing or untrusted, so this page says nothing about the project.` | 90 | 76 | 13 |
 
 **Notes for the renderer.**
 
