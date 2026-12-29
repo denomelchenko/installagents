@@ -349,7 +349,9 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-13` | Doctor page, last column header | `Next step` | 32 | 9 | 2 |
 | `ER-14` | Doctor page, empty state literal | `Nothing to repair` | 60 | 17 | 3 |
 | `ER-15` | Doctor page, empty state supporting line | `Nothing has drifted and nothing is missing.` | 90 | 43 | 7 |
-| `ER-16` | Doctor page, Next step cell, foreign or unreadable row, template; name and path are data | `run repair {name} --confirm --force; cannot prove {path} is ours` | 90 | 64 | 10 |
+| `ER-16` | Doctor page, Next step cell, command template; `{flags}` is `--force` when unproven and `--project` for a project row | `node dist/cli/src/bin.js repair {name} --confirm {flags}` | 90 | 56 | 6 |
+| `ER-17` | Doctor page, Next step cell, note under an unproven command | `cannot prove this destination is ours; --force replaces it anyway` | 90 | 65 | 10 |
+| `ER-18` | Doctor page, Next step cell, row no lock entry names | `the hub did not install this; move it aside or remove it yourself` | 90 | 65 | 13 |
 
 **Notes for the renderer.**
 

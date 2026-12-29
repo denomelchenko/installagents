@@ -21,7 +21,7 @@ import {
 /** The repository root, for the absence case below: a deleted facade stays deleted. */
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 
-const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "drift" as const, origin: "hub" as const };
+const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "drift" as const, origin: "hub" as const, kind: "skill" as const };
 const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "/tmp/demo", digest: "a".repeat(64), licenseSource: "unknown" as const, targets: ["codex"], renderVersion: 1 };
 
 describe("render", () => {
@@ -106,7 +106,7 @@ describe("catalogue, doctor and the page functions", () => {
     expect(html).toContain("repair demo --confirm --force");
     expect(html).not.toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
     const proven = doctorPage([{ ...row, proven: true }]);
-    expect(proven).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(proven).toContain("node dist/cli/src/bin.js repair demo --confirm");
     expect(proven).not.toContain("--force");
   });
 

@@ -331,8 +331,18 @@ describe("components", () => {
   // D-79 (ticket 03 tail): the Next-step cell recommends the force form only where the row
   // cannot prove ownership (foreign, unreadable, or hub-owned bytes the lock does not match);
   // a proven hub row keeps the install command.
+  // D-250: a row no lock entry names has no command of ours, and a project row carries --project.
+  it("prints no command for a row the lock does not name, and --project for a project row (D-250)", () => {
+    const stray = { ...matrixRow("codex", "declared"), state: "unreadable" as const };
+    const project = { ...matrixRow("codex", "declared"), name: "other", state: "drift" as const, scope: "project" as const, kind: "skill" as const };
+    const html = repairTable([stray, project], { caption: "c" });
+    expect(html).not.toContain("repair demo");
+    expect(html).toContain("the hub did not install this");
+    expect(html).toContain("repair other --confirm --force --project");
+  });
+
   it("advises --force in the repair table only where ownership is unproven (D-79)", () => {
-    const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const, proven: true };
+    const hubDrift = { ...matrixRow("codex", "declared"), state: "drift" as const, proven: true, kind: "skill" as const };
     const swapped = { ...hubDrift, name: "swapped", proven: undefined };
     const foreign = { ...hubDrift, name: "foreign", origin: "foreign" as const, proven: undefined };
     const unreadable = { ...hubDrift, name: "unreadable", state: "unreadable" as const, reason: "cannot read it", proven: undefined };
@@ -340,7 +350,7 @@ describe("components", () => {
     const cells = cellsOf(html);
     const nextStepOf = (name: string) => cells.find((c) => c[0]!.includes(name))![4]!;
 
-    expect(nextStepOf("demo")).toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(nextStepOf("demo")).toContain("node dist/cli/src/bin.js repair demo --confirm");
     expect(nextStepOf("demo")).not.toContain("--force");
     expect(nextStepOf("swapped")).toContain("repair swapped --confirm --force");
     expect(nextStepOf("swapped")).toContain("cannot prove");

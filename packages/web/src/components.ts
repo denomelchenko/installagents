@@ -491,6 +491,15 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
  * command; every other row carries the repair force form and says the hub cannot prove the
  * destination is its own (D-79, ticket 03 tail).
  */
+/** D-250: the printed step is a command the CLI parses, or prose when no command of ours would act. */
+function nextStep(r: MatrixRow): string {
+  // A row no lock entry names is not the hub's: `repair` would answer "not ours".
+  if (!r.kind) return `<span class="cell-note">the hub did not install this; move it aside or remove it yourself</span>`;
+  const flags = `${r.proven ? "" : " --force"}${r.scope === "project" ? " --project" : ""}`;
+  const command = dataValue(`${COMMANDS.launcher} repair ${r.name} --confirm${flags}`);
+  return r.proven ? command : `${command}<span class="cell-note">cannot prove this destination is ours; --force replaces it anyway</span>`;
+}
+
 export function repairTable(rows: readonly MatrixRow[], o: { caption: string }): string {
   const body = [...rows]
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.harness.localeCompare(b.harness))
@@ -500,7 +509,7 @@ export function repairTable(rows: readonly MatrixRow[], o: { caption: string }):
 <td>${esc(r.harness)}</td>
 <td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(r.reason)}</span>` : ""}</td>
 <td class="path">${pathCell(r, "served")}</td>
-<td class="path">${r.proven ? dataValue(installCommand([r.harness])) : dataValue(`run repair ${r.name} --confirm --force; cannot prove ${r.path || r.name} is ours`)}</td>
+<td class="path">${nextStep(r)}</td>
 </tr>`,
     )
     .join("\n");

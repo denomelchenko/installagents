@@ -407,6 +407,22 @@ describe("site", () => {
     await close();
   }, 30000);
 
+  // D-250: the command is taken from the served page and given to the CLI, so it cannot drift from the parser.
+  it("prints on the doctor page a next step the CLI accepts and that repairs the row (D-250)", async () => {
+    const deps = await seeded();
+    const file = join(deps.home, ".agents", "skills", deps.name, "SKILL.md");
+    writeFileSync(file, "edited");
+    const { url, close } = await serveSite(deps, 0);
+    const html = await (await fetch(new URL("/doctor.html", url))).text();
+    await close();
+    const command = /node dist\/cli\/src\/bin\.js (repair [^<]+)</.exec(html)?.[1];
+    expect(command, "no runnable repair command on the page").toBeDefined();
+    const lines: string[] = [];
+    const exit = await runCli(command!.split(" "), { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) });
+    expect(exit, lines.join("\n")).toBe(0);
+    expect(readFileSync(file, "utf8")).toBe("# demo");
+  });
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

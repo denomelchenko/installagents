@@ -593,15 +593,11 @@ reader leaves with a command rather than with alarm.
      not match prints the same manual removal or reinstall guidance. When ownership cannot be
      proven a second line states it: `cannot prove <path> is ours - the hub cannot prove the
      destination is its own; --force replaces it anyway`.
-   - **Measured divergence at this revision.** This rule is implemented in the core `doctor`
-     command, whose output carries the scope-aware `--project` suffix and the unreplayable
-     reinstall guidance above. The served page is not yet wired to that guidance:
-     `repairTable` in `packages/web/src/components.ts` prints the `install <path/to/artifact>
-     --target <harness> --confirm` command for a row marked `proven`, and
-     `run repair <name> --confirm --force; cannot prove <path or name> is ours` for every other
-     failing row, with no scope suffix, no separate unproven note and no unreplayable branch. The
-     page is the defect under this document's status rule; the target is to render the core
-     guidance verbatim.
+   - **Measured divergence at this revision.** The core `doctor` command implements this rule in full.
+     The served page prints `node dist/cli/src/bin.js repair <name> --confirm` with ` --force` and
+     ` --project` as above, and states an unproven destination in a separate note. A row no lock entry
+     names prints no command. The page has no unreplayable branch, so a row the store cannot replay
+     still prints the repair command; the target is to render the core guidance verbatim.
    - The drift row's state word uses `--status-drift` on the page ground and `--status-drift-text`
      where the row sits on `--surface-raised`; the state word is always present, so colour is
      redundant.
