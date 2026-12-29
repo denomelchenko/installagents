@@ -97,6 +97,21 @@ describe("catalogue, doctor and the page functions", () => {
     expect(doctorPage([{ ...row, name: "clean", state: "copy" }])).toContain("Nothing to repair");
   });
 
+  it("says the project state was skipped instead of claiming nothing is wrong", () => {
+    const skipped = "/p/.installagents/state.json";
+    const empty = doctorPage([], { skipped });
+    expect(empty).toContain("Project state not checked");
+    expect(empty).toContain(skipped);
+    expect(empty).not.toContain("Nothing to repair");
+    expect(empty).toContain("Installed matrix");
+    const failing = doctorPage([row], { skipped });
+    expect(failing).toContain("demo");
+    expect(failing).toContain("Project state not checked");
+    const plain = doctorPage([]);
+    expect(plain).toContain("Nothing to repair");
+    expect(plain).not.toContain("Project state not checked");
+  });
+
   // D-79 (ticket 03 tail): the served doctor page carries the same advice as the CLI - the
   // force form where the row cannot prove ownership, the install form for a hub drift row.
   it("advises --force on the doctor page only where ownership is unproven (D-79)", () => {

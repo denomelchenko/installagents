@@ -470,6 +470,7 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
 
 export interface DoctorOptions {
   mode?: Mode;
+  skipped?: string;
 }
 
 /**
@@ -480,13 +481,22 @@ export function doctorPage(rows: MatrixRow[], opts: DoctorOptions = {}): string 
   const mode = MODE(opts.mode);
   const bad = rows.filter((r) => failingState(r.state));
   const caption = "Rows that need repair on this machine.";
+  const skipped = opts.skipped
+    ? emptyState({
+        sentence: "Project state not checked",
+        support: `${opts.skipped} was skipped, so this page says nothing about the project.`,
+        command: COMMANDS.doctor,
+        ...(bad.length === 0 ? { link: { href: href("root", "installed.html"), label: "Installed matrix" } } : {}),
+      })
+    : null;
   const content = bad.length
-    ? repairTable(bad, { caption })
-    : emptyState({
+    ? (skipped === null ? "" : `${skipped}\n`) + repairTable(bad, { caption })
+    : (skipped ??
+      emptyState({
         sentence: "Nothing to repair",
         support: "Nothing has drifted and nothing is missing.",
         link: { href: href("root", "installed.html"), label: "Installed matrix" },
-      });
+      }));
   const head = bad.length ? pageHeader("Doctor") : pageHeader("Doctor", caption);
   return layout({
     title: "Doctor - installagents",

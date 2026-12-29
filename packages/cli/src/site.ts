@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import type { Stats } from "node:fs";
 import { buildMatrix, type MatrixRow } from "../../core/src/matrix.js";
 import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, type LockEntry, type Lockfile } from "../../core/src/lock.js";
-import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, readTrustedState, resolveAuthIdentity, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
+import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
 import { RECOVERED_NOTE, planDigest, recoverPendingUnderLock } from "../../core/src/usecases.js";
@@ -1296,8 +1296,10 @@ async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): 
       return { status: 200, type: HTML, body: overviewPage(session.rows(), "served") };
     case "/installed.html":
       return { status: 200, type: HTML, body: installedPage(session.rows(), { mode: "served", home: deps.home }) };
-    case "/doctor.html":
-      return { status: 200, type: HTML, body: doctorPage(session.rows(), { mode: "served" }) };
+    case "/doctor.html": {
+      const skipped = scope !== "user" && !readSiteScope(deps, "project").authenticated ? statePath(deps, "project") : undefined;
+      return { status: 200, type: HTML, body: doctorPage(session.rows(), { mode: "served", ...(skipped ? { skipped } : {}) }) };
+    }
     case "/catalog.html": {
       const { list, filters, total } = catalogRequest(session.entries(), session.trustFor, url);
       return { status: 200, type: HTML, body: catalogPage(list, { mode: "served", trustFor: session.trustFor, filters, total }) };

@@ -423,6 +423,22 @@ describe("site", () => {
     expect(readFileSync(file, "utf8")).toBe("# demo");
   });
 
+  it("says the project state was skipped on the served doctor page", async () => {
+    const deps = await seeded();
+    const lines: string[] = [];
+    expect(await runCli(["install", deps.skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) }), lines.join("\n")).toBe(EXIT.clean);
+    const stateFile = join(deps.projectRoot, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(stateFile, "utf8")) as { auth: { mac: string } };
+    state.auth.mac = "0".repeat(64);
+    writeFileSync(stateFile, JSON.stringify(state, null, 2));
+    const { url, close } = await serveSite(deps, 0);
+    const html = await (await fetch(new URL("/doctor.html", url))).text();
+    await close();
+    expect(html).toContain("Project state not checked");
+    expect(html).toContain("state.json");
+    expect(html).not.toContain("Nothing to repair");
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

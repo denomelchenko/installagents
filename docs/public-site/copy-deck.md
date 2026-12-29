@@ -352,6 +352,8 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-16` | Doctor page, Next step cell, command template; `{flags}` is `--force` when unproven and `--project` for a project row | `node dist/cli/src/bin.js repair {name} --confirm {flags}` | 90 | 56 | 6 |
 | `ER-17` | Doctor page, Next step cell, note under an unproven command | `cannot prove this destination is ours; --force replaces it anyway` | 90 | 65 | 10 |
 | `ER-18` | Doctor page, Next step cell, row no lock entry names | `the hub did not install this; move it aside or remove it yourself` | 90 | 65 | 13 |
+| `ER-19` | Doctor page, skipped project state, empty state literal | `Project state not checked` | 60 | 25 | 4 |
+| `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} was skipped, so this page says nothing about the project.` | 90 | 64 | 11 |
 
 **Notes for the renderer.**
 
@@ -453,7 +455,7 @@ Each check is mechanical and is meant to run against this file, not to be read.
    node -e 'const t=require("fs").readFileSync("docs/public-site/copy-deck.md","utf8").split("\n");let bad=0,n=0;for(const l of t){const m=l.match(/^\| `((?:CHR|TIT|OV|IN|CA|AR|HND|AX|ER|EX|DR|LLM)-\d\d)` \| [^|]+ \| `([^`]*)` \| (\d+) \| (\d+) \| (\d+) \|$/);if(!m)continue;n++;const ch=[...m[2]].length,wd=m[2].split(/\s+/).filter(Boolean).length;if(+m[4]!==ch||+m[5]!==wd||ch>+m[3]){bad++;console.log("row",m[1],"cap",m[3],"chars",ch,"words",wd)}}console.log("rows "+n+", rows outside their cap or miscounted: "+bad)'
    ```
 
-   The last run of it reports `rows 174, rows outside their cap or miscounted: 0`.
+   The last run of it reports `rows 178, rows outside their cap or miscounted: 0`.
 4. **Every control has a name.** The control list in section 12 is complete for the four pages, and each name in it appears as a visible string in the page sections or is one of the three landmarks labelled by `aria-label`.
 5. **No capability that the README and the spec do not state.** Every claim in a string traces to `README.md` or to the spec, and the four claims spec section 10 forbids appear nowhere.
 6. **The banned tokens.** The gate's own pattern runs over this file and over every emitted string, and this file is written so that the pattern finds nothing in it.
