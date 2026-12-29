@@ -2485,7 +2485,7 @@ describe("Stage 5 documentation matches the implemented contract", () => {
     expect(doc("CONTEXT.md")).toContain("manifest kind plugin is not supported");
   });
 
-  it("pins the export wholesale preview and the unlock break path to the runtime constants", () => {
+  it("pins the unlock break path, unlock command and exit codes to the runtime constants and docs", () => {
     expect(WRITER("/state/lock.json")).toBe("/state/lock.json.writer");
     expect(unlockBreakPath("/state/lock.json")).toBe("/state/lock.json.writer.unlock");
     expect(unlockCommand("/state/lock.json").endsWith("/dist/cli/src/bin.js' unlock")).toBe(true);
