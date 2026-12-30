@@ -4442,6 +4442,24 @@ describe("a project whose .installagents links to ~/.installagents takes no proj
     expect(await runCli(["remove", home.name, "--force", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
   });
 
+  it("refuses a home project repair and remove when the user copy was deleted, and plain verbs restore and remove it", async () => {
+    const home = world();
+    const atHome = { ...deps(home), projectRoot: home.home };
+    expect(await runCli(["install", home.skill, "--target", "opencode", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    const userDest = join(home.home, ".config", "opencode", "skills", home.name);
+    rmSync(userDest, { recursive: true });
+    for (const argv of [["repair", home.name, "--project", "--confirm"], ["remove", home.name, "--project", "--confirm"]]) {
+      home.lines = [];
+      expect(await runCli(argv, atHome), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(home.lines.join("\n"), argv.join(" ")).toContain("is a user install; drop --project");
+    }
+    expect(existsSync(join(home.home, ".opencode"))).toBe(false);
+    expect(await runCli(["repair", home.name, "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
+    expect(await runCli(["remove", home.name, "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(userDest)).toBe(false);
+  });
+
   it("allows --target claude-code alone on a project remove at home after an opencode user install", async () => {
     const home = world();
     const atHome = { ...deps(home), projectRoot: home.home };
