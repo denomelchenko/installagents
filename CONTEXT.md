@@ -99,11 +99,11 @@ The signed ownership record beside the lock in the same root, kept as `state.jso
 _Avoid_: database, config
 
 **Server claim**:
-`ServerClaim`, a signed per-site ownership record for an MCP server config entry in the project scope or on a shared root: kind `mcp_server`, name, `artifactDigest` matching the lock entry, `adapterId`, canonical `siteFile` and `expectedFragmentDigest` derived from the replay manifest. Pending transactions carry `claimsAfter`. A config entry with no matching claim is unclaimed and foreign, removed by hand and reinstalled. Two servers in one config file are independent.
+`ServerClaim`, a signed per-site ownership record for an MCP server config entry in the project scope or on a shared root: kind `mcp_server`, name, `artifactDigest` matching the lock entry, `adapterId`, canonical `siteFile` and `expectedFragmentDigest` derived from the replay manifest, plus `projectRoot` when a `--project` write made it on a shared root (skill state records carry the same field; a home directory used as the project is not marked). Pending transactions carry `claimsAfter`. A config entry with no matching claim is unclaimed and foreign, removed by hand and reinstalled. Two servers in one config file are independent.
 _Avoid_: ownership tag, marker
 
 **Shared root**:
-The user and project state roots are the same directory: the project root is the home directory, or the state roots resolve to one directory through an alias. Both scopes then use the user-scope authentication identity, and private IO is canonicalised to the canonical user state root. Server writes maintain claims atomically, and a differing-digest mutation that would not rewrite every claimed site fails with `SharedRootClaimConflictError`.
+The user and project state roots are the same directory: the project root is the home directory, or the state roots resolve to one directory through an alias. Both scopes then use the user-scope authentication identity, and private IO is canonicalised to the canonical user state root. The one lock pins one version per name, so a write that would leave a marked project's copy, or the user's, at another version is refused. Server writes maintain claims atomically, and a differing-digest mutation that would not rewrite every claimed site fails with `SharedRootClaimConflictError`.
 _Avoid_: global state, project override
 
 **Authentication key**:

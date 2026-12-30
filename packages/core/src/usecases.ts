@@ -10,7 +10,7 @@ import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusal
 import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, nameKey, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
-import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
+import { ROW_STATES, buildMatrix, failingState, userTargets, type MatrixRow } from "./matrix.js";
 import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, projectStateLink, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
@@ -74,6 +74,136 @@ export function readRoots(surface: Surface): Roots {
     locks: { user: readLock(lockPath(surface, "user")), project: linked ? null : readLock(lockPath(surface, "project")) },
     states: { user: readState(statePath(surface, "user")), project: linked ? null : readState(statePath(surface, "project")) },
   };
+}
+
+/** D-281: a shared root records where a `--project` write went, because its lock is the user lock. */
+function projectMark(surface: Surface, scope: Scope): { projectRoot?: string } {
+  const identity = resolveAuthIdentity(surface, scope);
+  // Home as the project keeps D-225's unmarked claims: it is the user's own directory.
+  return scope === "project" && identity.shared && identity.projectRoot !== canonicalPath(surface.home) ? { projectRoot: identity.projectRoot! } : {};
+}
+
+/** The entry as a write in `scope` may use it; a string is the refusal. */
+function entryAt(adapterList: readonly Adapter[], surface: Surface, scope: Scope, entry: LockEntry): LockEntry | string {
+  if (!entry.targets.length) return entry;
+  let state: UserState;
+  let here: string | undefined;
+  try {
+    const identity = resolveAuthIdentity(surface, scope);
+    // A project with a lock of its own keeps its state to itself.
+    if (scope === "project" && !identity.shared) return entry;
+    here = identity.projectRoot;
+    state = readTrustedState(surface, scope).state;
+  } catch (error) { if (!(error instanceof RecordError) && exitFor(error) === null) throw error; return (error as Error).message; }
+  if (scope === "project") {
+    // Only what this project recorded: a harness the user alone holds is not repaired, updated or removed here.
+    const opts = { home: surface.home, projectRoot: surface.projectRoot };
+    const held = new Set(state.records.filter((r) => r.projectRoot === here && basename(r.target) === entry.name).map((r) => canonicalTarget(r.target)));
+    const claimed = new Set((state.serverClaims ?? []).filter((c) => c.projectRoot === here && c.name === entry.name).map((c) => c.adapterId));
+    const targets = entry.targets.filter((id) => entry.kind === "mcp_server" ? claimed.has(id)
+      : adapterList.find((a) => a.id === id)?.targets("project", opts).some((t) => held.has(canonicalTarget(join(t.base, entry.name)))));
+    if (targets.length) return { ...entry, targets };
+    const roots = markedRoots(state, entry.name);
+    if (!roots.length) return entry;
+    const unmarkedHere = entry.kind === "mcp_server"
+      ? (state.serverClaims ?? []).some((c) => c.name === entry.name && c.projectRoot === undefined
+        && entry.targets.some((id) => { const site = adapterList.find((a) => a.id === id)?.config?.("project", opts); return !!site && siteKey(site) === c.siteFile; }))
+      : state.records.some((r) => r.projectRoot === undefined && basename(r.target) === entry.name
+        && entry.targets.some((id) => adapterList.find((a) => a.id === id)?.targets("project", opts).some((t) => canonicalTarget(join(t.base, entry.name)) === canonicalTarget(r.target))));
+    if (unmarkedHere) return entry;
+    return `${entry.name} is not installed in this project; it is installed in the project at ${roots.join(", ")}`;
+  }
+  const targets = userTargets(adapterList, surface, state, entry);
+  if (targets.length) return { ...entry, targets };
+  const roots = markedRoots(state, entry.name);
+  return `${entry.name} is installed in the project at ${roots.join(", ")} and not for the user; run the command there with --project${restoreLinkHint(surface, roots)}`;
+}
+
+/** Every project root that recorded `name` in this state. */
+function markedRoots(state: UserState, name: string): string[] {
+  return [...new Set([
+    ...state.records.filter((r) => basename(r.target) === name).map((r) => r.projectRoot),
+    ...(state.serverClaims ?? []).filter((c) => c.name === name).map((c) => c.projectRoot),
+  ].filter((root): root is string => root !== undefined))];
+}
+
+/** D-281: advice when a marked project lost its `.installagents` link to the user's store. */
+function restoreLinkHint(surface: Surface, roots: readonly string[]): string {
+  const homeLink = canonicalPath(join(surface.home, ".installagents"));
+  const root = roots.find((r) => existsSync(r) && canonicalPath(join(r, ".installagents")) !== homeLink);
+  return root === undefined ? "" : `; restore the link ${root}/.installagents -> ${join(surface.home, ".installagents")} first`;
+}
+
+/** D-281: the projects that recorded `name` when every one of them has been deleted, so nothing is left to remove. */
+function deletedRoots(adapterList: readonly Adapter[], surface: Surface, entry: LockEntry): string[] {
+  let state: UserState;
+  try { state = readTrustedState(surface, "user").state; }
+  catch (error) { if (!(error instanceof RecordError) && exitFor(error) === null) throw error; return []; }
+  if (userTargets(adapterList, surface, state, entry).length) return [];
+  const roots = markedRoots(state, entry.name);
+  return roots.length && roots.every((root) => !existsSync(root)) ? roots : [];
+}
+
+/** Drop the lock entry and the records of a name whose only installs went with their project directories. */
+async function forgetDeletedProjects(adapterList: readonly Adapter[], surface: Surface, entry: LockEntry, roots: readonly string[], request: RemoveRequest): Promise<Decision> {
+  const { name, approved, force } = request;
+  const planOnly = request.planOnly === true;
+  const gone = `the project at ${roots.join(", ")} no longer exists`;
+  const answer = askDoor({ verb: "remove", name, scope: "user", destinations: [], targets: entry.targets }, { approved: approved || planOnly });
+  if (!answer.allowed) {
+    await appendEventLocked(surface, "user", { verb: "refusal", name, targets: entry.targets });
+    return { code: EXIT.needsHuman, lines: [`would forget ${name}: ${gone}`, ...refusalLinesFor(answer, "nothing was changed; rerun with --confirm to remove")] };
+  }
+  try {
+    const result = await writeAllowed(answer, () => transact(adapterList, surface, "user", (state, lock) => {
+      const fresh = (lock ?? { version: 1, entries: [] }).entries.find((e) => e.name === name);
+      if (!fresh || fresh.digest !== entry.digest
+        || userTargets(adapterList, surface, state, entry).length
+        || markedRoots(state, name).some((root) => existsSync(root))) {
+        throw new StoreError(`not ours: ${name} changed before removal; rerun the command`);
+      }
+      return {
+        artifactKind: entry.kind, force, entries: [],
+        lockAfter: { version: 1, entries: (lock?.entries ?? []).filter((e) => e.name !== name) },
+        recordsAfter: state.records.filter((r) => basename(r.target) !== name || r.projectRoot === undefined),
+        claimsAfter: (state.serverClaims ?? []).filter((c) => c.name !== name || c.projectRoot === undefined),
+        journal: { verb: "remove", name, digest: entry.digest, source: entry.source, targets: entry.targets },
+      };
+    }, { planOnly, expectedPlanDigest: request.expectedPlanDigest }));
+    if (planOnly) return { code: EXIT.clean, lines: planPreviewLines(result.info), plan: result.info };
+  } catch (error) {
+    const code = exitFor(error);
+    if (code === null) throw error;
+    return { code, lines: [(error as Error).message] };
+  }
+  return { code: EXIT.clean, lines: [`removed ${name}: ${gone}`] };
+}
+
+/** Which scope of this directory holds an entry of the shared user lock, or neither. */
+export function entryScope(adapterList: readonly Adapter[], surface: Surface, entry: LockEntry): Scope | null {
+  let state: UserState;
+  try { state = readTrustedState(surface, "user").state; }
+  catch (error) { if (!(error instanceof RecordError) && exitFor(error) === null) throw error; return "user"; }
+  if (!entry.targets.length || userTargets(adapterList, surface, state, entry).length) return "user";
+  if (deletedRoots(adapterList, surface, entry).length) return "user";
+  const here = canonicalPath(surface.projectRoot);
+  const mine = state.records.some((r) => basename(r.target) === entry.name && r.projectRoot === here)
+    || (state.serverClaims ?? []).some((c) => c.name === entry.name && c.projectRoot === here);
+  return mine ? "project" : null;
+}
+
+/** D-281: a shared lock entry serves every place, so it keeps a harness while one still records the name. */
+function heldElsewhere(adapterList: readonly Adapter[], surface: Surface, id: string, name: string, records: readonly StateRecord[]): boolean {
+  const adapter = adapterList.find((a) => a.id === id);
+  return !!adapter && records.some((r) => r.state === "committed" && basename(r.target) === name
+    && (r.projectRoot === undefined || existsSync(r.projectRoot))
+    && adapter.targets(r.projectRoot === undefined ? "user" : "project", { home: surface.home, projectRoot: r.projectRoot ?? surface.projectRoot })
+      .some((t) => canonicalTarget(join(t.base, name)) === canonicalTarget(r.target)));
+}
+
+/** A claim of a `--project` write at a site no user-scope write touches. */
+function projectOnlyClaim(adapterList: readonly Adapter[], surface: Surface, claim: ServerClaim): boolean {
+  return claim.projectRoot !== undefined && !coveredClaim(adapterList, surface, "user", [claim.adapterId], claim);
 }
 
 export function matrixRows(
@@ -582,6 +712,7 @@ export function diagnose(
         continue;
       }
       if (record.state !== "committed") continue;
+      if (!registered && record.projectRoot !== undefined) continue;
       if (!registered) { reportedOutside.add(record.target); note(`untrusted record: ${record.target} - outside the registered adapter roots; left untouched`); continue; }
       const name = basename(record.target);
       const entry = lock?.entries.find((e) => e.kind === "skill" && e.name === name && e.digest === record.digest);
@@ -649,7 +780,7 @@ export function diagnose(
       } catch { return false; }
     }
     if (!r.path) return true;
-    if (repointedDestination(trustedStates[scope], r.name, [r.path])?.present) return false;
+    if (repointedDestination(surface, scope, trustedStates[scope], r.name, [r.path])?.present) return false;
     const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
     if (!digest) return true;
     if (scope === "project") {
@@ -865,6 +996,60 @@ export function interruptedTemps(adapterList: readonly Adapter[], surface: Surfa
 
 class DecisionError extends Error {
   constructor(readonly decision: Decision) { super(decision.lines.join("\n")); }
+}
+
+/**
+ * D-281: a shared root pins one digest per name for the user and for every project. Once a
+ * `--project` write marked the name, a write that changes the digest must rewrite every copy still
+ * there, or the ones left behind can never be verified, updated or removed again.
+ */
+function refuseStrandedCopy(adapterList: readonly Adapter[], surface: Surface, scope: Scope, state: UserState, name: string, previous: LockEntry | undefined, digest: string, written: readonly string[]): void {
+  if (!previous) return;
+  const marking = projectMark(surface, scope).projectRoot !== undefined;
+  const marked = previous.kind === "mcp_server"
+    ? (state.serverClaims ?? []).some((c) => c.name === name && c.projectRoot !== undefined)
+    : state.records.some((r) => r.state === "committed" && basename(r.target) === name && r.projectRoot !== undefined);
+  if (marking && !marked) {
+    const opts = { home: surface.home, projectRoot: surface.projectRoot };
+    const missing: string[] = [];
+    for (const id of previous.targets) {
+      const adapter = adapterList.find((a) => a.id === id);
+      if (!adapter) continue;
+      let held: boolean;
+      if (previous.kind === "mcp_server") {
+        held = (state.serverClaims ?? []).some((c) => c.name === name && c.adapterId === id);
+      } else {
+        const dests = new Set([...adapter.targets("user", opts), ...adapter.targets("project", opts)].map((t) => canonicalTarget(join(t.base, name))));
+        held = state.records.some((r) => r.state === "committed" && basename(r.target) === name && dests.has(canonicalTarget(r.target)));
+      }
+      if (!held) missing.push(id);
+    }
+    if (missing.length) throw new DecisionError({ code: EXIT.needsHuman, lines: missing.map((id) => `refused: ${name} is installed for ${id} with no record of where; run installagents repair ${name} --confirm, then retry`) });
+  }
+  if (previous.digest === digest) return;
+  let holders: { at: string; projectRoot?: string; there: () => boolean }[];
+  if (previous.kind === "mcp_server") {
+    holders = (state.serverClaims ?? []).filter((c) => c.name === name).flatMap((c) => {
+      const scope: Scope = c.projectRoot === undefined ? "user" : "project";
+      const site = adapterList.find((a) => a.id === c.adapterId)?.config?.(scope, { home: surface.home, projectRoot: c.projectRoot ?? surface.projectRoot });
+      // An unmarked claim away from the user's own config is D-225's home project claim: left alone.
+      if (!site || siteKey(site) !== c.siteFile) return [];
+      return [{ at: c.siteFile, ...(c.projectRoot === undefined ? {} : { projectRoot: c.projectRoot }), there: () => {
+        if (c.artifactDigest === digest || written.includes(c.siteFile)) return false;
+        try { return Object.hasOwn(readConfigEntries(site), name); } catch { return true; }
+      } }];
+    });
+    if (!marking && !(state.serverClaims ?? []).some((c) => c.name === name && c.projectRoot !== undefined)) return;
+  } else {
+    const records = state.records.filter((r) => r.state === "committed" && basename(r.target) === name);
+    if (!marking && !records.some((r) => r.projectRoot !== undefined)) return;
+    holders = records.map((r) => ({ at: r.target, ...(r.projectRoot === undefined ? {} : { projectRoot: r.projectRoot }), there: () => r.digest !== digest && !written.includes(canonicalTarget(r.target)) && pathPresent(r.target) }));
+  }
+  const left = holders.filter((h) => h.there());
+  if (!left.length) return;
+  const hint = restoreLinkHint(surface, markedRoots(state, name));
+  throw new DecisionError({ code: EXIT.needsHuman, lines: left.map((h) =>
+    `refused: ${name} is also installed at ${h.at}, and this write would leave that copy at another version; run installagents remove ${name}${h.projectRoot === undefined ? "" : " --project"} --confirm${h.projectRoot === undefined ? "" : ` in ${h.projectRoot}`}, retry this command, then install it there again${hint}`) });
 }
 
 function refusePartialInstallContentChange(
@@ -1272,8 +1457,9 @@ function holdsPlainBytes(surface: Surface, scope: Scope, dest: string, digest: s
  * D-241: the first of `dests` that leads where the hub never wrote `name`, or null; one that holds something wins over one that does not.
  * A record from an older build says nothing about where it wrote, so it alone never refuses (D-47).
  */
-function repointedDestination(state: UserState | null, name: string, dests: readonly string[]): { dest: string; was: string; now: string; present: boolean } | null {
-  const written = (state?.records ?? []).filter((r) => r.state === "committed" && basename(r.target) === name);
+function repointedDestination(surface: Surface, scope: Scope, state: UserState | null, name: string, dests: readonly string[]): { dest: string; was: string; now: string; present: boolean } | null {
+  const here = canonicalPath(scope === "project" ? surface.projectRoot : surface.home);
+  const written = (state?.records ?? []).filter((r) => r.state === "committed" && basename(r.target) === name && (r.projectRoot === undefined || r.projectRoot === here));
   const known = written.filter((r) => r.real !== undefined);
   if (!known.length) return null;
   const places = new Set(written.map((r) => r.real ?? canonicalTarget(r.target)));
@@ -1922,11 +2108,16 @@ async function removeRecovered(
   }
   const entry = (lock ?? { version: 1, entries: [] as LockEntry[] }).entries.find((e) => e.name === name);
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
+  const mine = entryAt(adapterList, surface, scope, entry);
+  if (typeof mine === "string") {
+    const gone = scope === "user" ? deletedRoots(adapterList, surface, entry) : [];
+    return gone.length ? forgetDeletedProjects(adapterList, surface, entry, gone, request) : { code: EXIT.needsHuman, lines: [mine] };
+  }
 
   // A config destination is the file itself, not a child of a skills root, so the directory branch
   // does not apply and the dated state never records it.
   if (entry.kind === "mcp_server") {
-    try { return await removeServer(adapterList, surface, scope, name, entry, approved, targets, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
+    try { return await removeServer(adapterList, surface, scope, name, mine, approved, targets, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
     catch (error) {
       // A held writer lock, a config the person cannot parse, a record that will not read: all named,
       // all sentences a person can act on, none of them a stack (S1.9, S1.14).
@@ -1939,7 +2130,7 @@ async function removeRecovered(
   // D-174: the skill preflight (state, destination ownership, replacement warnings and stale
   // destinations) lives in resolveRemoveTargets, so the MCP preview and CLI refusal are one sentence.
   let plan: RemoveResolution;
-  try { plan = resolveRemoveTargets(adapterList, surface, scope, name, entry, targets, force); }
+  try { plan = resolveRemoveTargets(adapterList, surface, scope, name, mine, targets, force); }
   catch (error) {
     const code = exitFor(error);
     if (code === null) throw error;
@@ -1991,17 +2182,20 @@ async function removeRecovered(
           before, after: { kind: "absent" },
         });
       }
+      const kept = state.records.filter((rec) => !removedTargets.has(canonicalTarget(rec.target))
+        && !(basename(rec.target) === name && rec.projectRoot !== undefined && !existsSync(rec.projectRoot)));
+      const shared = resolveAuthIdentity(surface, scope).shared;
       const lockAfter: Lockfile = { version: 1, entries: current.entries.flatMap((e) => {
         if (e.name !== name) return [e];
-        const remaining = e.targets.filter((id) => !effective.includes(id) && (byId(id)?.targets(scope, opts).length ?? 0) > 0);
+        const remaining = e.targets.filter((id) => (!effective.includes(id) && (byId(id)?.targets(scope, opts).length ?? 0) > 0)
+          || heldElsewhere(adapterList, surface, id, name, shared ? kept : kept.filter((r) => r.projectRoot !== undefined)));
         return remaining.length ? [{ ...e, targets: remaining }] : [];
       }) };
       // D-241: a harness that stays keeps the proof of its link (the real directory) when the record that held it is dropped.
-      const kept = state.records.filter((rec) => !removedTargets.has(canonicalTarget(rec.target)));
       const proof = resolveAuthIdentity(surface, scope).authScope === "user" ? state.records.find((rec) => rec.real !== undefined && removedTargets.has(canonicalTarget(rec.target))) : undefined;
       const have = new Set(kept.map((rec) => canonicalTarget(rec.target)));
       const copies: StateRecord[] = [];
-      for (const id of lockAfter.entries.find((e) => e.name === name)?.targets ?? []) {
+      for (const id of (lockAfter.entries.find((e) => e.name === name)?.targets ?? []).filter((id) => !effective.includes(id) && mine.targets.includes(id))) {
         for (const t of byId(id)?.targets(scope, opts) ?? []) {
           const dest = join(t.base, name);
           if (!proof || have.has(canonicalTarget(dest))) continue;
@@ -2160,8 +2354,9 @@ export async function installArtifact(
           if (verb === "update" && !previous) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, `not ours: ${name}`] });
           if (previous && previous.kind !== "skill") throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${name} is already installed as a ${previous.kind}`] });
           refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
+          refuseStrandedCopy(adapterList, surface, scope, state, name, previous, digest, writes.map((w) => canonicalTarget(w.dest)));
           // Only harnesses already recorded: adding one is not a moved destination.
-          const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, targets.filter((id) => previous?.targets.includes(id))));
+          const repointed = repointedDestination(surface, scope, state, name, skillDests(adapterList, surface, scope, name, targets.filter((id) => previous?.targets.includes(id))));
           if (repointed?.present && !force) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, repointedLine(repointed, verb, false)] });
           if (repointed?.present) lines.push(repointedLine(repointed, verb, true));
           else if (repointed) lines.push(vacatedLine(repointed));
@@ -2188,8 +2383,9 @@ export async function installArtifact(
           const at = new Date().toISOString();
           const dests = new Set(writes.map((w) => canonicalTarget(w.dest)));
           const recordsAfter: StateRecord[] = [
-            ...state.records.filter((r) => !(dests.has(canonicalTarget(r.target)) && r.state === "committed")),
-            ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(w.dest) } : {}) })),
+            ...state.records.filter((r) => !(dests.has(canonicalTarget(r.target)) && r.state === "committed")
+              && !(basename(r.target) === name && r.projectRoot !== undefined && !existsSync(r.projectRoot))),
+            ...writes.map((w) => ({ target: w.dest, digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(w.dest) } : {}), ...projectMark(surface, scope) })),
           ];
           return {
             artifactKind: "skill" as const,
@@ -2414,6 +2610,7 @@ export async function installServer(
             const files = readSource(dir);
             digest = treeDigest(files);
             refusePartialInstallContentChange(verb, scope, name, previous, targets, digest);
+            refuseStrandedCopy(adapterList, surface, scope, state, name, previous, digest, existing.map(({ site }) => siteKey(site)));
             const meta = readMetadata(files);
             // One snapshot supplies the tree digest, stored bytes, rendered config and claims.
             const snapshot = readArtifact(files);
@@ -2426,9 +2623,11 @@ export async function installServer(
             if (freshLoader) throw new DecisionError({ code: EXIT.needsHuman, lines: [...lines, freshLoader] });
             snapshotServer = freshServer;
             const claims = state.serverClaims ?? [];
+            const gone = (c: ServerClaim): boolean => c.projectRoot !== undefined && !existsSync(c.projectRoot);
+            const mine = claims.filter((c) => c.name === name && !gone(c));
             const managed = requiresClaims(surface, scope);
-            const covered = claims.filter((c) => c.name === name && coveredClaim(adapterList, surface, scope, targets, c));
-            const uncovered = claims.filter((c) => c.name === name && !covered.includes(c));
+            const covered = mine.filter((c) => coveredClaim(adapterList, surface, scope, targets, c));
+            const uncovered = mine.filter((c) => !covered.includes(c));
             if (managed && uncovered.some((c) => c.artifactDigest !== digest)) {
               throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} is still claimed at ${uncovered.map((c) => c.siteFile).join(", ")} with another digest; remove it from the scope that owns it or install the same artifact`);
             }
@@ -2459,7 +2658,7 @@ export async function installServer(
             const claimsAfter: ServerClaim[] = [
               ...claims.filter((c) => c.name !== name),
               ...uncovered.filter((c) => managed || previous?.targets.includes(c.adapterId)),
-              ...existing.map(({ id, site }) => makeClaim(name, digest, id, site, site.entry(freshServer), at)),
+              ...existing.map(({ id, site }) => ({ ...makeClaim(name, digest, id, site, site.entry(freshServer), at), ...projectMark(surface, scope) })),
             ];
             const configOrigins: Record<string, ConfigOrigin> = {};
             return {
@@ -2590,7 +2789,9 @@ export async function updateArtifact(
       `install it again from its directory${scope === "project" ? ", run from the project root" : ""}: installagents install <dir> --name ${name} --target ${entry.targets.join(",")}${project} --confirm`,
     ] };
   }
-  const union = [...new Set([...entry.targets, ...requested.filter((id) => !entry.targets.includes(id))])];
+  const mine = entryAt(adapterList, surface, scope, entry);
+  if (typeof mine === "string") return { code: EXIT.needsHuman, lines: [mine] };
+  const union = [...new Set([...mine.targets, ...requested.filter((id) => !mine.targets.includes(id))])];
   let files: TreeFile[];
   try {
     files = readSource(entry.ref);
@@ -2616,7 +2817,7 @@ export async function updateArtifact(
   const atHome = homeProjectRefusal(surface, adapterList, scope, union, kind);
   if (atHome) return { code: EXIT.needsHuman, lines: [atHome] };
   const digest = treeDigest(files);
-  const added = union.some((id) => !entry.targets.includes(id));
+  const added = union.some((id) => !mine.targets.includes(id));
   if (digest === entry.digest && !added) {
     return markRecoveredAnswer({ code: EXIT.clean, update: { name, from: entry.digest, to: entry.digest, unchanged: true }, lines: [`unchanged ${name} (${digest.slice(0, 12)})`] }, recovered);
   }
@@ -2818,7 +3019,7 @@ export function resolveRemoveTargets(
     throw error;
   }
   if (!narrowed.length) return { ok: false, lines: missing };
-  const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, narrowed));
+  const repointed = repointedDestination(surface, scope, state, name, skillDests(adapterList, surface, scope, name, narrowed));
   if (repointed?.present && !force) return { ok: false, lines: [repointedLine(repointed, "remove", false)] };
   // Every destination is validated before the first delete, so a refused name cannot leave a
   // half-removal behind.
@@ -2917,6 +3118,9 @@ export function resolveRemoveTargets(
     .filter((r) => {
       const targetKey = canonicalTarget(r.target);
       if (!(r.state === "committed" && basename(targetKey) === name && r.digest === entry.digest && !listedCanonical.has(targetKey) && !keptCanonical.has(targetKey))) return false;
+      if (r.projectRoot !== undefined && !(scope === "project" && r.projectRoot === canonicalPath(surface.projectRoot))) return false;
+      // D-281: on a shared root a user copy sits in the same state; a project remove says nothing about it.
+      if (scope === "project" && isRegisteredSkillTarget(adapterList, surface, "user", r.target)) return false;
       if (isRegisteredSkillTarget(adapterList, surface, scope, r.target)) return true;
       if (!excluded.includes(r.target)) excluded.push(r.target);
       return false;
@@ -2978,16 +3182,18 @@ export async function removeServer(
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
       const claims = state.serverClaims ?? [];
       const lockTargets = current.entries.find((e) => e.name === name)?.targets ?? [];
+      const deadClaims = claims.filter((cl) => cl.name === name && cl.projectRoot !== undefined && !existsSync(cl.projectRoot));
       // D-225: a shared root drops only the claims this call takes back. An unmanaged call drops every claim of a harness it takes,
       // except a home project claim that still matches the lock; a harness it leaves keeps its claim while the lock names it and it has a config.
       const removedClaim = (cl: ServerClaim): boolean => cl.name === name && (plan.managed
         ? (plan.coveredClaims ?? []).some((cc) => cc.adapterId === cl.adapterId && cc.siteFile === cl.siteFile)
-        : requested.has(cl.adapterId) ? !homeProjectClaim(adapterList, surface, entry, cl) : !(lockTargets.includes(cl.adapterId) && hasConfig(cl.adapterId)));
-      const claimsAfter = claims.filter((cl) => !removedClaim(cl));
+        : projectOnlyClaim(adapterList, surface, cl) ? false : requested.has(cl.adapterId) ? !homeProjectClaim(adapterList, surface, entry, cl) : !(lockTargets.includes(cl.adapterId) && hasConfig(cl.adapterId)));
+      const claimsAfter = claims.filter((cl) => !removedClaim(cl) && !deadClaims.includes(cl));
       const claimed = claimsAfter.filter((cl) => cl.name === name && (plan.managed || lockTargets.includes(cl.adapterId))).map((cl) => cl.adapterId);
       // D-225: a harness this call did not take back stays recorded, claimed or not.
       // In a project of its own claims are always required, so there the lock follows the claims as before.
-      const unclaimed = plan.managed && !shared ? [] : lockTargets.filter((id) => !taken.has(id) && hasConfig(id));
+      const unclaimed = plan.managed && !shared ? [] : lockTargets.filter((id) => !taken.has(id) && hasConfig(id)
+        && !(deadClaims.some((cl) => cl.adapterId === id) && !claimsAfter.some((cl) => cl.name === name && cl.adapterId === id)));
       const remaining = [...new Set([...claimed, ...unclaimed])];
       const lockAfter = { version: 1 as const, entries: current.entries.flatMap((e) => (e.name !== name ? [e] : remaining.length ? [{ ...e, targets: remaining }] : [])) };
       const configOrigins: Record<string, null> = {};
@@ -3101,7 +3307,7 @@ async function repairServer(
         });
       } else {
         // D-225: a repaired harness keeps only a home project claim that still matches the lock; a harness this repair does not write loses its claim.
-        claimsAfter = [...claims.filter((cl) => cl.name !== name || (resolved.includes(cl.adapterId) && homeProjectClaim(adapterList, surface, entry, cl))), ...plans.map(({ site, value }) => {
+        claimsAfter = [...claims.filter((cl) => cl.name !== name || projectOnlyClaim(adapterList, surface, cl) || (resolved.includes(cl.adapterId) && homeProjectClaim(adapterList, surface, entry, cl))), ...plans.map(({ site, value }) => {
           const id = entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === site.file)!;
           return makeClaim(name, entry.digest, id, site, value, at);
         })];
@@ -3181,7 +3387,9 @@ async function repairRecovered(
   if (!entry) return { code: EXIT.needsHuman, lines: [`not ours: ${name}`] };
   // S1.12 as in update: an entry that names no harness has nothing to repair into (D-159).
   if (entry.targets.length === 0) return { code: EXIT.needsHuman, lines: [`repair needs the harnesses ${name} was installed for, and the lock names none; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
-  const known = entry.targets.filter((id) => byId(id) !== undefined);
+  const mine = entryAt(adapterList, surface, scope, entry);
+  if (typeof mine === "string") return { code: EXIT.needsHuman, lines: [mine] };
+  const known = mine.targets.filter((id) => byId(id) !== undefined);
   if (known.length === 0) {
     return { code: EXIT.needsHuman, lines: [`repair cannot use ${name}: the lock names unknown harness ${entry.targets.join(", ")}; the harnesses this hub knows are ${adapterList.map((a) => a.id).join(", ")}`] };
   }
@@ -3190,7 +3398,7 @@ async function repairRecovered(
   if (moved) return { code: EXIT.needsHuman, lines: [moved] };
 
   if (entry.kind === "mcp_server") {
-    try { return await repairServer(adapterList, surface, scope, name, entry, approved, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
+    try { return await repairServer(adapterList, surface, scope, name, mine, approved, force, { planOnly, expectedPlanDigest: request.expectedPlanDigest }); }
     catch (error) {
       const code = exitFor(error);
       if (code === null) throw error;
@@ -3237,7 +3445,7 @@ async function repairRecovered(
   const destinations: { adapter: Adapter; target: InstallTarget; dest: string }[] = [];
   const seenDest = new Set<string>();
   const resolved: string[] = [];
-  for (const id of entry.targets) {
+  for (const id of mine.targets) {
     const adapter = byId(id);
     if (!adapter) continue;
     for (const target of adapter.targets(scope, opts)) {
@@ -3269,7 +3477,7 @@ async function repairRecovered(
     throw error;
   }
   const managedProject = scope === "project" && requiresClaims(surface, scope);
-  const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, entry.targets));
+  const repointed = repointedDestination(surface, scope, state, name, skillDests(adapterList, surface, scope, name, mine.targets));
   if (repointed?.present && !force) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
   if (repointed?.present) lines.push(repointedLine(repointed, "repair", true));
   else if (repointed) lines.push(vacatedLine(repointed));
@@ -3323,7 +3531,7 @@ async function repairRecovered(
       const at = new Date().toISOString();
       const recordsAfter: StateRecord[] = [
         ...state.records.filter((rec) => !(destKeys.has(canonicalTarget(rec.target)) && rec.state === "committed")),
-        ...destinations.map((d) => ({ target: d.dest, digest: entry.digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(d.dest) } : {}) })),
+        ...destinations.map((d) => ({ target: d.dest, digest: entry.digest, state: "committed" as const, at, kind: "skill" as const, ...(identity.authScope === "user" ? { real: canonicalTarget(d.dest) } : {}), ...projectMark(surface, scope) })),
       ];
       return {
         artifactKind: "skill", force, lockAfter: { version: 1, entries: current.entries },
