@@ -4430,6 +4430,18 @@ describe("a project whose .installagents links to ~/.installagents takes no proj
     expect((state.records ?? []).filter((r) => r.target?.includes(home.name))).toEqual([]);
   });
 
+  it("refuses a project remove at home when ~/.config was moved and linked back after the user install", async () => {
+    const home = world();
+    const atHome = { ...deps(home), projectRoot: home.home };
+    expect(await runCli(["install", home.skill, "--target", "opencode", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    renameSync(join(home.home, ".config"), join(home.home, "dotfiles"));
+    symlinkSync(join(home.home, "dotfiles"), join(home.home, ".config"));
+    home.lines = [];
+    expect(await runCli(["remove", home.name, "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(home.lines.join("\n")).toContain("is a user install; drop --project");
+    expect(await runCli(["remove", home.name, "--force", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+  });
+
   it("allows --target claude-code alone on a project remove at home after an opencode user install", async () => {
     const home = world();
     const atHome = { ...deps(home), projectRoot: home.home };

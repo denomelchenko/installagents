@@ -2342,7 +2342,8 @@ function homeProjectUserInstallRefusal(surface: Surface, adapterList: readonly A
     const userDest = join(userBase, name);
     const projectDest = join(projectBase, name);
     if (canonicalTarget(userDest) === canonicalTarget(projectDest)) continue;
-    if (committedAt(state, userDest) && !committedAt(state, projectDest)) {
+    // Presence, not the record: a parent linked in later makes a record stop matching its own path.
+    if (pathPresent(userDest) && !committedAt(state, projectDest)) {
       return `refused: ${name} at ${userDest} is a user install; drop --project (MCP: project: true)`;
     }
   }
