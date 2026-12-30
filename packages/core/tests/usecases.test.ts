@@ -3759,6 +3759,53 @@ describe("refuses a project-scope server where the project root is home", () => 
   });
 });
 
+describe("refuses a project-scope skill where the project root is home", () => {
+  const setup = () => {
+    const w = world();
+    const fromHome = { home: w.home, projectRoot: w.home };
+    const request = (targets: string[]) => ({ dir: w.skill, name: "demo", targets, approved: true, force: false });
+    // A build before the refusal wrote the project target for both scopes.
+    const older = adapters.map((a) => ({ ...a, targets: (_s: Scope, o: { home: string; projectRoot?: string }) => a.targets("project", o) }));
+    return { w, fromHome, request, older };
+  };
+
+  it.each(["opencode", "windsurf-devin"])("refuses %s and creates nothing", async (id) => {
+    const t = setup();
+    const answer = await installArtifact(adapters, t.fromHome, "project", t.request([id]));
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toBe(`refused: the project root is your home directory, and ${id} would keep a second skills directory there; drop --project (MCP: project: true)`);
+    expect(existsSync(join(t.w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(t.w.home, ".opencode"))).toBe(false);
+    expect(existsSync(join(t.w.home, ".devin"))).toBe(false);
+  });
+
+  it("installs claude-code at home, whose user and project skill roots are one", async () => {
+    const t = setup();
+    const answer = await installArtifact(adapters, t.fromHome, "project", t.request(["claude-code"]));
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(t.w.home, ".claude", "skills", "demo"))).toBe(true);
+  });
+
+  it("refuses when the lock already holds opencode and claude-code is requested", async () => {
+    const t = setup();
+    expect((await installArtifact(t.older, t.fromHome, "project", t.request(["opencode"]))).code).toBe(EXIT.clean);
+    const answer = await installArtifact(adapters, t.fromHome, "project", t.request(["claude-code"]));
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("opencode would keep a second skills directory there");
+    expect(existsSync(join(t.w.home, ".claude", "skills", "demo"))).toBe(false);
+  });
+
+  it("refuses update of a project lock holding opencode, while remove still succeeds", async () => {
+    const t = setup();
+    expect((await installArtifact(t.older, t.fromHome, "project", t.request(["opencode"]))).code).toBe(EXIT.clean);
+    const updated = await updateArtifact(adapters, t.fromHome, "project", { name: "demo", approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(updated.lines.join("\n")).toContain("opencode would keep a second skills directory there");
+    const removed = await remove(adapters, t.fromHome, "project", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+});
+
 describe("project repair restores a deleted recorded copy", () => {
   const setup = async () => {
     const w = world();

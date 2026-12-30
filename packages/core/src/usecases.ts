@@ -2100,6 +2100,17 @@ export async function installArtifact(
   }
   const moved = movedRefusal(adapterList, surface, scope, targets, "skill");
   if (moved) return { code: EXIT.needsHuman, lines: [...lines, moved] };
+  if (scope === "project") {
+    let recorded: readonly string[] = [];
+    try { recorded = readLock(lockFile)?.entries.find((e) => e.name === name)?.targets ?? []; }
+    catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { code, lines: [(error as Error).message] };
+    }
+    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "skill");
+    if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
+  }
   // Two harnesses can share one skills root (codex and openhands both use .agents/skills).
   // The lock keeps both ids, but the physical destination is written once.
   const writes: { id: string; adapter: Adapter; target: InstallTarget; dest: string }[] = [];
@@ -2260,18 +2271,24 @@ function movedRefusal(adapterList: readonly Adapter[], surface: Surface, scope: 
   return null;
 }
 
-/** Refusal when a project-scope server write at home would leave a harness with a second server file. */
-function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], scope: Scope, ids: readonly string[]): string | null {
+/** Refusal when a project-scope write at home would leave a harness with a second server file or skills directory. */
+function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], scope: Scope, ids: readonly string[], kind: "skill" | "mcp_server"): string | null {
   if (scope !== "project" || canonicalPath(surface.projectRoot) !== canonicalPath(surface.home)) return null;
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const split = ids.filter((id) => {
     const adapter = adapterList.find((a) => a.id === id);
+    if (kind === "skill") {
+      const user = adapter?.targets("user", opts)[0]?.base;
+      const project = adapter?.targets("project", opts)[0]?.base;
+      return !!user && !!project && canonicalPath(user) !== canonicalPath(project);
+    }
     const user = adapter?.config?.("user", opts);
     const project = adapter?.config?.("project", opts);
     return !!user && !!project && siteKey(user) !== siteKey(project);
   });
   if (!split.length) return null;
-  return `refused: the project root is your home directory, and ${split.join(", ")} would keep a second server file there; drop --project (MCP: project: true)`;
+  const what = kind === "skill" ? "skills directory" : "server file";
+  return `refused: the project root is your home directory, and ${split.join(", ")} would keep a second ${what} there; drop --project (MCP: project: true)`;
 }
 
 function requiresClaims(surface: Surface, scope: Scope): boolean {
@@ -2360,7 +2377,7 @@ export async function installServer(
   }
   const moved = movedRefusal(adapterList, surface, scope, targets, "mcp_server");
   if (moved) return { code: EXIT.needsHuman, lines: [...lines, moved] };
-  const atHome = homeProjectRefusal(surface, adapterList, scope, targets);
+  const atHome = homeProjectRefusal(surface, adapterList, scope, targets, "mcp_server");
   if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
   const destinations = sites.map((s) => s.site.file);
   const source = canonical(resolve(dir));
@@ -2596,10 +2613,8 @@ export async function updateArtifact(
     return { code: EXIT.needsHuman, lines: [error.message] };
   }
   if (kind !== "skill" && kind !== "mcp_server") return { code: EXIT.needsHuman, lines: [`cannot update ${name}: manifest kind ${kind} is not supported`] };
-  if (kind === "mcp_server") {
-    const atHome = homeProjectRefusal(surface, adapterList, scope, union);
-    if (atHome) return { code: EXIT.needsHuman, lines: [atHome] };
-  }
+  const atHome = homeProjectRefusal(surface, adapterList, scope, union, kind);
+  if (atHome) return { code: EXIT.needsHuman, lines: [atHome] };
   const digest = treeDigest(files);
   const added = union.some((id) => !entry.targets.includes(id));
   if (digest === entry.digest && !added) {
