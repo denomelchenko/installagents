@@ -3360,11 +3360,15 @@ async function repairRecovered(
   }
   const managedProject = scope === "project" && requiresClaims(surface, scope);
   const repointed = repointedDestination(state, name, skillDests(adapterList, surface, scope, name, entry.targets));
-  if (repointed?.present && !force) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
+  if (repointed && !force && (repointed.present || managedProject)) return { code: EXIT.needsHuman, lines: [repointedLine(repointed, "repair", false)] };
   if (repointed?.present) lines.push(repointedLine(repointed, "repair", true));
   else if (repointed) lines.push(vacatedLine(repointed));
+  // D-321: a record written at another real directory vouches for this path only under --force.
+  const recordedAt = (from: UserState | null, dest: string): StateRecord | undefined => force
+    ? from?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed")
+    : committedAt(from, dest);
   for (const { dest } of destinations) {
-    const committed = committedAt(state, dest);
+    const committed = recordedAt(state, dest);
     if (managedProject) {
       if (!committed || committed.digest !== entry.digest) return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
       if (!force) {
@@ -3399,7 +3403,7 @@ async function repairRecovered(
       for (const { adapter, dest } of destinations) {
         const before = skillBeforeAt(dest, force);
         if (managedProject) {
-          const committed = committedAt(state, dest);
+          const committed = recordedAt(state, dest);
           if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
           if (!force && before.kind !== "absent" && before.digest !== committed.digest) throw new StoreError(`config drift: ${dest} has changed since it was recorded`);
         }

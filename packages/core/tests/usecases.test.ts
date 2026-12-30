@@ -3454,12 +3454,32 @@ describe("a repointed skill root (D-241)", () => {
     return { w, fromHome: { home: w.home, projectRoot: w.home }, empty, request };
   };
 
-  it.each([false, true])("refuses a home project repair through a repointed parent and writes nothing (force %s) (D-321)", async (force) => {
+  it("refuses a home project repair through a repointed parent, writes nothing, and --force goes through (D-321)", async () => {
     const t = await parentRepointed();
-    const answer = await repair(adapters, t.fromHome, "project", { name: "demo", approved: true, force });
-    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
-    expect(answer.lines.join("\n")).toContain("not ours");
+    const refused = await repair(adapters, t.fromHome, "project", { name: "demo", approved: true, force: false });
+    expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("run repair with --force");
     expect(readdirSync(t.empty)).toEqual([]);
+    const forced = await repair(adapters, t.fromHome, "project", { name: "demo", approved: true, force: true });
+    expect(forced.code, forced.lines.join("\n")).toBe(EXIT.clean);
+    expect(readFileSync(join(t.empty, "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+  });
+
+  it("repairs a moved copy from home with --force, as the refusal advises (D-321)", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const request = { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", request)).code).toBe(EXIT.clean);
+    const moved = join(w.home, "moved");
+    renameSync(join(w.home, ".claude"), moved);
+    symlinkSync(moved, join(w.home, ".claude"));
+    const fromHome = { home: w.home, projectRoot: w.home };
+    const refused = await repair(adapters, fromHome, "project", { name: "demo", approved: true, force: false });
+    expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("run repair with --force");
+    const forced = await repair(adapters, fromHome, "project", { name: "demo", approved: true, force: true });
+    expect(forced.code, forced.lines.join("\n")).toBe(EXIT.clean);
+    expect(forced.lines.join("\n")).toContain("replacing at a moved destination");
   });
 
   it("repairs a home project install through an unchanged parent link (D-321)", async () => {
