@@ -2450,11 +2450,20 @@ export async function installServer(
   }
   const moved = movedRefusal(adapterList, surface, scope, targets, "mcp_server");
   if (moved) return { code: EXIT.needsHuman, lines: [...lines, moved] };
-  const atHome = homeProjectRefusal(surface, adapterList, scope, targets, "mcp_server");
-  if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
+  const lockFile = lockPath(surface, scope);
+  if (scope === "project") {
+    let recorded: readonly string[] = [];
+    try { recorded = readLock(lockFile)?.entries.find((e) => e.name === name)?.targets ?? []; }
+    catch (error) {
+      const code = exitFor(error);
+      if (code === null) throw error;
+      return { code, lines: [(error as Error).message] };
+    }
+    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "mcp_server");
+    if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
+  }
   const destinations = sites.map((s) => s.site.file);
   const source = canonical(resolve(dir));
-  const lockFile = lockPath(surface, scope);
   let previewServer = server;
   const answer = askDoor({ verb, name, scope, destinations, source, targets, ...previewLaunch(previewServer) }, { approved: approved || planOnly });
   if (!answer.allowed) {

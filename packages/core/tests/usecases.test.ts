@@ -1850,7 +1850,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(readFileSync(lockAt(w, "project"), "utf8")).toBe(lockBefore);
     expect(readFileSync(join(w.root, ".claude.json"), "utf8")).toBe(claudeBefore);
     expect(existsSync(join(w.root, ".codex", "config.toml"))).toBe(false);
-    const additive = await installServer(adapters, surface, "project", { name: "srv", dir: dirA, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true });
+    const additive = await installServer(older, surface, "project", { name: "srv", dir: dirA, server: { command: "node", args: ["-e", "1"] }, targets: ["codex"], approved: true });
     expect(additive.code, additive.lines.join("\n")).toBe(EXIT.clean);
     const claims = (JSON.parse(readFileSync(stateAt(w, "project"), "utf8")) as { serverClaims: { adapterId: string }[] }).serverClaims;
     expect(claims.map((c) => c.adapterId).sort()).toEqual(["claude-code", "codex"]);
@@ -2489,7 +2489,7 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
     const first = await installServer(older, surface, "project", { ...request, targets: ["codex", "claude-code"] });
     expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
-    const partial = await installServer(adapters, surface, "project", { ...request, targets: ["codex"] });
+    const partial = await installServer(older, surface, "project", { ...request, targets: ["codex"] });
     expect(partial.code, partial.lines.join("\n")).toBe(EXIT.clean);
     const statePath = stateAt(w, "project");
     const mid = JSON.parse(readFileSync(statePath, "utf8")) as { serverClaims: { adapterId: string; siteFile: string }[] };
@@ -3770,6 +3770,23 @@ describe("refuses a project-scope server where the project root is home", () => 
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toBe("refused: the project root is your home directory, and claude-code would keep a second server file there; drop --project (MCP: project: true)");
     expect(existsSync(join(t.home, ".cursor", "mcp.json"))).toBe(false);
+  });
+
+  it("refuses when the project lock already records claude-code and codex is requested", async () => {
+    const t = setup();
+    const fromHome = { home: t.home, projectRoot: t.home };
+    const older = adapters.map((a) => ({ ...a, ...(a.config ? { config: (_s: Scope, o: { home: string; projectRoot?: string }) => a.config!("project", o) } : {}) }));
+    expect((await installServer(older, fromHome, "project", t.request(["claude-code"]))).code).toBe(EXIT.clean);
+    const lockFile = join(t.home, ".installagents", "lock.json");
+    const configFile = join(t.home, ".mcp.json");
+    const lockBefore = readFileSync(lockFile);
+    const configBefore = readFileSync(configFile);
+    const answer = await installServer(adapters, fromHome, "project", t.request(["codex"]));
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("claude-code would keep a second server file there");
+    expect(readFileSync(lockFile).equals(lockBefore)).toBe(true);
+    expect(readFileSync(configFile).equals(configBefore)).toBe(true);
+    expect(existsSync(join(t.home, ".codex", "config.toml"))).toBe(false);
   });
 
   it("updates at user scope from home after a manifest change", async () => {
