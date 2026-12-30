@@ -240,6 +240,8 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read and the config entry is missing; delete the ${entry.name} entry from ${join(surface.projectRoot, ".installagents", "lock.json")} to drop it, or delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
           } else if (live && valueDigest(live[entry.name]) !== claim.expectedFragmentDigest) {
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read and the config entry does not match the recorded claim; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
+          } else if (live) {
+            add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
           }
         }
       } else {

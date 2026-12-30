@@ -4458,15 +4458,51 @@ describe("project lock entries no local record covers", () => {
     expect(verify(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
   });
 
-  it("a project store that is gone with an intact config entry behaves as before (D-300)", async () => {
+  // D-303: an unreadable stored manifest is not verified even when the config entry still matches the claim.
+  it.each(["blob newline", "blobs dir removed", "trees dir removed"] as const)("verify names a project server whose stored manifest is unreadable with the config entry untouched (%s, D-303)", async (how) => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dir = serverDir(w);
+    expect((await installSrv(surface, dir, ["claude-code"])).code).toBe(EXIT.clean);
+    const intact = verify(adapters, surface, readRoots(surface), "project");
+    expect(intact.code, intact.lines.join("\n")).toBe(EXIT.clean);
+    expect(intact.lines.join("\n")).toContain("ok:");
+    const store = join(w.projectRoot, ".installagents", "store");
+    const lock = JSON.parse(readFileSync(lockFile(w), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(store, "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    if (how === "blob newline") writeFileSync(blob, readFileSync(blob, "utf8") + "\n");
+    else rmSync(join(store, how === "blobs dir removed" ? "blobs" : "trees"), { recursive: true, force: true });
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const expected = `not verified: srv at ${mcp} - the stored manifest cannot be read; delete the srv entry from ${mcp}, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+    // The printed advice has to work for each of the three kinds of damage.
+    {
+      const doc = JSON.parse(readFileSync(mcp, "utf8")) as { mcpServers: Record<string, unknown> };
+      delete doc.mcpServers["srv"];
+      writeFileSync(mcp, JSON.stringify(doc) + "\n");
+      const out: string[] = [];
+      expect(await runCli(["install", dir, "--name", "srv", "--target", "claude-code", "--project", "--confirm"], { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
+      const after = verify(adapters, surface, readRoots(surface), "project");
+      expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+      expect(after.lines.join("\n")).toContain("ok:");
+    }
+  });
+
+  it("a project store that is gone with an intact config entry is named, not ok (D-303)", async () => {
     const w = world();
     const surface = surfaceOf(w);
     expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
     rmSync(join(w.projectRoot, ".installagents", "store"), { recursive: true, force: true });
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const expected = `not verified: srv at ${mcp} - the stored manifest cannot be read; delete the srv entry from ${mcp}, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
-    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
-    expect(answer.lines.join("\n")).toContain("ok:");
-    expect(answer.lines.join("\n")).not.toContain("not verified:");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
   });
 
   it("a pulled project server (lock entry and config entry both removed) leaves verify ok (D-300)", async () => {
