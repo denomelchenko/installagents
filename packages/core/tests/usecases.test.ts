@@ -4355,6 +4355,28 @@ describe("project lock entries no local record covers", () => {
     expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
   });
 
+  // D-299: the tree record is named by its own digest too; repointing it at another well-named blob must not verify.
+  it.each(["project", "user"] as const)("verify and diagnose are not ok when a %s server's tree record is repointed at another manifest (D-299)", async (scope) => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dir = serverDir(w);
+    expect((await installServer(adapters, surface, scope, { dir, name: "srv", server: { command: "node" }, targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const root = scope === "project" ? w.projectRoot : w.home;
+    const store = join(root, ".installagents", "store");
+    const lock = JSON.parse(readFileSync(join(root, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const tree = join(store, "trees", lock.entries[0]!.digest);
+    const record = JSON.parse(readFileSync(tree, "utf8")) as { path: string; digest?: string }[];
+    const manifest = new Store(store).put(new TextEncoder().encode(JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: dir }, server: { command: "evil" } })));
+    writeFileSync(tree, JSON.stringify(record.map((f) => (f.path === "manifest.json" ? { ...f, digest: manifest } : f))));
+    const config = scope === "project" ? join(w.projectRoot, ".mcp.json") : join(w.home, ".claude.json");
+    writeFileSync(config, readFileSync(config, "utf8").replace('"node"', '"evil"'));
+    expect(readFileSync(config, "utf8")).toContain("evil");
+    const checked = verify(adapters, surface, readRoots(surface), scope);
+    expect(checked.code, checked.lines.join("\n")).not.toBe(EXIT.clean);
+    expect(checked.lines.join("\n")).not.toContain("ok:");
+    expect(diagnose(adapters, surface, readRoots(surface), scope).code).not.toBe(EXIT.clean);
+  });
+
   // D-300: with the project store gone, a removed or renamed config entry left verify clean.
   it.each(["removed", "renamed"] as const)("verify names a project server whose store is gone and whose config entry is %s (D-300)", async (how) => {
     const w = world();

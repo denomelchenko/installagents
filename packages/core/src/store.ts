@@ -362,6 +362,8 @@ export function readTreeRecordAt(root: string, digest: Digest): TreeRecord | nul
       const problem = brokenRule(f, i);
       if (problem) throw new StoreError(`cannot replay the tree record at ${path}: ${problem}`);
     }
+    // A record repointed at other well-named blobs no longer hashes to its own name (D-299).
+    if (treeDigestOf(record) !== digest) return null;
     return record;
   } catch (error) {
     // A record that breaks a rule is not a read that failed: the sentence it carries names the rule.

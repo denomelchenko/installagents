@@ -350,7 +350,10 @@ it("keeps the mode of the file it replaces", () => {
     }
     expect(at([{ path: "SKILL.md", mode: "file" }])).toBe(null);        // the record from before per-file digests
     expect(at({ version: 1 })).toBe(null);                              // not a record at all
-    expect(at([{ path: "SKILL.md", mode: "file", digest }, { path: "a/b", mode: "symlink", target: "../SKILL.md" }])).toHaveLength(2);
+    expect(at([{ path: "SKILL.md", mode: "file", digest }, { path: "a/b", mode: "symlink", target: "../SKILL.md" }])).toBe(null); // not this name's record
+    const s = mk();
+    const own = s.putTree([{ path: "SKILL.md", mode: "file", content: bytes("x") }, { path: "a/b", mode: "symlink", target: "../SKILL.md" }]);
+    expect(readTreeRecordAt(s.root, own)).toHaveLength(2);
   });
 
   it("refuses a store whose directory is a symlink, and writes nothing through it", () => {
