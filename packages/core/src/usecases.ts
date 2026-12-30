@@ -3353,7 +3353,7 @@ async function repairRecovered(
   if (repointed?.present) lines.push(repointedLine(repointed, "repair", true));
   else if (repointed) lines.push(vacatedLine(repointed));
   for (const { dest } of destinations) {
-    const committed = state?.records.find((r) => canonicalTarget(r.target) === canonicalTarget(dest) && r.state === "committed");
+    const committed = committedAt(state, dest);
     if (managedProject) {
       if (!committed || committed.digest !== entry.digest) return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
       if (!force) {
@@ -3386,10 +3386,9 @@ async function repairRecovered(
       if (!fresh || fresh.kind !== "skill" || fresh.digest !== entry.digest) throw new StoreError(`not ours: ${name} changed before repair; rerun the command`);
       const entries: TxEntryInput[] = [];
       for (const { adapter, dest } of destinations) {
-        const targetKey = canonicalTarget(dest);
         const before = skillBeforeAt(dest, force);
         if (managedProject) {
-          const committed = state.records.find((rec) => canonicalTarget(rec.target) === targetKey && rec.state === "committed");
+          const committed = committedAt(state, dest);
           if (!committed || committed.digest !== entry.digest) throw new StoreError(`not ours: ${dest} is not a destination the hub recorded`);
           if (!force && before.kind !== "absent" && before.digest !== committed.digest) throw new StoreError(`config drift: ${dest} has changed since it was recorded`);
         }

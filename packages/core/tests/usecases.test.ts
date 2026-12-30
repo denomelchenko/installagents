@@ -3437,6 +3437,49 @@ describe("a repointed skill root (D-241)", () => {
     const repaired = await repair(adapters, surface, "user", { name: "demo", approved: true, force: false });
     expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
   });
+
+  // D-321: a user install recorded under ~/.claude, then ~/.claude (the skills parent) repointed at
+  // an empty directory; a project repair from home reads the shared user state.
+  const parentRepointed = async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const parent = join(w.home, ".claude");
+    const empty = join(w.home, "empty");
+    mkdirSync(empty);
+    rmSync(parent, { recursive: true });
+    symlinkSync(empty, parent);
+    return { w, fromHome: { home: w.home, projectRoot: w.home }, empty, request };
+  };
+
+  it.each([false, true])("refuses a home project repair through a repointed parent and writes nothing (force %s) (D-321)", async (force) => {
+    const t = await parentRepointed();
+    const answer = await repair(adapters, t.fromHome, "project", { name: "demo", approved: true, force });
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain("not ours");
+    expect(readdirSync(t.empty)).toEqual([]);
+  });
+
+  it("repairs a home project install through an unchanged parent link (D-321)", async () => {
+    const w = world();
+    mkdirSync(w.projectRoot);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const request = { dir: w.skill, name: "demo", targets: ["claude-code"], approved: true, force: false };
+    expect((await installArtifact(adapters, surface, "user", request)).code).toBe(EXIT.clean);
+    const repaired = await repair(adapters, { home: w.home, projectRoot: w.home }, "project", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    expect(repaired.lines.join("\n")).toContain("repaired demo");
+  });
+
+  it("still repairs a repointed empty parent at plain user scope (D-321)", async () => {
+    const t = await parentRepointed();
+    const repaired = await repair(adapters, t.fromHome, "user", { name: "demo", approved: true, force: false });
+    expect(repaired.code, repaired.lines.join("\n")).toBe(EXIT.clean);
+    expect(repaired.lines.join("\n")).toContain("no longer leads into");
+    expect(readFileSync(join(t.empty, "skills", "demo", "SKILL.md"), "utf8")).toBe("# demo");
+  });
 });
 
 describe("a per-skill link under --force (D-240)", () => {
