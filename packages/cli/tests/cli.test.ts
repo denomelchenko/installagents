@@ -4041,6 +4041,59 @@ describe("recovery commands projectUncovered prints run as printed", () => {
     expect(await runCli(["verify", "--project"], deps(w))).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain("ok:");
   });
+
+  it("names every copy in a fresh clone with two skills roots, and moving them all as printed verifies clean", async () => {
+    const installed = world();
+    expect(await runCli(["install", installed.skill, "--target", "claude-code,codex", "--project", "--confirm"], deps(installed))).toBe(EXIT.clean);
+    const projectRoot = mkdtempSync(join(tmpdir(), "clone-"));
+    cpSync(join(installed.projectRoot, ".claude"), join(projectRoot, ".claude"), { recursive: true });
+    cpSync(join(installed.projectRoot, ".agents"), join(projectRoot, ".agents"), { recursive: true });
+    mkdirSync(join(projectRoot, ".installagents"), { recursive: true });
+    cpSync(lockFile(installed.projectRoot), lockFile(projectRoot));
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const lines: string[] = [];
+    const cloneDeps = { home, projectRoot, out: (line: string) => lines.push(line), approveOs: async () => ({ approved: true as const }) };
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.needsHuman);
+    const first = lines.find((l) => l.startsWith("not verified: ") && l.includes("installagents install "));
+    expect(first, lines.join("\n")).toBeDefined();
+    const move = /; move (.*?) aside if it is there, then run /.exec(first!);
+    expect(move, first).not.toBeNull();
+    const claudeDest = join(projectRoot, ".claude", "skills", installed.name);
+    const codexDest = join(projectRoot, ".agents", "skills", installed.name);
+    expect(move![1]!.split(", ").sort()).toEqual([claudeDest, codexDest].sort());
+    for (const dest of move![1]!.split(", ")) renameSync(dest, `${dest}.aside`);
+    const { argv } = recovery(lines, installed.skill);
+    lines.length = 0;
+    expect(await runCli(argv, cloneDeps)).toBe(EXIT.clean);
+    lines.length = 0;
+    expect(await runCli(["verify", "--project"], cloneDeps)).toBe(EXIT.clean);
+  });
+
+  it.each(["store removed", "damaged blob"] as const)("verify reports a server whose stored manifest is %s and whose config entry changed", async (how) => {
+    const w = world();
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const doc = JSON.parse(readFileSync(mcp, "utf8")) as { mcpServers: Record<string, unknown> };
+    doc.mcpServers.srv = { ...(doc.mcpServers.srv as Record<string, unknown>), args: ["changed.js"] };
+    writeFileSync(mcp, JSON.stringify(doc) + "\n");
+    const store = join(w.projectRoot, ".installagents", "store");
+    if (how === "store removed") rmSync(store, { recursive: true, force: true });
+    else {
+      const lock = JSON.parse(readFileSync(lockFile(w.projectRoot), "utf8")) as { entries: { digest: string }[] };
+      const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+      writeFileSync(join(store, "blobs", record.find((f) => f.path === "manifest.json")!.digest!), "{ broken");
+    }
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
+    const { line, argv } = recovery(w.lines, source);
+    expect(line).toContain(`delete the srv entry from ${mcp}, then run `);
+    deleteEntry(fixFiles(line, "srv"), "srv");
+    w.lines = [];
+    expect(await runCli(argv, deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+  });
 });
 
 describe("verify with a damaged user key", () => {

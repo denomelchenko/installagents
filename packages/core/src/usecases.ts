@@ -194,12 +194,34 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     }
     return files;
   };
+  const holdingDirs = (name: string, targets: readonly string[]): string[] => {
+    const dirs: string[] = [];
+    for (const id of targets) {
+      const adapter = adapterList.find((a) => a.id === id);
+      if (!adapter) continue;
+      for (const target of adapter.targets("project", opts)) {
+        const dest = join(target.base, name);
+        if (!pathPresent(dest)) continue;
+        if (dirs.some((d) => canonicalTarget(d) === canonicalTarget(dest))) continue;
+        dirs.push(dest);
+      }
+    }
+    return dirs;
+  };
+  const unreadableManifest = (digest: string): boolean => {
+    try { return readStoredServer(join(stateRoot(surface, "project"), "store"), digest) === null; }
+    catch (error) {
+      if (error instanceof StoreError) return true;
+      throw error;
+    }
+  };
   for (const entry of entries) {
     if (onlyName !== undefined && entry.name !== onlyName) continue;
     let resolved = false;
     const targets = entry.kind === "mcp_server" ? serverTargets(entry.name) : entry.targets.filter(known);
     const reinstall = `installagents install <source of ${entry.name}> --name ${entry.name} --target ${targets.join(",")} --project --confirm`;
     const fixFrom = entry.kind === "mcp_server" ? holdingFiles(entry.name, targets).join(", ") : "";
+    const copies = entry.kind === "mcp_server" ? [] : holdingDirs(entry.name, targets);
     for (const id of entry.targets) {
       const adapter = adapterList.find((a) => a.id === id);
       if (!adapter) continue;
@@ -211,14 +233,23 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         const from = fixFrom || site.file;
         if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it; delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
         else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
+        else if (unreadableManifest(entry.digest)) {
+          let live: Record<string, unknown> | null = null;
+          try { live = readConfigEntries(site); } catch { live = null; }
+          if (live && Object.hasOwn(live, entry.name) && valueDigest(live[entry.name]) !== claim.expectedFragmentDigest) {
+            add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read and the config entry does not match the recorded claim; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
+          }
+        }
       } else {
         for (const target of adapter.targets("project", opts)) {
           const dest = join(target.base, entry.name);
           resolved = true;
           const found = [committedAt(state, dest), committedAt(state, canonicalPath(dest))].filter((r): r is StateRecord => r !== undefined);
           const covered = found.some((r) => r.digest === entry.digest);
-          if (!covered && found.length) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock names a different version than this machine installed; move that copy aside if it is there, then run ${reinstall}`);
-          else if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock lists it and no record on this machine covers it; move that copy aside if it is there, then run ${reinstall}`);
+          // The command writes every target, so each line names every copy that would refuse it.
+          const from = copies.some((c) => canonicalTarget(c) !== canonicalTarget(dest)) ? copies.join(", ") : "that copy";
+          if (!covered && found.length) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock names a different version than this machine installed; move ${from} aside if it is there, then run ${reinstall}`);
+          else if (!covered) add(`${entry.name}\u0000${canonicalTarget(dest)}`, `not verified: ${entry.name} at ${dest} - the project lock lists it and no record on this machine covers it; move ${from} aside if it is there, then run ${reinstall}`);
         }
       }
     }
