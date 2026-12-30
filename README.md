@@ -470,9 +470,10 @@ MCP entry file, so an MCP install for them refuses and writes nothing.
 When the project directory is your home directory, a server cannot be installed or updated with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`. The harnesses the lock already records count, not only the ones the command names. A skill is refused the same way for a harness whose user and project skill directories differ there.
 
 The hub adds, replaces or removes only this server's entry: every other byte of the file, its
-formatting and comments included, stays. When a Codex entry is replaced, full-line comments inside
-its own table stay, directly under the table header; a comment after a value on the same line goes
-with that line. `install` followed by `remove` returns the file byte for
+formatting and comments included, stays. When a Codex entry is replaced, full-line comments above any
+setting of its table, `env` sub-table included, move directly under the table header; a comment on the same
+line as a value or a sub-table header goes with that line, and `remove` takes the table's comments
+with it. `install` followed by `remove` returns the file byte for
 byte, and removes a file the hub created; directories created for it stay. No permanent backup file
 is kept; the write lands through a private sibling slot and an atomic rename, and on failure the
 original bytes are restored. That installs a registration, not the server's code: the
