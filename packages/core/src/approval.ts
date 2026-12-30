@@ -61,7 +61,7 @@ const MAX_LAUNCH = 1000; // summary (500), scope and digest must still fit under
 const MAX_NAME = 40;
 const SOURCE_WIDTHS = [Infinity, 300, 120]; // a source is clipped only when the essential lines do not fit whole
 // A per-scope destinations line only repeats the combined one, so it is not essential.
-const ESSENTIAL_DETAIL = /^(destinations|executable files|(scope \S+ )?source): /;
+const ESSENTIAL_DETAIL = /^(destinations|executable files|(scope \S+ )?source): |^(scope \S+ )?force: true$/;
 const SOURCE_DETAIL = /^(scope \S+ )?source: /;
 
 function cleanLine(value: string): string {

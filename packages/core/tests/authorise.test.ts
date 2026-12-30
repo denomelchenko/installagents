@@ -258,6 +258,12 @@ describe("essential approval lines", () => {
     expect(text.length).toBeLessThanOrEqual(1800);
   });
 
+  it("keeps force: true when the lines before it overflow", () => {
+    const text = formatOsApprovalText({ ...approval, detail: [`targets: ${"t".repeat(1700)}`, "destinations: /a", "force: true", "scope user force: true"] });
+    expect(text).toContain("  force: true");
+    expect(text).toContain("  scope user force: true");
+  });
+
   it("leaves a long source whole when only the other lines overflow", () => {
     const source = `source: /${"s".repeat(400)}`;
     const text = formatOsApprovalText({ ...approval, detail: [source, "destinations: /a", `replacement: ${"r".repeat(1500)}`] });
