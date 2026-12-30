@@ -525,17 +525,17 @@ about it.
      moves to the nearest step, `--space-4`. Recorded by `visual-studio`, which reproduced the
      original value exactly rather than resolving the contradiction silently.
    - One instruction line at step 0: whether to run it in a terminal or to hand it to an agent.
-   - The MCP line, mono 13px, labelled `MCP`, carrying the stdio launch form the tree actually ships
-     (`installagents-mcp`, `dist/mcp/src/bin.js`). The MCP surface has no network address; printing
-     one would be fiction.
+   - The MCP line, mono 13px, labelled `MCP`, carrying the stdio launch form the package installs
+     (`installagents-mcp`). The MCP surface has no network address; printing one would be fiction.
    - **Command truth rule.** Every command printed here must be a command the tree implements at the
-     time the page is rendered, and it is data, never copy. On this tree the CLI implements
-     `install <dir> --target <ids> [--confirm]` and `package.json` is still `"private": true`, so no
-     `npx installagents ...` line may be rendered, and the spec's criterion 10 wording
-     (`npx <name> add <artifact>`) is the target of the publication decision Q15, not a licence to
-     print a command that does not run. Divergence D-9 records the measurement. `--confirm` only
-     requests the native OS approval dialog of section 8.8 at action time; it never authorizes a
-     write by itself, and a refused dialog exits `5` and applies no new changes.
+     time the page is rendered, and it is data, never copy. The package installs its launcher as
+     `installagents` (`npm i -g installagents`) and its MCP server as `installagents-mcp`, so every
+     printed command uses those bins. On this tree the CLI implements
+     `install <dir> --target <ids> [--confirm]` and has no `add` verb, so the spec's criterion 10
+     wording (`npx <name> add <artifact>`) is not printed until that verb ships. Divergence D-9
+     records the measurement. `--confirm` only requests the native OS approval dialog of section
+     8.8 at action time; it never authorizes a write by itself, and a refused dialog exits `5` and
+     applies no new changes.
 4. **Trust, as four axes** (`h2`): the component of section 9, four elements, in the fixed order
    format, provenance, scanned, signed.
 5. **Where it came from** (`h2`): a definition list of source kind, reference, revision and licence,
@@ -596,7 +596,7 @@ reader leaves with a command rather than with alarm.
      states it: `cannot prove <path> is ours - the hub cannot prove the destination is its own;
      --force replaces it anyway`.
    - **The served page prints only the doctor command for a hub row.** Every failing row the hub
-     installed (`origin` `hub`) carries `node dist/cli/src/bin.js doctor` in the Next step cell.
+     installed (`origin` `hub`) carries `installagents doctor` in the Next step cell.
      It prints no repair command and no ` --force` note. A row no lock entry names, or one the hub
      did not install, keeps its note: `the hub did not install this; move it aside or remove it
      yourself`.
@@ -608,7 +608,7 @@ reader leaves with a command rather than with alarm.
 4. **The empty state is a sentence, not an empty table**: when no row is failing, the page renders
    the literal text `No row is failing` at step 1 in `--text-primary`, one supporting line at step -1
    (`This page lists failing rows only; doctor checks the rest.`), the command
-   `node dist/cli/src/bin.js doctor`, and a link to the matrix page. The list is not
+   `installagents doctor`, and a link to the matrix page. The list is not
    rendered at all. The phrase is fixed because a reader, a test and a script all look for it.
    When the project state was skipped, or `state.json` is missing under a lock with entries,
    the page says `Project state not checked` and names the file. When project lock entries have
@@ -906,7 +906,7 @@ There is no loading state, and this is a decision rather than an omission.
 2. **Page-level failure (served).** HTTP 500 with a complete document: `h1` `The hub could not read
    its state`, the error message verbatim (escaped like any other string), the sentence `Nothing
    was installed, changed or removed by this render.`, and a `Next command` definition carrying
-   `node dist/cli/src/bin.js doctor`. No stack trace is printed into the page: it leaks local paths and tells a reader
+   `installagents doctor`. No stack trace is printed into the page: it leaks local paths and tells a reader
    nothing they can act on. The stack stays on the terminal.
 3. **Item-level failure.** An artifact whose manifest cannot be parsed still renders: its format axis
    is in the failed state with fixed parser evidence (a reason and, for SKILL.md frontmatter, the line number only, never the raw line), and the rest of the page renders
@@ -968,9 +968,10 @@ staged tree and the desired registry entry.
    deleted last, after the registry entry, stage, backup and any rollback cleanup of `created:true`
    directories are complete.
 5. **Crash handoff.** A killed writer leaves a stale lock that the next writer does not take over.
-   A person runs the printed command, `node dist/cli/src/bin.js unlock` (user default) or, from the
-   project directory, `node <clone>/dist/cli/src/bin.js unlock --project`; unlock
-   clears only a confirmed-dead owner and holds the break file
+   A person runs `installagents unlock` (user default) or, from the project directory,
+   `installagents unlock --project`; the message the hub prints names the full path of the build's
+   entry point, `node /absolute/path/to/installagents/dist/cli/src/bin.js unlock --project` for a
+   project lock. Unlock clears only a confirmed-dead owner and holds the break file
    `<stateRoot>/lock.json.writer.unlock` while working. If unlock itself crashed, inspect that no
    unlock is running, remove that exact break file by hand, then retry unlock. After the writer is
    unlocked, the next explicit export recovers the interrupted work before taking its snapshot.
@@ -1089,9 +1090,9 @@ Not this document, and not this surface, in this revision:
    an owner decision. Until that decision is recorded, the stacks of section 5.1 stand.
 3. **The name.** The product name is an open decision (spec section 9); this document uses the
    working name `installagents` in the wordmark, the footer and `llms.txt`.
-4. **Publication.** Whether the package reaches a registry, and therefore whether an `npx` form
-   exists, is decision Q15 and defect D-9. This document specifies only that the printed command must
-   run.
+4. **Publication.** The package is installed with `npm i -g installagents`. No `npx` form is
+   printed until an `add` verb ships (defect D-9). This document specifies only that the printed
+   command must run.
 5. **JavaScript, in any quantity.** Filters, interactive dialogs and live updates belong to the
    served console only if they can be built as form submits; anything else is out of scope for this
    revision (spec Q11, criterion 6). Approving a write is never an in-page action: it is the native

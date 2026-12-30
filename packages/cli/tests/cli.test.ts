@@ -1220,7 +1220,7 @@ describe("cli", () => {
     writeFileSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"), "edited");
     writeFileSync(join(w.projectRoot, ".agents", "skills", otherName, "SKILL.md"), "edited");
     const html = doctorPage(matrixRows(adapters, d, readRoots(d), "all"), { mode: "served" });
-    const command = /node dist\/cli\/src\/bin\.js (doctor[^<]*)</.exec(html)?.[1];
+    const command = /installagents (doctor[^<]*)</.exec(html)?.[1];
     expect(command, "no runnable doctor command on the doctor page").toBeDefined();
     w.lines = [];
     const exit = await runCli(command!.split(" "), d);

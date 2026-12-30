@@ -164,7 +164,7 @@ export function installedPage(rows: MatrixRow[], opts: InstalledOptions = {}): s
     : mode === "served"
       ? emptyState({
           sentence: "No artifacts are installed in any harness root on this machine.",
-          support: "To install one, run this from a checkout:",
+          support: "To install one, run this:",
           command: installCommand(COMMANDS.exampleTargets),
         })
       : emptyState({ sentence: "No artifacts are installed in any harness root on this machine." });
@@ -278,7 +278,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
           link: { href: mode === "served" ? "/catalog.html" : href("root", "catalog.html"), label: "Show every artifact" },
         })
       : mode === "served"
-        ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this from a checkout:", command: installCommand(COMMANDS.exampleTargets) })
+        ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this:", command: installCommand(COMMANDS.exampleTargets) })
         : emptyState({
             sentence: "This catalog holds no artifacts yet.",
             support: "The export carries only what the exporting machine has installed.",
@@ -385,7 +385,7 @@ export function artifactPage(
     blocks.push(
       `<div class="wrap">\n${commandBlock({
         command: installCommand(entry.targets),
-        instruction: "Run this in your checkout, or hand it to your agent.",
+        instruction: "Run this in a terminal, or hand it to your agent.",
       })}\n</div>`,
     );
   } else {

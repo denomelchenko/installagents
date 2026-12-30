@@ -272,7 +272,7 @@ describe("components", () => {
   // surface prints carries the flag. Without it the reader's command exits 5, which is the drift
   // between the page and the CLI that the command truth rule exists to prevent (DESIGN 8.4).
   it("prints the install command with the confirmation flag the CLI requires", () => {
-    expect(installCommand(["codex"])).toBe("node dist/cli/src/bin.js install <path/to/artifact> --target codex --confirm");
+    expect(installCommand(["codex"])).toBe("installagents install <path/to/artifact> --target codex --confirm");
     expect(installCommand(["claude-code", "codex"])).toContain("--target claude-code,codex");
   });
 
@@ -364,7 +364,7 @@ describe("components", () => {
     expect(html).not.toContain("repair other");
     expect(html).not.toContain("--force");
     expect(html).not.toContain("cannot prove");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
   });
 
   it("prints no command for a row the hub did not install, even when the lock names its kind", () => {
@@ -390,7 +390,7 @@ describe("components", () => {
     const nextStepOf = (name: string) => cells.find((c) => c[0]!.includes(name))![4]!;
 
     for (const name of ["demo", "swapped", "unreadable"]) {
-      expect(nextStepOf(name)).toContain("node dist/cli/src/bin.js doctor");
+      expect(nextStepOf(name)).toContain("installagents doctor");
       expect(nextStepOf(name)).not.toContain("repair ");
       expect(nextStepOf(name)).not.toContain("--force");
       expect(nextStepOf(name)).not.toContain("cannot prove");

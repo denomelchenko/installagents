@@ -133,8 +133,8 @@ The page that answers what is on this machine, where it landed, and what drifted
 | `IN-08` | Table, column 5 header | `Path` | 16 | 4 | 1 |
 | `IN-09` | Region label for the table below 768px, aria-label | `Installed artifacts` | 32 | 19 | 2 |
 | `IN-10` | Empty state, sentence replacing the table | `No artifacts are installed in any harness root on this machine.` | 90 | 63 | 11 |
-| `IN-11` | Empty state, line before the command, served mode only | `To install one, run this from a checkout:` | 60 | 41 | 8 |
-| `IN-12` | Empty state, command line, served mode only | `node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex --confirm` | 120 | 90 | 7 |
+| `IN-11` | Empty state, line before the command, served mode only | `To install one, run this:` | 60 | 25 | 5 |
+| `IN-12` | Empty state, command line, served mode only | `installagents install <path/to/your-skill> --target claude-code,codex --confirm` | 120 | 79 | 6 |
 | `IN-13` | State cell, target linked rather than copied | `symlink` | 16 | 7 | 1 |
 | `IN-14` | State cell, bytes match the recorded digest | `copy` | 16 | 4 | 1 |
 | `IN-15` | State cell, in the lock but not on disk | `missing` | 16 | 7 | 1 |
@@ -179,7 +179,7 @@ The page that lists what the hub knows. In served mode it filters with a plain f
 | `CA-25` | Applied filter echo, worked example, labels as the selects show them | `Filters: Kind: Skill, Harness: codex.` | 120 | 37 | 5 |
 | `CA-26` | Pagination link, rendered only above 50 rows | `Next 50` | 24 | 7 | 2 |
 | `CA-27` | Empty state, sentence replacing the rows | `This catalog holds no artifacts yet.` | 90 | 36 | 6 |
-| `CA-28` | Empty state, line before the command, served mode only | `To add one, run this from a checkout:` | 60 | 37 | 8 |
+| `CA-28` | Empty state, line before the command, served mode only | `To add one, run this:` | 60 | 21 | 5 |
 | `CA-29` | Result row, template for each of the four axis elements | `{Axis name}: {state word}` | 60 | 25 | 4 |
 | `CA-30` | Caption under the h1, served mode | `Read from this machine's install lock.` | 90 | 38 | 6 |
 | `CA-31` | Caption under the h1, exported mode | `A snapshot taken by the machine that exported this site.` | 90 | 56 | 10 |
@@ -284,38 +284,39 @@ Criterion 10 of the spec is the point of this page: handing the work to the agen
 
 | ID | Where it appears | String | Cap | Ch | Wd |
 | --- | --- | --- | --- | --- | --- |
-| `HND-01` | Handoff block, install command, template | `node dist/cli/src/bin.js install <path/to/artifact> --target <harness-ids> --confirm` | 120 | 84 | 7 |
-| `HND-02` | Handoff block, instruction line under the command | `Run this in your checkout, or hand it to your agent.` | 90 | 52 | 11 |
+| `HND-01` | Handoff block, install command, template | `installagents install <path/to/artifact> --target <harness-ids> --confirm` | 120 | 73 | 6 |
+| `HND-02` | Handoff block, instruction line under the command | `Run this in a terminal, or hand it to your agent.` | 90 | 49 | 11 |
 | `HND-03` | Handoff block, label on the MCP line | `MCP` | 24 | 3 | 1 |
-| `HND-04` | Handoff block, MCP launch form | `installagents-mcp: node /absolute/path/to/installagents/dist/mcp/src/bin.js` | 120 | 75 | 3 |
+| `HND-04` | Handoff block, MCP launch form | `installagents-mcp` | 120 | 17 | 1 |
 | `HND-05` | Handoff block, line under the MCP launch form | `The server runs over stdio, so this launch form is the address.` | 90 | 63 | 12 |
-| `HND-06` | Criterion 10 form. NOT RENDERED until Q15 is answered | `npx installagents add <artifact>` | 64 | 32 | 4 |
+| `HND-06` | Criterion 10 form. NOT RENDERED until an `add` verb ships | `npx installagents add <artifact>` | 64 | 32 | 4 |
 
 **Command truth.** A command is data, not copy, and it is printed only when the tree implements it at the moment the page is rendered (DESIGN section 8.4).
 
-1. The launcher is the checkout's built entry point, `node dist/cli/src/bin.js`, which is the form the README uses for every example. The package is `"private": true`, so no `npx` form runs and none is printed.
-2. `HND-01` is the template: the launcher, the verb `install`, the source reference from the manifest, then `--target` and the comma-separated harness ids. The spacing shown is the spacing rendered. The command also accepts no `--target`, and then it defaults to `codex`; the full form is the one this page prints, because a reader who runs it should see which harness received the bytes.
+1. The launcher is the installed bin `installagents`, which `npm i -g installagents` puts on PATH and which is the form the README uses for every example.
+2. `HND-01` is the template: the launcher, the verb `install`, the source reference from the manifest, then `--target` and the comma-separated harness ids. The spacing shown is the spacing rendered. Without `--target` the command refuses, so the printed form carries it.
 3. When the manifest carries a source reference a reader cannot reach as a path, the block renders no command line and no instruction line, and the MCP route below is the whole block. Printing a command that cannot run is the worst kind of lie on this surface, and the foreign state in section 6 applies the same rule.
-4. The MCP line is the address: an stdio server has no network address, so the launch form is what the reader is given. `installagents-mcp` is the bin name in `package.json` and `dist/mcp/src/bin.js` is the file it points at, both of which the tree ships today.
+4. The MCP line is the address: an stdio server has no network address, so the launch form is what the reader is given. `installagents-mcp` is the bin name in `package.json` that the package installs.
 
 **Criterion 10, and why its two forms are not rendered yet.** The spec's criterion 10 names a ready line and an MCP address. The MCP half is rendered (rows `HND-03` to `HND-05`). The line half is not:
 
 | What the spec names | Status |
 | --- | --- |
-| `npx installagents add <artifact>` (row `HND-06`) | **not rendered.** The package is not published, `package.json` is `"private": true`, and the CLI has no `add` verb: its usage line lists `install`, `list`, `verify`, `remove`, `doctor`, `export` and `serve`. Defect D-9 records the measurement, and DESIGN section 8.4 makes the criterion 10 wording the target of the publication decision Q15 rather than a licence to print a command that does not run |
+| `npx installagents add <artifact>` (row `HND-06`) | **not rendered.** The CLI has no `add` verb. Defect D-9 records the measurement, and DESIGN section 8.4 keeps the criterion 10 wording unprinted until that verb ships |
 | the address of the MCP surface | **no network address exists.** The server is stdio. Printing a URL would be fiction, so the launch form in `HND-04` is what takes its place |
 
 **Available for a client-specific form, not rendered by this card in this revision.** These are the README's own lines, byte for byte, kept here so a later page does not have to invent them:
 
 ```bash
-claude mcp add --scope user installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
-codex mcp add installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
+claude mcp add --scope user installagents -- installagents-mcp
+codex mcp add installagents -- installagents-mcp
 ```
 
 ```toml
 [mcp_servers.installagents]
-command = "node"
-args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
+command = "installagents-mcp"
+env_vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
+  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
 ## 9. Empty states on all five pages
@@ -341,7 +342,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-01` | State-read failure, h1 | `The hub could not read its state` | 60 | 32 | 7 |
 | `ER-02` | State-read failure, sentence after the verbatim error message | `Nothing was installed, changed or removed by this render.` | 90 | 57 | 9 |
 | `ER-03` | State-read failure, label before the next command | `Next command` | 32 | 12 | 2 |
-| `ER-04` | State-read failure, the command itself | `node dist/cli/src/bin.js doctor` | 64 | 31 | 3 |
+| `ER-04` | State-read failure, the command itself | `installagents doctor` | 64 | 20 | 2 |
 | `ER-05` | 404 document, h1 | `No such page` | 60 | 12 | 3 |
 | `ER-06` | 404 document, one explanation line | `This address does not match a page here.` | 90 | 40 | 8 |
 | `ER-11` | Doctor page, h1, served only | `Doctor` | 60 | 6 | 1 |
@@ -349,7 +350,7 @@ These are not part of the five public pages. They ship in served mode, they are 
 | `ER-13` | Doctor page, last column header | `Next step` | 32 | 9 | 2 |
 | `ER-14` | Doctor page, empty state literal | `No row is failing` | 60 | 17 | 4 |
 | `ER-15` | Doctor page, empty state supporting line | `This page lists failing rows only; doctor checks the rest.` | 90 | 58 | 10 |
-| `ER-16` | Doctor page, Next step cell, hub row, and empty state command | `node dist/cli/src/bin.js doctor` | 64 | 31 | 3 |
+| `ER-16` | Doctor page, Next step cell, hub row, and empty state command | `installagents doctor` | 64 | 20 | 2 |
 | `ER-18` | Doctor page, Next step cell, row no lock entry names | `the hub did not install this; move it aside or remove it yourself` | 90 | 65 | 13 |
 | `ER-19` | Doctor page, skipped project state, empty state literal | `Project state not checked` | 60 | 25 | 4 |
 | `ER-20` | Doctor page, skipped project state, supporting line; `{path}` is the skipped state file | `{path} is missing or untrusted, so this page says nothing about the project.` | 90 | 76 | 13 |
@@ -541,10 +542,12 @@ for a hub row, while a row the hub did not install keeps its note `ER-18` (DESIG
   interrupted swap or removes a stage and the directories it created, including a parent created
   before the marker was updated (tracked conservatively as not yet created, so recovery leaves a
   surviving empty parent in place rather than removing a directory someone else may now use).
-- A crashed writer leaves a stale writer lock. `node dist/cli/src/bin.js unlock` clears the user
-  lock and `node <clone>/dist/cli/src/bin.js unlock --project`, run in the project directory, clears the
-  project lock, refusing a live or unknown owner and
-  holding the exact break file `<stateRoot>/lock.json.writer.unlock` while it works. If an unlock
+- A crashed writer leaves a stale writer lock. `installagents unlock` clears the user lock and
+  `installagents unlock --project`, run in the project directory, clears the project lock, refusing
+  a live or unknown owner and holding the exact break file `<stateRoot>/lock.json.writer.unlock`
+  while it works. The message the hub prints names the full path of the build's entry point, so a
+  project lock prints `node /absolute/path/to/installagents/dist/cli/src/bin.js unlock --project`.
+  If an unlock
   itself crashed and the break file remains, `EX-17` names it: inspect that no unlock is running,
   remove that exact break file by hand, then retry the unlock and then the export. The next
   export after unlock recovers the interrupted export before taking its snapshot.

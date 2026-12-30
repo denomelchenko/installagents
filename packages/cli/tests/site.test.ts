@@ -414,7 +414,7 @@ describe("site", () => {
     const { url, close } = await serveSite(deps, 0);
     const html = await (await fetch(new URL("/doctor.html", url))).text();
     await close();
-    const command = /node dist\/cli\/src\/bin\.js (doctor[^<]*)</.exec(html)?.[1];
+    const command = /installagents (doctor[^<]*)</.exec(html)?.[1];
     expect(command, "no runnable doctor command on the page").toBeDefined();
     const lines: string[] = [];
     const exit = await runCli(command!.split(" "), { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) });
@@ -437,7 +437,7 @@ describe("site", () => {
     expect(html).toContain("state.json");
     expect(html).toContain("No row is failing");
     expect(html).toContain("This page lists failing rows only; doctor checks the rest.");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
   }, 30000);
 
   it("says the project state was skipped when state.json is missing under a lock with entries", async () => {
@@ -450,7 +450,7 @@ describe("site", () => {
     await close();
     expect(html).toContain("Project state not checked");
     expect(html).toContain("No row is failing");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
   }, 30000);
 
   it("names an unverified project lock entry on the served doctor page", async () => {
@@ -467,7 +467,7 @@ describe("site", () => {
     expect(html).toContain("Not verified");
     expect(html).toContain("mate");
     expect(html).toContain("No row is failing");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
   }, 30000);
 
   it("names a project lock entry whose version differs on the served doctor page", async () => {
@@ -494,7 +494,7 @@ describe("site", () => {
     expect(html).toContain("Not verified");
     expect(html).toContain("the user state");
     expect(html).toContain("No row is failing");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
   }, 30000);
 
   it("skips a linked project state on served pages and names it", async () => {

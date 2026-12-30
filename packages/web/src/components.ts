@@ -82,16 +82,16 @@ export function tokens(): string {
 /**
  * The install commands this surface prints, in one place. A command is data, never copy.
  *
- * The command truth rule (docs/DESIGN.md section 8.4) is why the launcher below is the checkout's
- * own built entry point: `package.json` is `"private": true`, so no `npx installagents ...`
- * invocation runs, and the CLI implements `install <dir> --target <ids>` with no `add` verb (the gap is recorded in the
- * project's defect register). The spec's criterion 10 names the form
- * `npx <name> add <artifact>`; that form is the target of the publication decision Q15, not a
- * licence to print a command that does not run. When Q15 is answered and a register-by-name verb
- * ships, this constant is the one place that changes.
+ * The command truth rule (docs/DESIGN.md section 8.4) is why the launcher below is the installed
+ * bin: `npm i -g installagents` puts `installagents` on PATH, so the form every example prints
+ * runs as printed, and the MCP entry is the `installagents-mcp` bin the same package installs.
+ * The CLI implements `install <dir> --target <ids>` with no `add` verb (the gap is recorded in the
+ * project's defect register). The spec's criterion 10 names the form `npx <name> add <artifact>`;
+ * that form is printed only when a register-by-name verb ships, and this constant is the one place
+ * that changes.
  */
 export const COMMANDS = {
-  launcher: "node dist/cli/src/bin.js",
+  launcher: "installagents",
   installVerb: "install",
   /** The template the copy deck fixes for a repair row whose source the matrix does not carry. */
   pathTemplate: "<path/to/artifact>",
@@ -99,8 +99,8 @@ export const COMMANDS = {
   exampleTargets: ["claude-code", "codex"],
   examplePath: "<path/to/your-skill>",
   /** The stdio server has no network address, so the launch form is the address. */
-  mcp: "installagents-mcp: node /absolute/path/to/installagents/dist/mcp/src/bin.js",
-  doctor: "node dist/cli/src/bin.js doctor",
+  mcp: "installagents-mcp",
+  doctor: "installagents doctor",
 } as const;
 
 /**

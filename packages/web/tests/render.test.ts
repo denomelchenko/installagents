@@ -50,7 +50,7 @@ describe("render", () => {
     const html = artifactPage(entry, { format: { ok: true, evidence: "e1" }, scanned: { ok: false, evidence: "e2" } });
     expect(html).toContain("e1"); expect(html).toContain("e2");
     // D-28: the printed command runs as printed, so it carries the flag the CLI now requires.
-    expect(html).toContain("node dist/cli/src/bin.js install &lt;path/to/artifact&gt; --target codex --confirm");
+    expect(html).toContain("installagents install &lt;path/to/artifact&gt; --target codex --confirm");
   });
 
   // Finding 14: a lock's `ref` is never a shell command. The Reference row still prints it, as
@@ -67,6 +67,38 @@ describe("render", () => {
   it("emits llms.txt and JSON-LD", () => {
     expect(llmsTxt([entry])).toContain("[demo](./a/demo.html) (skill)");
     expect(JSON.parse(jsonLd(entry)).identifier).toBe(entry.digest);
+  });
+});
+
+describe("installed-package commands on every page", () => {
+  it("renders no served or exported page with a checkout path or checkout wording", () => {
+    const trust = { format: { ok: true, evidence: "e1" } };
+    const documents = [
+      overviewPage([row], "served"),
+      overviewPage([row], "exported"),
+      installedPage([row], { mode: "served" }),
+      installedPage([row], { mode: "exported" }),
+      installedPage([], { mode: "served" }),
+      installedPage([], { mode: "exported" }),
+      catalogPage([entry], { mode: "served" }),
+      catalogPage([entry], { mode: "exported" }),
+      catalogPage([], { mode: "served" }),
+      catalogPage([], { mode: "exported" }),
+      artifactPage(entry, trust, { mode: "served" }),
+      artifactPage(entry, trust, { mode: "exported" }),
+      doctorPage([row], { mode: "served" }),
+      doctorPage([], { mode: "served" }),
+      journalPage([], { mode: "served" }),
+      journalPage([], { mode: "exported" }),
+      notFoundPage("served"),
+      notFoundPage("exported"),
+      stateErrorPage("boom", "served"),
+    ];
+    for (const html of documents) {
+      for (const banned of ["dist/cli", "dist/mcp", "checkout"]) {
+        expect(html).not.toContain(banned);
+      }
+    }
   });
 });
 
@@ -97,7 +129,7 @@ describe("catalogue, doctor and the page functions", () => {
     const empty = doctorPage([{ ...row, name: "clean", state: "copy" }]);
     expect(empty).toContain("No row is failing");
     expect(empty).toContain("This page lists failing rows only; doctor checks the rest.");
-    expect(empty).toContain("node dist/cli/src/bin.js doctor");
+    expect(empty).toContain("installagents doctor");
   });
 
   it("says the project state was skipped and that no row is failing", () => {
@@ -106,7 +138,7 @@ describe("catalogue, doctor and the page functions", () => {
     expect(empty).toContain("Project state not checked");
     expect(empty).toContain(skipped);
     expect(empty).toContain("No row is failing");
-    expect(empty).toContain("node dist/cli/src/bin.js doctor");
+    expect(empty).toContain("installagents doctor");
     expect(empty).toContain("Installed matrix");
     const failing = doctorPage([{ ...row, scope: "user" }], { skipped });
     expect(failing).toContain("demo");
@@ -120,7 +152,7 @@ describe("catalogue, doctor and the page functions", () => {
     const skipped = "/p/.installagents/state.json";
     const html = doctorPage([], { skipped });
     expect(html).toContain("/p/.installagents/state.json is missing or untrusted, so this page says nothing about the project.");
-    expect(html).toContain("node dist/cli/src/bin.js verify");
+    expect(html).toContain("installagents verify");
   });
 
   it("names unverified project entries and still says no row is failing", () => {
@@ -155,10 +187,10 @@ describe("catalogue, doctor and the page functions", () => {
     expect(html).not.toContain("repair demo");
     expect(html).not.toContain("--force");
     expect(html).not.toContain("cannot prove");
-    expect(html).toContain("node dist/cli/src/bin.js doctor");
+    expect(html).toContain("installagents doctor");
     expect(html).not.toContain("install &lt;path/to/artifact&gt; --target codex --confirm");
     const proven = doctorPage([{ ...row, proven: true }]);
-    expect(proven).toContain("node dist/cli/src/bin.js doctor");
+    expect(proven).toContain("installagents doctor");
     expect(proven).not.toContain("repair demo");
     expect(proven).not.toContain("--force");
   });
