@@ -11,7 +11,7 @@ import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEventLocked, MAX_TARGET_COUNT } from "../../core/src/journal.js";
 import { previewLaunch } from "../../core/src/authorise.js";
-import { diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, readRoots, RECOVERED_NOTE, recoverBeforeRead, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome, entryScope } from "../../core/src/usecases.js";
+import { diagnose, installArtifact, installServer, list, osRequestForPlan, planDigest, planUpdate, readRoots, RECOVERED_NOTE, recoverBeforeRead, remove, repair, updateArtifact, verify, type Decision, type TransactionPlanInfo, type UpdateOutcome } from "../../core/src/usecases.js";
 
 export type ToolName =
   | "hub_search" | "hub_inspect" | "hub_install" | "hub_remove"
@@ -148,12 +148,8 @@ export function createHubTools(deps: HubDeps) {
       return true;
     });
   };
-  // D-281: in the shared user lock an entry belongs to the scope that records it.
   const foundFor = (name: string): { scope: Scope; entry: LockEntry }[] =>
-    physicalRoots().flatMap((s) => entries(s).filter((e) => e.name === name).flatMap((entry) => {
-      const scope = s === "user" ? entryScope(adapters, surface, entry) : s;
-      return scope ? [{ scope, entry }] : [];
-    }));
+    physicalRoots().flatMap((s) => entries(s).filter((e) => e.name === name).map((entry) => ({ scope: s, entry })));
   // Keyed by the content digest, so either root answers: an entry no longer carries its store.
   const metaFor = (digest: string): Metadata | null => {
     for (const which of scopes("all")) {

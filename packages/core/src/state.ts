@@ -40,8 +40,6 @@ export interface StateRecord {
   kind?: "skill";
   /** D-241: where the destination really was when written. User-private state only, never the lock. */
   real?: string;
-  /** D-281: set by a `--project` write on a shared root, whose lock is the user lock. */
-  projectRoot?: string;
 }
 
 /** One claim-managed mcp_server config entry (project scope, and every server write on a shared root). */
@@ -54,8 +52,6 @@ export interface ServerClaim {
   expectedFragmentDigest: string;
   state: "committed";
   at: string;
-  /** D-281: as on `StateRecord`. */
-  projectRoot?: string;
 }
 
 export interface StateAuth { version: 1; alg: "hmac-sha256"; scope: "user" | "project"; projectRoot?: string; keyId: string; mac: string }
@@ -251,7 +247,6 @@ function validateRecords(records: unknown, bad: (why: string) => Error): void {
     if (!isInstant(r.at)) throw bad(`records[${i}].at must be an ISO 8601 instant`);
     if (Object.hasOwn(r, "kind") && r.kind !== "skill") throw bad(`records[${i}].kind must be skill`);
     if (Object.hasOwn(r, "real") && !isNormalizedAbsolutePath(r.real)) throw bad(`records[${i}].real must be a normalized absolute path`);
-    if (Object.hasOwn(r, "projectRoot") && !isNormalizedAbsolutePath(r.projectRoot)) throw bad(`records[${i}].projectRoot must be a normalized absolute path`);
   });
 }
 
@@ -268,7 +263,6 @@ function validateClaims(claims: unknown, bad: (why: string) => Error): void {
     if (typeof c.expectedFragmentDigest !== "string" || !DIGEST.test(c.expectedFragmentDigest)) throw bad(`serverClaims[${i}].expectedFragmentDigest must be 64 lowercase hex`);
     if (c.state !== "committed") throw bad(`serverClaims[${i}].state must be committed`);
     if (!isInstant(c.at)) throw bad(`serverClaims[${i}].at must be an ISO 8601 instant`);
-    if (Object.hasOwn(c, "projectRoot") && !isNormalizedAbsolutePath(c.projectRoot)) throw bad(`serverClaims[${i}].projectRoot must be a normalized absolute path`);
     const key = JSON.stringify([c.name, c.adapterId, c.siteFile]);
     if (seen.has(key)) throw bad(`serverClaims[${i}] duplicates the claim for ${c.name} in ${c.siteFile}`);
     seen.add(key);

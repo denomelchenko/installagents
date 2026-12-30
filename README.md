@@ -203,14 +203,6 @@ root. When the project root is the home directory, or the project and user state
 the same directory (directly or through aliases), the hub uses the user-scope authentication
 identity and canonicalises both scopes to the canonical user state root for private IO.
 
-With the project's `.installagents` linked to the home one, both scopes share one lock, and the signed
-records say which project an install belongs to. A project install is not a user install: `verify`
-and `doctor` ask for no user copy, and `repair`, `update` and `remove` without `--project` exit `5`
-and name the project. `--project` acts on the harnesses that project installed. One lock entry pins
-one version, so a write that would leave another installed copy behind at the old one is refused with
-the command that removes it; run it, retry, then install there again. A `remove` from anywhere also
-forgets an install whose project directory has been deleted.
-
 An unsigned or wrongly signed **project** state is untrusted. The hub refuses every project write,
 including an explicit `--force`, until the metadata is reset by hand: remove the project's
 `.installagents/state.json` (inspect `installagents doctor` first). `verify` and `hub_verify` then

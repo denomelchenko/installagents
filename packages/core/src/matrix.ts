@@ -57,28 +57,6 @@ export interface MatrixRow {
 }
 export interface LockLike { entries: { name: string; digest: string; targets: string[]; kind?: LockEntry["kind"] }[] }
 
-/**
- * D-281: the harnesses a lock entry names for the USER scope. A shared root keeps one lock for user
- * and `--project` installs; once a `--project` write marked the name, only a harness with a record
- * or claim at its user destination was installed for the user. No mark: the lock is the answer.
- */
-export function userTargets(adapters: readonly Adapter[], places: { home: string; projectRoot?: string }, state: UserState | null, entry: LockLike["entries"][number]): string[] {
-  const at = (id: string): Adapter | undefined => adapters.find((a) => a.id === id);
-  if (entry.kind === "mcp_server") {
-    const claims = (state?.serverClaims ?? []).filter((c) => c.name === entry.name);
-    if (!claims.some((c) => c.projectRoot !== undefined)) return entry.targets;
-    return entry.targets.filter((id) => {
-      const site = at(id)?.config?.("user", places);
-      return !!site && claims.some((c) => c.adapterId === id && c.siteFile === canonicalPath(site.file));
-    });
-  }
-  const records = (state?.records ?? []).filter((r) => r.state === "committed" && basename(r.target) === entry.name);
-  if (!records.some((r) => r.projectRoot !== undefined)) return entry.targets;
-  const key = (path: string): string => join(canonicalPath(dirname(path)), basename(path));
-  const held = new Set(records.map((r) => key(r.target)));
-  return entry.targets.filter((id) => at(id)?.targets("user", places).some((t) => held.has(key(join(t.base, entry.name)))));
-}
-
 /** Whether the dated state holds any record — intent or committed — for a destination. */
 const hasRecord = (state: UserState | null, path: string): boolean => state?.records.some((r) => r.target === path) ?? false;
 
@@ -101,12 +79,6 @@ export function buildMatrix(
   const scopeOpts = { home: opts.home, ...(opts.projectRoot ? { projectRoot: opts.projectRoot } : {}) };
   const scopes = (["user", "project"] as const).filter((scope) => !opts.scopes || opts.scopes.includes(scope));
   const wanted = opts.names;
-  // D-281: a harness only a project install holds is not in the user's view of a shared lock.
-  const userLock = opts.authenticated?.user && opts.locks.user ? { entries: opts.locks.user.entries.flatMap((entry) => {
-    const targets = userTargets(adapters, scopeOpts, opts.states?.user ?? null, entry);
-    return targets.length === entry.targets.length ? [entry] : targets.length ? [{ ...entry, targets }] : [];
-  }) } : opts.locks.user;
-  const locks = { user: userLock, project: opts.locks.project };
   const canon = new Map<string, string>();
   const canonical = (path: string): string => {
     let found = canon.get(path);
@@ -121,7 +93,7 @@ export function buildMatrix(
   const recordsByScope = new Map<Scope, { committedTargets: Set<string>; anyTargets: Set<string>; projectDigests: Map<string, Set<string>> }>();
   for (const scope of ["user", "project"] as const) {
     const entries = new Map<string, LockLike["entries"][number]>();
-    for (const entry of locks[scope]?.entries ?? []) entries.set(entry.name, entry);
+    for (const entry of opts.locks[scope]?.entries ?? []) entries.set(entry.name, entry);
     lockByName.set(scope, entries);
     const dated = opts.states?.[scope] ?? null;
     const committedTargets = new Set<string>();
@@ -312,7 +284,7 @@ export function buildMatrix(
         return !!stored.server && claim.expectedFragmentDigest === createHash("sha256").update(stable(site.entry(stored.server))).digest("hex");
       } catch { return false; }
     };
-    for (const entry of locks[scope]?.entries ?? []) {
+    for (const entry of opts.locks[scope]?.entries ?? []) {
       if (wanted && !wanted.has(entry.name)) continue;
       for (const harness of entry.targets) {
         // The scope and kind belong to the key: a foreign config entry cannot hide a missing skill,
