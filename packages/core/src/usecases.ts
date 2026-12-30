@@ -3370,7 +3370,8 @@ async function repairRecovered(
   for (const { dest } of destinations) {
     const committed = recordedAt(state, dest);
     if (managedProject) {
-      if (!committed || committed.digest !== entry.digest) return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+      // A forced repair stores the resolved path, so after another move only user scope still accepts the copy.
+      if (!committed || committed.digest !== entry.digest) return { code: EXIT.needsHuman, lines: [`not ours: ${dest} is not a destination the hub recorded`, ...(force && repointed ? [`run ${forceRepairCommand(name, "user")} without --project`] : [])] };
       if (!force) {
         let diskDigest: string | null = null;
         try { diskDigest = pathPresent(dest) ? treeDigest(readTree(dest, TREE_CEILING)) : committed.digest; } catch { diskDigest = null; }

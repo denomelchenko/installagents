@@ -3480,6 +3480,16 @@ describe("a repointed skill root (D-241)", () => {
     const forced = await repair(adapters, fromHome, "project", { name: "demo", approved: true, force: true });
     expect(forced.code, forced.lines.join("\n")).toBe(EXIT.clean);
     expect(forced.lines.join("\n")).toContain("replacing at a moved destination");
+
+    // A second move: the forced repair recorded the resolved path, so only user scope still takes it.
+    renameSync(moved, join(w.home, "moved2"));
+    rmSync(join(w.home, ".claude"));
+    symlinkSync(join(w.home, "moved2"), join(w.home, ".claude"));
+    const again = await repair(adapters, fromHome, "project", { name: "demo", approved: true, force: true });
+    expect(again.code, again.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(again.lines.join("\n")).toContain("installagents repair demo --force --confirm without --project");
+    const atUser = await repair(adapters, fromHome, "user", { name: "demo", approved: true, force: true });
+    expect(atUser.code, atUser.lines.join("\n")).toBe(EXIT.clean);
   });
 
   it("repairs a home project install through an unchanged parent link (D-321)", async () => {
