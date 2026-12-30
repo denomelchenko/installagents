@@ -367,8 +367,9 @@ stale writer lock, a temp a killed install left) exits `3`. On the CLI, a refuse
 OS approval (cancelled, timed out, unavailable or error) and a refusal that needs a human decision
 exit `5` and apply no new changes. `verify` also exits `5` when it cannot vouch for something: a
 project state that was skipped or is not trusted, a project lock entry that has no matching record
-on this machine (none, or one for another version), something this machine installed in the
-project that the lock no longer lists, or a user state it cannot authenticate. Project write
+on this machine (none, or one for another version), a project server whose stored manifest cannot
+be read, something this machine installed in the project that the lock no longer lists, or a user
+state it cannot authenticate. Project write
 commands also exit `5` when the project's `.installagents`, or its lock, state, journal or store,
 is a link other than the documented link to `~/.installagents`. Anything else is a CLI error rather
 than a health verdict.
@@ -466,10 +467,12 @@ installagents install <path/to/the/artifact> --target codex,cursor --confirm
 The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
 MCP entry file, so an MCP install for them refuses and writes nothing.
 
-When the project directory is your home directory, a server cannot be installed or updated with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`. A skill is refused the same way for a harness whose user and project skill directories differ there.
+When the project directory is your home directory, a server cannot be installed or updated with `--project` for Claude Code, OpenCode or Devin, whose user and project files differ there; drop `--project`. The harnesses the lock already records count, not only the ones the command names. A skill is refused the same way for a harness whose user and project skill directories differ there.
 
 The hub adds, replaces or removes only this server's entry: every other byte of the file, its
-formatting and comments included, stays. `install` followed by `remove` returns the file byte for
+formatting and comments included, stays. When a Codex entry is replaced, full-line comments inside
+its own table stay, directly under the table header; a comment after a value on the same line goes
+with that line. `install` followed by `remove` returns the file byte for
 byte, and removes a file the hub created; directories created for it stay. No permanent backup file
 is kept; the write lands through a private sibling slot and an atomic rename, and on failure the
 original bytes are restored. That installs a registration, not the server's code: the
