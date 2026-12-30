@@ -4110,8 +4110,9 @@ describe("recovery commands projectUncovered prints run as printed", () => {
     w.lines = [];
     expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
     const { line, argv } = recovery(w.lines, source);
-    expect(line).toContain(`not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`);
-    deleteEntry(fixFiles(line, "srv"), "srv");
+    expect(line).toContain(`not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${join(w.projectRoot, ".installagents", "lock.json")} to drop it, or delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`);
+    // The keep branch of the line; the drop branch edits lock.json and needs no command.
+    deleteEntry(fixFiles(line.slice(line.indexOf(", or delete ")), "srv"), "srv");
     w.lines = [];
     expect(await runCli(argv, deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
     w.lines = [];

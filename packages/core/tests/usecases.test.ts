@@ -4388,11 +4388,14 @@ describe("project lock entries no local record covers", () => {
     if (how === "removed") delete doc.mcpServers["srv"];
     else { doc.mcpServers["srv2"] = doc.mcpServers["srv"]!; delete doc.mcpServers["srv"]; }
     writeFileSync(mcp, JSON.stringify(doc) + "\n");
-    const expected = `not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`;
+    const expected = `not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${lockFile(w)} to drop it, or delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`;
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
     expect(answer.lines.join("\n")).toContain(expected);
     expect(answer.lines.join("\n")).not.toContain("ok:");
+    // The source may be gone: dropping the lock entry, as the line says, must end clean.
+    editLock(w, (lock) => { lock.entries = []; });
+    expect(verify(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
   });
 
   it("a project store that is gone with an intact config entry behaves as before (D-300)", async () => {
