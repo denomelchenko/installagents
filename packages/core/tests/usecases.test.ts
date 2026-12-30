@@ -4270,6 +4270,19 @@ describe("project lock entries no local record covers", () => {
     expect(answer.lines.join("\n")).not.toContain("ok:");
   });
 
+  it("verify with a name filter reports only that name's records and claims", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installOwn(surface, w)).code).toBe(EXIT.clean);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    rmSync(lockFile(w));
+    for (const [name, other] of [["demo", "srv"], ["srv", "demo"]] as const) {
+      const out = verify(adapters, surface, readRoots(surface), "project", name).lines.join("\n");
+      expect(out).toContain(`not verified: ${name} at `);
+      expect(out).not.toContain(`not verified: ${other} at `);
+    }
+  });
+
   it("verify exits 5 for a server harness a lock entry drops", async () => {
     const w = world();
     const surface = surfaceOf(w);
