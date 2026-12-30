@@ -4096,6 +4096,28 @@ describe("recovery commands projectUncovered prints run as printed", () => {
     expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
   });
 
+  // D-300: with the project store gone, removing or renaming the config entry left verify exit 0.
+  it.each(["removed", "renamed"] as const)("verify names a project server whose store is gone and whose config entry is %s, and the printed command ends with verify ok (D-300)", async (how) => {
+    const w = world();
+    const source = serverSource("srv", ["server.js"]);
+    expect(await runCli(["install", source, "--name", "srv", "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    rmSync(join(w.projectRoot, ".installagents", "store"), { recursive: true, force: true });
+    const doc = JSON.parse(readFileSync(mcp, "utf8")) as { mcpServers: Record<string, unknown> };
+    if (how === "removed") delete doc.mcpServers["srv"];
+    else { doc.mcpServers["srv2"] = doc.mcpServers["srv"]!; delete doc.mcpServers["srv"]; }
+    writeFileSync(mcp, JSON.stringify(doc) + "\n");
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
+    const { line, argv } = recovery(w.lines, source);
+    expect(line).toContain(`not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`);
+    deleteEntry(fixFiles(line, "srv"), "srv");
+    w.lines = [];
+    expect(await runCli(argv, deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("ok:");
+  });
 });
 
 describe("verify with a damaged user key", () => {

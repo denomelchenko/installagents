@@ -4355,6 +4355,56 @@ describe("project lock entries no local record covers", () => {
     expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
   });
 
+  // D-300: with the project store gone, a removed or renamed config entry left verify clean.
+  it.each(["removed", "renamed"] as const)("verify names a project server whose store is gone and whose config entry is %s (D-300)", async (how) => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    rmSync(join(w.projectRoot, ".installagents", "store"), { recursive: true, force: true });
+    const doc = JSON.parse(readFileSync(mcp, "utf8")) as { mcpServers: Record<string, unknown> };
+    if (how === "removed") delete doc.mcpServers["srv"];
+    else { doc.mcpServers["srv2"] = doc.mcpServers["srv"]!; delete doc.mcpServers["srv"]; }
+    writeFileSync(mcp, JSON.stringify(doc) + "\n");
+    const expected = `not verified: srv at ${mcp} - the stored manifest cannot be read and the config entry is missing; delete the srv entry from ${mcp} if it is there, then run installagents install <source of srv> --name srv --target claude-code --project --confirm`;
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(expected);
+    expect(answer.lines.join("\n")).not.toContain("ok:");
+  });
+
+  it("a project store that is gone with an intact config entry behaves as before (D-300)", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    rmSync(join(w.projectRoot, ".installagents", "store"), { recursive: true, force: true });
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("ok:");
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("a pulled project server (lock entry and config entry both removed) leaves verify ok (D-300)", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    expect((await installSrv(surface, serverDir(w), ["claude-code"])).code).toBe(EXIT.clean);
+    editLock(w, (lock) => { lock.entries = []; });
+    writeFileSync(join(w.projectRoot, ".mcp.json"), JSON.stringify({ mcpServers: {} }) + "\n");
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).toContain("ok:");
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  it("home as project root with a server install stays ok (D-300)", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await installSrv(surface, serverDir(w), ["cursor"])).code).toBe(EXIT.clean);
+    const answer = verify(adapters, surface, readRoots(surface), "all");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
+    expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
   it("a skills dir linked inside the project stays ok", async () => {
     const w = world();
     mkdirSync(join(w.projectRoot, ".agents", "skills"), { recursive: true });
