@@ -10,6 +10,9 @@ import type { OsApprovalDecision, OsApprovalRequest, OsApprover } from "../../co
 import { unlockBreakPath, unlockCommand, WRITER } from "../../core/src/lock.js";
 import { parseManifest } from "../../core/src/manifest.js";
 import { createHubTools, MCP_APPROVAL_TIMEOUT_MS, TOOLS } from "../src/tools.js";
+import { createMcpServer } from "../src/stdio.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { installArtifact, planDigest, updateArtifact } from "../../core/src/usecases.js";
 
 const approveAll: OsApprover = async () => ({ approved: true });
@@ -2785,5 +2788,98 @@ describe("hub_install refuses a manifest whose source.kind is not local", () => 
     expect(os.requests).toHaveLength(0);
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+});
+
+describe("a project whose .installagents links to ~/.installagents takes no project writes (MCP)", () => {
+  const REFUSAL = "refused: this project's .installagents is a link to ~/.installagents, so it keeps no project install of its own; drop --project (MCP: project: true), or remove the link and retry";
+  const linkProject = (w: ReturnType<typeof world>) => symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+
+  it("hub_update, hub_repair and hub_remove with no project argument work on the user install", async () => {
+    const w = world();
+    linkProject(w);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const dest = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# v2");
+    const updated = await hub.call("hub_update", { name: w.name });
+    expect(updated.ok, updated.lines.join("\n")).toBe(true);
+    expect(readFileSync(dest, "utf8")).toBe("# v2");
+    writeFileSync(dest, "# broken");
+    const repaired = await hub.call("hub_repair", { name: w.name });
+    expect(repaired.ok, repaired.lines.join("\n")).toBe(true);
+    expect(readFileSync(dest, "utf8")).toBe("# v2");
+    const removed = await hub.call("hub_remove", { name: w.name });
+    expect(removed.ok, removed.lines.join("\n")).toBe(true);
+    expect(existsSync(dest)).toBe(false);
+  });
+
+  it("refuses project: true on hub_install and hub_repair, and the MCP schema refuses it on hub_update and hub_remove", async () => {
+    const w = world();
+    linkProject(w);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const install = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+    expect(install.ok).toBe(false);
+    expect(install.exit).toBe(EXIT.needsHuman);
+    expect(install.lines.join("\n")).toContain(REFUSAL);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents"))).toBe(false);
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const repair = await hub.call("hub_repair", { name: w.name, project: true });
+    expect(repair.ok).toBe(false);
+    expect(repair.exit).toBe(EXIT.needsHuman);
+    expect(repair.lines.join("\n")).toContain("project");
+    const server = createMcpServer({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    for (const name of ["hub_update", "hub_remove"] as const) {
+      const result = await client.callTool({ name, arguments: { name: w.name, project: true } });
+      expect(result.isError, name).toBe(true);
+      const text = (result.content as { type: string; text: string }[])[0]!.text;
+      expect(text, name).toMatch(/Unrecognized key|unrecognized/i);
+    }
+    await client.close();
+  });
+
+  it("hub_verify from the linked project after a user install is ok", async () => {
+    const w = world();
+    linkProject(w);
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+    const verified = await hub.call("hub_verify");
+    expect(verified.ok, verified.lines.join("\n")).toBe(true);
+    expect(verified.exit).toBe(EXIT.clean);
+  });
+
+  it("both ways out of the refusal work and end with hub_verify ok", async () => {
+    for (const way of ["drop project", "remove the link"] as const) {
+      const w = world();
+      linkProject(w);
+      const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+      const refused = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
+      expect(refused.ok).toBe(false);
+      expect(refused.exit).toBe(EXIT.needsHuman);
+      expect(refused.lines.join("\n")).toContain(REFUSAL);
+      if (way === "drop project") {
+        expect((await hub.call("hub_install", { path: w.skill, target: "codex" })).exit).toBe(EXIT.clean);
+      } else {
+        rmSync(join(w.projectRoot, ".installagents"));
+        expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+      }
+      const verified = await hub.call("hub_verify");
+      expect(verified.ok, verified.lines.join("\n")).toBe(true);
+      expect(verified.exit).toBe(EXIT.clean);
+    }
+  });
+
+  it("home as project and an unlinked project still install with project: true", async () => {
+    const home = world();
+    const atHome = createHubTools({ home: home.home, projectRoot: home.home, approveOs: approveAll });
+    expect((await atHome.call("hub_install", { path: home.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
+    const w = world();
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    expect((await hub.call("hub_install", { path: w.skill, target: "codex", project: true })).exit).toBe(EXIT.clean);
   });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, readFileSync, readdirSync, renameSync, truncateSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -4190,13 +4190,14 @@ describe("a project state link is never followed (CLI)", () => {
     expect(snapshot(victim)).toEqual(before);
   });
 
-  it("installs at --project through a dangling link to ~/.installagents", async () => {
+  it("refuses install at --project through a dangling link to ~/.installagents", async () => {
     const w = world();
     symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
     expect(existsSync(join(w.home, ".installagents"))).toBe(false);
-    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
-    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("is a link to ~/.installagents");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(existsSync(join(w.projectRoot, ".agents", "skills", w.name, "SKILL.md"))).toBe(false);
   });
 });
 
@@ -4210,5 +4211,142 @@ describe("install refuses a manifest whose source.kind is not local", () => {
     expect(w.lines.join("\n")).toContain("manifest.json source.kind git is not supported; only local");
     expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(false);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+});
+
+describe("a project whose .installagents links to ~/.installagents takes no project writes", () => {
+  const REFUSAL = "refused: this project's .installagents is a link to ~/.installagents, so it keeps no project install of its own; drop --project (MCP: project: true), or remove the link and retry";
+  const linkProject = (w: World) => symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
+  const serverSource = (command = "node") => {
+    const dir = mkdtempSync(join(tmpdir(), "srv-"));
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "files", source: { kind: "local", ref: dir },
+      digest: "a".repeat(64), targets: ["codex"], provenance: { source: dir },
+      server: { command, args: ["server.js"] },
+    }));
+    return dir;
+  };
+  const bytes = (path: string) => readFileSync(path, "utf8");
+  const projectDirs = (w: World) => [".agents", ".claude", ".codex", ".cursor"].map((d) => join(w.projectRoot, d)).filter((p) => existsSync(p));
+
+  it("refuses --project install, update, repair and remove of a skill and leaves user state and directories unchanged", async () => {
+    const w = world();
+    linkProject(w);
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const stateFile = join(w.home, ".installagents", "state.json");
+    const lock = bytes(lockFile);
+    const state = bytes(stateFile);
+    const skillFile = join(w.home, ".agents", "skills", w.name, "SKILL.md");
+    const skill = bytes(skillFile);
+    expect(projectDirs(w)).toEqual([]);
+    for (const argv of [
+      ["install", w.skill, "--target", "codex", "--project", "--confirm"],
+      ["update", w.name, "--project", "--confirm"],
+      ["repair", w.name, "--project", "--confirm"],
+      ["remove", w.name, "--project", "--confirm"],
+    ]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n"), argv.join(" ")).toContain(REFUSAL);
+    }
+    expect(bytes(lockFile)).toBe(lock);
+    expect(bytes(stateFile)).toBe(state);
+    expect(bytes(skillFile)).toBe(skill);
+    expect(existsSync(join(w.home, ".claude", "skills", w.name, "SKILL.md"))).toBe(true);
+    expect(projectDirs(w)).toEqual([]);
+  });
+
+  it("refuses --project install, update, repair and remove of a server and leaves config, lock and state unchanged", async () => {
+    const w = world();
+    linkProject(w);
+    const dir = serverSource();
+    const name = dir.split("/").filter(Boolean).pop()!;
+    expect(await runCli(["install", dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const lockFile = join(w.home, ".installagents", "lock.json");
+    const stateFile = join(w.home, ".installagents", "state.json");
+    const configFile = join(w.home, ".codex", "config.toml");
+    const lock = bytes(lockFile);
+    const state = bytes(stateFile);
+    const config = bytes(configFile);
+    for (const argv of [
+      ["install", dir, "--target", "codex", "--project", "--confirm"],
+      ["update", name, "--project", "--confirm"],
+      ["repair", name, "--project", "--confirm"],
+      ["remove", name, "--project", "--confirm"],
+    ]) {
+      w.lines = [];
+      expect(await runCli(argv, deps(w)), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n"), argv.join(" ")).toContain(REFUSAL);
+    }
+    expect(bytes(configFile)).toBe(config);
+    expect(bytes(lockFile)).toBe(lock);
+    expect(bytes(stateFile)).toBe(state);
+    expect(projectDirs(w)).toEqual([]);
+  });
+
+  it("refuses install --project through a dangling link and does not create ~/.installagents", async () => {
+    const w = world();
+    linkProject(w);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain(REFUSAL);
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
+    expect(projectDirs(w)).toEqual([]);
+  });
+
+  it("verify and doctor from the linked project after a user install exit 0 and never print --project", async () => {
+    const w = world();
+    // A home reached through a link (macOS /var) reads as stale records on a shared root (D-295).
+    w.home = realpathSync(w.home);
+    linkProject(w);
+    const bin = join(w.home, "run-server.sh");
+    writeFileSync(bin, "#!/bin/sh\n");
+    chmodSync(bin, 0o755);
+    const dir = serverSource(bin);
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    for (const argv of [["verify"], ["verify", "--project"], ["doctor"], ["doctor", "--project"]]) {
+      w.lines = [];
+      const code = await runCli(argv, deps(w));
+      // doctor --project reports the user records as outside the project roots, as before D-82 (D-296).
+      if (argv.join(" ") !== "doctor --project") expect(code, `${argv.join(" ")}: ${w.lines.join("\n")}`).toBe(EXIT.clean);
+      const out = w.lines.join("\n");
+      expect(out, argv.join(" ")).not.toContain("--project");
+      expect(out, argv.join(" ")).not.toContain("missing:");
+    }
+  });
+
+  it("both ways out of the refusal work and end with verify exit 0", async () => {
+    for (const way of ["drop --project", "remove the link"] as const) {
+      const w = world();
+      linkProject(w);
+      expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(w.lines.join("\n")).toContain(REFUSAL);
+      if (way === "drop --project") {
+        expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+        w.lines = [];
+        expect(await runCli(["verify"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+      } else {
+        rmSync(join(w.projectRoot, ".installagents"));
+        expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+        w.lines = [];
+        expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+      }
+    }
+  });
+
+  it("home as project and an unlinked project still accept project writes", async () => {
+    const home = world();
+    const atHome = { ...deps(home), projectRoot: home.home };
+    expect(await runCli(["install", home.skill, "--target", "codex", "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["update", home.name, "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["repair", home.name, "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["remove", home.name, "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex,claude-code", "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["update", w.name, "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["repair", w.name, "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
   });
 });

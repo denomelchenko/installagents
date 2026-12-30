@@ -1888,6 +1888,8 @@ export async function remove(
   scope: Scope,
   request: RemoveRequest,
 ): Promise<Decision> {
+  const linked = linkedProjectRefusal(surface, scope);
+  if (linked) return { code: EXIT.needsHuman, lines: [linked] };
   if (request.targets && !request.targets.length) return { code: EXIT.needsHuman, lines: ["the target list is empty; name a harness, or leave it out to remove from all"] };
   return afterRecovery(adapterList, surface, scope, () => removeRecovered(adapterList, surface, scope, request));
 }
@@ -2051,6 +2053,8 @@ export async function installArtifact(
   scope: Scope,
   request: InstallRequest,
 ): Promise<Decision> {
+  const linked = linkedProjectRefusal(surface, scope);
+  if (linked) return { code: EXIT.needsHuman, lines: [linked] };
   const lines: string[] = [];
   const { dir, name, approved, force, verb = "install" } = request;
   let previousDigest: string | null = null;
@@ -2291,6 +2295,14 @@ function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], s
   return `refused: the project root is your home directory, and ${split.join(", ")} would keep a second ${what} there; drop --project (MCP: project: true)`;
 }
 
+/** Refusal when the project's .installagents is a link to the user hub (not home itself). */
+function linkedProjectRefusal(surface: Surface, scope: Scope): string | null {
+  if (scope !== "project") return null;
+  const identity = resolveAuthIdentity(surface, "project");
+  if (!identity.shared || identity.projectRoot === canonicalPath(surface.home)) return null;
+  return "refused: this project's .installagents is a link to ~/.installagents, so it keeps no project install of its own; drop --project (MCP: project: true), or remove the link and retry";
+}
+
 function requiresClaims(surface: Surface, scope: Scope): boolean {
   const identity = resolveAuthIdentity(surface, scope);
   return identity.authScope === "project" || identity.shared || resolveAuthIdentity(surface, "project").shared;
@@ -2335,6 +2347,8 @@ export async function installServer(
   scope: Scope,
   request: InstallServerRequest,
 ): Promise<Decision> {
+  const linked = linkedProjectRefusal(surface, scope);
+  if (linked) return { code: EXIT.needsHuman, lines: [linked] };
   const lines: string[] = [];
   const { name, dir, server, approved, force = false, verb = "install" } = request;
   let previousDigest: string | null = null;
@@ -2555,6 +2569,8 @@ export async function updateArtifact(
   scope: Scope,
   request: UpdateRequest,
 ): Promise<Decision> {
+  const linked = linkedProjectRefusal(surface, scope);
+  if (linked) return { code: EXIT.needsHuman, lines: [linked] };
   const { name, approved, force = false, planOnly = false, expectedPlanDigest } = request;
   try {
     assertArtifactName(name, "update");
@@ -3154,6 +3170,8 @@ export async function repair(
   scope: Scope,
   request: RepairRequest,
 ): Promise<Decision> {
+  const linked = linkedProjectRefusal(surface, scope);
+  if (linked) return { code: EXIT.needsHuman, lines: [linked] };
   return afterRecovery(adapterList, surface, scope, () => repairRecovered(adapterList, surface, scope, request));
 }
 

@@ -2409,18 +2409,15 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(after.pending).toBeUndefined();
   });
 
-  it("treats a project .installagents symlink to the absent user root as the shared root", async () => {
+  it("refuses a project write through a .installagents symlink to the absent user root", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.projectRoot };
     mkdirSync(w.projectRoot, { recursive: true });
     symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
     const installed = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
-    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
-    const state = readTrustedState(surface, "project");
-    expect(state.identity.shared).toBe(true);
-    expect(state.identity.authScope).toBe("user");
-    expect(state.path).toBe(canonicalPath(join(w.home, ".installagents", "state.json")));
-    expect(readdirSync(join(w.home, ".installagents", "keys"))).toEqual(["user.key"]);
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(installed.lines.join("\n")).toContain("is a link to ~/.installagents");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
   });
 
   it("keeps the pending transaction retryable when rollback cannot remove created parent directories", async () => {
@@ -4047,20 +4044,21 @@ describe("a project state link is never followed", () => {
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
   });
 
-  it("allows a project whose .installagents links to ~/.installagents, dangling or not", async () => {
+  it("refuses a project whose .installagents links to ~/.installagents, dangling or not", async () => {
     const w = world();
     const surface = projectSurface(w);
     expect(existsSync(join(w.home, ".installagents"))).toBe(false);
     symlinkSync(join(w.home, ".installagents"), join(w.projectRoot, ".installagents"));
     const first = await installArtifact(adapters, surface, "project", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
-    expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
-    expect(existsSync(join(w.home, ".installagents", "lock.json"))).toBe(true);
-    expect(readTrustedState(surface, "project").identity.shared).toBe(true);
+    expect(first.code, first.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(first.lines.join("\n")).toContain("is a link to ~/.installagents");
+    expect(existsSync(join(w.home, ".installagents"))).toBe(false);
     const other = join(dirname(w.skill), "other-skill");
     mkdirSync(other, { recursive: true });
     writeFileSync(join(other, "SKILL.md"), "# other");
     const second = await installArtifact(adapters, surface, "project", { dir: other, name: "other", targets: ["cursor"], approved: true, force: false });
-    expect(second.code, second.lines.join("\n")).toBe(EXIT.clean);
+    expect(second.code, second.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(second.lines.join("\n")).toContain("is a link to ~/.installagents");
   });
 
   it("installs, verifies and removes through a symlinked project parent in both directions", async () => {

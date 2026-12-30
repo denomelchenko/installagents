@@ -103,7 +103,7 @@ _Avoid_: database, config
 _Avoid_: ownership tag, marker
 
 **Shared root**:
-The user and project state roots are the same directory: the project root is the home directory, or the state roots resolve to one directory through an alias. Both scopes then use the user-scope authentication identity, and private IO is canonicalised to the canonical user state root. Server writes maintain claims atomically, and a differing-digest mutation that would not rewrite every claimed site fails with `SharedRootClaimConflictError`.
+The user and project state roots are the same directory: the project root is the home directory, or the state roots resolve to one directory through an alias. Both scopes then use the user-scope authentication identity, and private IO is canonicalised to the canonical user state root. Server writes maintain claims atomically, and a differing-digest mutation that would not rewrite every claimed site fails with `SharedRootClaimConflictError`. A project whose `.installagents` is a link to `~/.installagents` keeps no project install of its own, so project-scope writes are refused.
 _Avoid_: global state, project override
 
 **Authentication key**:

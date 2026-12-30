@@ -187,7 +187,9 @@ read in every position after the install directory:
 `install <dir> --project --target codex --confirm` and
 `install <dir> --target codex --scope project --confirm` all exit `0`. The flag ahead of the
 directory is refused rather than guessed at: `install --project <dir>` exits `5` and writes
-nothing.
+nothing. A project whose `.installagents` is a link to `~/.installagents` keeps no project
+install of its own, so `install`, `update`, `repair` and `remove` with `--project` are refused
+(exit `5`).
 
 Project scope is not fully home-free. Authentication keys always live in the user-private
 `~/.installagents/keys/` (a project key is `project-<hash>.key`), and `$HOME` must therefore be
