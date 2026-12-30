@@ -67,7 +67,7 @@ Then, with `<path/to/your-skill>` standing for the directory that holds the skil
 
 ```bash
 installagents install <path/to/your-skill> --target claude-code,codex --confirm
-# one scope; user by default
+# one scope, user by default
 installagents update <name> [--project] [--confirm] [--force]
 # matrix: artifact × harness, with state
 installagents list
