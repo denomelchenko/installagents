@@ -2342,8 +2342,8 @@ function homeProjectUserInstallRefusal(surface: Surface, adapterList: readonly A
     const userDest = join(userBase, name);
     const projectDest = join(projectBase, name);
     if (canonicalTarget(userDest) === canonicalTarget(projectDest)) continue;
-    // Either one: a parent linked in later unmatches the record, and a deleted copy leaves only the record.
-    if ((pathPresent(userDest) || committedAt(state, userDest)) && !committedAt(state, projectDest)) {
+    // Only a project record gives this verb something here; the user copy may be deleted, moved or linked.
+    if (!committedAt(state, projectDest)) {
       return `refused: ${name} at ${userDest} is a user install; drop --project (MCP: project: true)`;
     }
   }
