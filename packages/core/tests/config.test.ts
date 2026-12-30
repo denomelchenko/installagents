@@ -76,6 +76,34 @@ describe("json config", () => {
     expect(removeConfigEntry(s.value, "files", { expected: entry }).removed).toBe(true);
     expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" } });
   });
+  // D-332: a `//` line comment can contain `*/`; the old regex took that for a block comment and
+  // joined the entry's line onto the comment, commenting out the brace so the removal was refused.
+  it("removes an entry under a line comment that contains */ and keeps the comment", () => {
+    const s = site("jsonc");
+    writeFileSync(s.file, '{\n  "mcpServers": {\n    // glob **/*.ts\n    "files": { "command": "node", "args": ["server.js"] } }\n}\n');
+    expect(removeConfigEntry(s.value, "files", { expected: entry }).removed).toBe(true);
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toContain("// glob **/*.ts");
+    expect(body).toBe('{\n  "mcpServers": {\n    // glob **/*.ts\n    }\n}\n');
+    expect(readConfigEntries(s.value)).toEqual({});
+  });
+  it("treats a block comment with // inside it as a block comment when removing", () => {
+    const s = site("jsonc");
+    writeFileSync(s.file, '{\n  "mcpServers": {\n    /* http://x */\n    "files": { "command": "node", "args": ["server.js"] } }\n}\n');
+    expect(removeConfigEntry(s.value, "files", { expected: entry }).removed).toBe(true);
+    expect(readFileSync(s.file, "utf8")).toBe('{\n  "mcpServers": {\n    /* http://x */ }\n}\n');
+    expect(readConfigEntries(s.value)).toEqual({});
+  });
+  it("removes an entry under a line comment with a trailing */ in a CRLF file", () => {
+    const s = site("jsonc");
+    writeFileSync(s.file, '{\r\n  "mcpServers": {\r\n    // keep http://x */\r\n    "files": { "command": "node", "args": ["server.js"] } }\r\n}\r\n');
+    expect(removeConfigEntry(s.value, "files", { expected: entry }).removed).toBe(true);
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toContain("// keep http://x */");
+    expect(body).not.toMatch(/(?<!\r)\n/);
+    expect(body).toBe('{\r\n  "mcpServers": {\r\n    // keep http://x */\r\n    }\r\n}\r\n');
+    expect(readConfigEntries(s.value)).toEqual({});
+  });
   it("keeps the previous bytes when the write fails", () => {
     const s = site("json");
     writeFileSync(s.file, JSON.stringify({ mcpServers: {} }));

@@ -284,6 +284,17 @@ function insertProperty(text: string, object: jsonc.Node, name: string, value: u
   return `${text.slice(0, end)}${comma < 0 ? "," : ""}${text.slice(end, at)}${eol}${indent}${key}${render(text, value, indent)}${comma < 0 ? "" : ","}${text.slice(at)}`;
 }
 
+/** Whether a comma-and-trivia span ends in a `//` comment, with only whitespace after it. */
+function endsWithLineComment(span: string): boolean {
+  const scanner = jsonc.createScanner(span);
+  let last = "";
+  for (scanner.scan(); scanner.getTokenLength() > 0; scanner.scan()) {
+    const token = span.slice(scanner.getTokenOffset(), scanner.getTokenOffset() + scanner.getTokenLength());
+    if (token.trim() !== "") last = token;
+  }
+  return last.startsWith("//");
+}
+
 /** Take one property and its comma, leaving every neighbour's bytes and comments where they are. */
 function removeProperty(text: string, object: jsonc.Node, property: jsonc.Node): string {
   const index = object.children!.indexOf(property);
@@ -296,7 +307,7 @@ function removeProperty(text: string, object: jsonc.Node, property: jsonc.Node):
   const kept = isBlank(text.slice(end, to - 1)) ? "" : text.slice(end, to - 1);
   // With a line comment above, joining the lines would comment out what follows on this one.
   const above = text.slice(previous ? previous.offset + previous.length : object.offset + 1, from);
-  const joins = !/\/\/(?:(?!\*\/)[^\n])*\n[ \t]*$/.test(above) || /^[ \t]*(?:\r?\n|\/\/)/.test(kept + text.slice(to));
+  const joins = !endsWithLineComment(above) || /^[ \t]*(?:\r?\n|\/\/)/.test(kept + text.slice(to));
   if (startsLine(text, from) && joins && !/^[ \t]*"/.test(text.slice(to))) {
     from = text.lastIndexOf("\n", from - 1);
     if (text[from - 1] === "\r") from -= 1;
