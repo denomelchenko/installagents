@@ -4,9 +4,9 @@ on:
     types: [published]
 permissions:
   contents: read
-  id-token: write
 jobs:
-  publish:
+  pack:
+    if: ${{ !github.event.release.prerelease }}
     timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
@@ -18,7 +18,8 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
+      # The release tag names the version that ships.
+      - run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - run: pnpm typecheck
       - run: pnpm test
@@ -28,12 +29,35 @@ jobs:
       - run: pnpm test:e2e
       # The tested tarball is the published one. npm installs it as a consumer would, without the
       # lockfile or the pnpm overrides, so the run and the audit see what a consumer gets.
-      - run: npm pack --pack-destination "$RUNNER_TEMP/pack"
+      # npm does not create the destination directory.
+      - run: mkdir -p "$RUNNER_TEMP/pack" && npm pack --pack-destination "$RUNNER_TEMP/pack"
       - run: npm install --prefix "$RUNNER_TEMP/prefix" --ignore-scripts "$RUNNER_TEMP"/pack/installagents-*.tgz
       - run: pnpm test:e2e
         env:
           INSTALLAGENTS_E2E_PREFIX: ${{ runner.temp }}/prefix
       - run: npm audit --prefix "$RUNNER_TEMP/prefix" --omit=dev
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tarball
+          path: ${{ runner.temp }}/pack/installagents-*.tgz
+          if-no-files-found: error
+  # Only this job can mint the publish identity or see the token, and it runs no dependency code.
+  publish:
+    needs: pack
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: tarball
+          path: ${{ runner.temp }}/pack
       # npm refuses a package marked "private", so nothing publishes until the owner removes that line.
       # After the first release, trusted publishing replaces the token and this env block goes.
       - run: npm publish "$RUNNER_TEMP"/pack/installagents-*.tgz --provenance --access public

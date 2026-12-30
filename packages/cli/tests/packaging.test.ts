@@ -7,7 +7,6 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   bin?: Record<string, string>;
   packageManager?: string;
-  private?: boolean;
   repository?: { type?: string; url?: string };
   publishConfig?: { access?: string };
 };
@@ -55,10 +54,10 @@ describe("published package", () => {
     expect(build.exclude ?? []).toContain("packages/**/tests/**");
   });
 
-  it("declares the repository and public publish config while staying private until the owner removes it", () => {
+  // No assertion on "private": the release runs this file after the owner removes it, and npm enforces it.
+  it("declares the repository and public publish config", () => {
     expect(pkg.repository).toEqual({ type: "git", url: "git+https://github.com/denomelchenko/installagents.git" });
     expect(pkg.publishConfig).toEqual({ access: "public" });
-    expect(pkg.private).toBe(true);
   });
 });
 
@@ -236,22 +235,32 @@ describe("publish workflow", () => {
   const blocks = topLevelBlocks(publishActive);
   const jobsBlock = blocks.jobs ?? "";
   const jobKeys = [...jobsBlock.matchAll(/^  ([A-Za-z_][\w-]*):\s*$/gm)].map((m) => m[1]);
+  const [packJob = "", publishJob = ""] = jobsBlock.split(/\n(?=  publish:)/);
   const shaFor = (yaml: string, action: string) => new RegExp(`${action}@([0-9a-f]{40})`).exec(yaml)?.[1];
 
   it("triggers only on a published release", () => {
     expect(blocks.on).toMatch(/^on:\n  release:\n    types: \[published\]\n?$/);
   });
 
-  it("grants contents read and id-token write for provenance", () => {
-    expect(blocks.permissions).toMatch(/^permissions:\n  contents: read\n  id-token: write\n?$/);
+  it("grants id-token write to the publish job only, which runs no dependency code", () => {
+    expect(blocks.permissions).toMatch(/^permissions:\n  contents: read\n?$/);
+    expect(packJob).not.toContain("id-token");
+    expect(publishJob).toMatch(/^    permissions:\n      contents: read\n      id-token: write$/m);
+    expect(publishJob).toMatch(/^    needs: pack$/m);
+    expect(publishJob).not.toMatch(/checkout|pnpm|npm (install|ci|exec)|npx/);
   });
 
-  it("publishes from a single ubuntu-latest job on node 24 without a dependency cache", () => {
-    expect(jobKeys).toEqual(["publish"]);
-    expect(jobsBlock).toMatch(/^\s+runs-on: ubuntu-latest$/m);
+  it("refuses a prerelease and a tag that does not name the package version", () => {
+    expect(packJob).toMatch(/^    if: \$\{\{ !github\.event\.release\.prerelease \}\}$/m);
+    expect(publishActive).toContain(`- run: test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"\n`);
+  });
+
+  it("packs and publishes on ubuntu-latest and node 24 without a dependency cache", () => {
+    expect(jobKeys).toEqual(["pack", "publish"]);
+    expect(jobsBlock.match(/^\s+runs-on: ubuntu-latest$/gm)).toHaveLength(2);
     expect(publishActive).not.toContain("macos-latest");
     expect(publishActive).not.toContain("matrix");
-    expect(publishActive).toMatch(/^\s+node-version: ["']?24["']?$/m);
+    expect(publishActive.match(/^\s+node-version: 24$/gm)).toHaveLength(2);
     expect(publishActive).not.toMatch(/^\s+cache:/m);
   });
 
@@ -260,7 +269,7 @@ describe("publish workflow", () => {
     const noPersist = publishActive.match(/persist-credentials: false/g) ?? [];
     expect(checkouts).toHaveLength(1);
     expect(noPersist).toHaveLength(1);
-    expect(publishActive).toMatch(/^\s+registry-url: https:\/\/registry\.npmjs\.org$/m);
+    expect(publishJob).toMatch(/^\s+registry-url: https:\/\/registry\.npmjs\.org$/m);
   });
 
   it("runs every gate check on the packed tarball and publishes exactly the tested tarball", () => {
@@ -269,6 +278,7 @@ describe("publish workflow", () => {
       .filter((line) => /^\s+- run: /.test(line))
       .map((line) => line.replace(/^\s+- run: /, ""));
     expect(runs).toEqual([
+      `test "$GITHUB_REF_NAME" = "v$(node -p 'require("./package.json").version')"`,
       "pnpm install --frozen-lockfile --ignore-scripts",
       "pnpm typecheck",
       "pnpm test",
@@ -276,13 +286,16 @@ describe("publish workflow", () => {
       "pnpm check:tokens",
       "pnpm check:package",
       "pnpm test:e2e",
-      'npm pack --pack-destination "$RUNNER_TEMP/pack"',
+      // npm does not create the destination directory.
+      'mkdir -p "$RUNNER_TEMP/pack" && npm pack --pack-destination "$RUNNER_TEMP/pack"',
       'npm install --prefix "$RUNNER_TEMP/prefix" --ignore-scripts "$RUNNER_TEMP"/pack/installagents-*.tgz',
       "pnpm test:e2e",
       'npm audit --prefix "$RUNNER_TEMP/prefix" --omit=dev',
       'npm publish "$RUNNER_TEMP"/pack/installagents-*.tgz --provenance --access public',
     ]);
     expect(publishActive.match(/- run: pnpm test:e2e/g) ?? []).toHaveLength(2);
+    expect(packJob).toMatch(/uses: actions\/upload-artifact@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+name: tarball\n\s+path: \$\{\{ runner\.temp \}\}\/pack\/installagents-\*\.tgz\n\s+if-no-files-found: error/);
+    expect(publishJob).toMatch(/uses: actions\/download-artifact@[0-9a-f]{40}[^\n]*\n\s+with:\n\s+name: tarball\n\s+path: \$\{\{ runner\.temp \}\}\/pack\n/);
     expect(publishActive.match(/INSTALLAGENTS_E2E_PREFIX/g) ?? []).toHaveLength(1);
     expect(publishActive).toMatch(/- run: pnpm test:e2e\n\s+env:\n\s+INSTALLAGENTS_E2E_PREFIX: \$\{\{ runner\.temp \}\}\/prefix/);
   });
