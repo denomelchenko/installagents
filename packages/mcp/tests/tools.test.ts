@@ -38,6 +38,21 @@ function world() {
   return { home, projectRoot, skill, name: skill.split("/").filter(Boolean).pop()! };
 }
 
+function longSourceDir(name: string, length: number): string {
+  const base = mkdtempSync(join(tmpdir(), "long-src-"));
+  let dir = canonical(base);
+  let missing = length - (dir.length + 1 + name.length);
+  while (missing >= 2) {
+    const len = Math.min(80, missing - 1);
+    dir = join(dir, "p".repeat(len));
+    mkdirSync(dir);
+    missing -= len + 1;
+  }
+  const skill = join(dir, name);
+  mkdirSync(skill);
+  return skill;
+}
+
 function mcpFixture() {
   const home = mkdtempSync(join(tmpdir(), "home-"));
   const artifact = mkdtempSync(join(tmpdir(), "mcp-"));
@@ -689,6 +704,103 @@ describe("mcp tools", () => {
     const text = formatOsApprovalText(os.requests[0]!);
     expect(text).toContain("file names: SKILL.md");
     for (const scope of scopes) expect(text).toContain(join(scope === "user" ? w.home : w.projectRoot, ".claude", "skills", w.name));
+  });
+
+  it("keeps source, destinations and executable files when the name and source path are long", async () => {
+    const w = world();
+    const name = "s".repeat(128);
+    const skill = longSourceDir(name, 786);
+    expect(canonical(skill).length).toBeGreaterThanOrEqual(780);
+    expect(canonical(skill).length).toBeLessThanOrEqual(790);
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    writeFileSync(join(skill, "run.sh"), "#!/bin/sh\n");
+    chmodSync(join(skill, "run.sh"), 0o755);
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_install", { path: skill, target: adapters.map((a) => a.id).join(",") });
+    expect(os.requests).toHaveLength(1);
+    const request = os.requests[0]!;
+    const text = formatOsApprovalText(request);
+    const lines = text.split("\n");
+    expect(text.length).toBeLessThanOrEqual(1800);
+    expect(lines[0]).toContain(name);
+    expect(lines.some((line) => /^  source: /.test(line))).toBe(true);
+    const destinationsLine = lines.find((line) => line.startsWith("  destinations: "));
+    expect(destinationsLine).toBeDefined();
+    const expected = request.detail!.find((line) => line.startsWith("destinations: "))!.slice("destinations: ".length).split(", ");
+    expect(destinationsLine!.slice("  destinations: ".length).split(", ")).toHaveLength(expected.length);
+    for (const destination of expected) {
+      expect(destinationsLine).toContain(destination.slice(0, destination.lastIndexOf(name)));
+    }
+    const executableLine = lines.find((line) => line.startsWith("  executable files: "));
+    expect(executableLine).toBeDefined();
+    expect(executableLine).toContain("run.sh");
+  });
+
+  it("keeps source, destinations and executable files when hub_update spans two roots with long source paths", async () => {
+    const w = world();
+    const userSource = longSourceDir(w.name, 786);
+    const projectSource = longSourceDir(w.name, 786);
+    for (const source of [userSource, projectSource]) {
+      writeFileSync(join(source, "SKILL.md"), "# demo");
+      writeFileSync(join(source, "run.sh"), "#!/bin/sh\n");
+      chmodSync(join(source, "run.sh"), 0o755);
+    }
+    expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "user", { dir: userSource, name: w.name, targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, "project", { dir: projectSource, name: w.name, targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    for (const source of [userSource, projectSource]) writeFileSync(join(source, "SKILL.md"), "# changed");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_update", { name: w.name });
+    expect(os.requests).toHaveLength(1);
+    const request = os.requests[0]!;
+    const text = formatOsApprovalText(request);
+    const lines = text.split("\n");
+    expect(text.length).toBeLessThanOrEqual(1800);
+    const sourceLines = lines.filter((line) => /^  (scope \S+ )?source: /.test(line));
+    expect(sourceLines.join("\n")).toContain("scope user source: ");
+    expect(sourceLines.join("\n")).toContain("scope project source: ");
+    const destinationsLine = lines.find((line) => line.startsWith("  destinations: "));
+    expect(destinationsLine).toBeDefined();
+    const expected = request.detail!.find((line) => line.startsWith("destinations: "))!.slice("destinations: ".length).split(", ");
+    for (const destination of expected) expect(destinationsLine).toContain(destination);
+    const executableLine = lines.find((line) => line.startsWith("  executable files: "));
+    expect(executableLine).toBeDefined();
+    expect(executableLine).toContain("run.sh");
+  });
+
+  // D-306: the dialog must still open on two roots, and the remove one is never refused.
+  it.each([8, 128])("opens update and remove dialogs over two roots and all harnesses, name %i (D-306)", async (length) => {
+    const w = world();
+    const name = "s".repeat(length);
+    const skill = longSourceDir(name, 200);
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    writeFileSync(join(skill, "run.sh"), "#!/bin/sh\n");
+    chmodSync(join(skill, "run.sh"), 0o755);
+    const targets = adapters.map((a) => a.id);
+    for (const scope of ["user", "project"] as const) {
+      expect((await installArtifact(adapters, { home: w.home, projectRoot: w.projectRoot }, scope, { dir: skill, name, targets, approved: true, force: false })).code).toBe(EXIT.clean);
+    }
+    writeFileSync(join(skill, "SKILL.md"), "# changed");
+    const os = osRecorder({ approved: false, reason: "cancelled" });
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: os.approveOs });
+    await hub.call("hub_update", { name });
+    await hub.call("hub_remove", { name });
+    expect(os.requests.map((r) => r.verb)).toEqual(["update", "remove"]);
+    // Temp roots are longer than real ones; measure with the prefixes a person has.
+    const real = (line: string): string => line.split(canonical(w.home)).join("/Users/someone").split(w.home).join("/Users/someone")
+      .split(canonical(w.projectRoot)).join("/Users/someone/Projects/app").split(w.projectRoot).join("/Users/someone/Projects/app");
+    for (const request of os.requests) {
+      let text = "";
+      const verdict = await runOsApproval({ ...request, detail: request.detail!.map(real) }, { platform: "darwin", run: async (_c, args) => { text = args[2] ?? ""; return { code: 0, stdout: "Approve" }; } });
+      expect(verdict.approved, text).toBe(true);
+      expect(text).toMatch(/^  destinations: /m);
+      if (request.verb === "update") {
+        // Both roots were installed from one directory, so its source line is printed once.
+        expect(text).toMatch(/^  source: /m);
+        expect(text).toMatch(/^  executable files: run\.sh$/m);
+      }
+    }
   });
 
   // D-247: the name is the resolved directory's, not the last segment as typed.

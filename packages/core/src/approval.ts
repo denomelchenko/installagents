@@ -58,6 +58,11 @@ export interface OsApprovalOptions {
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TEXT = 1800;
 const MAX_LAUNCH = 1000; // summary (500), scope and digest must still fit under MAX_TEXT
+const MAX_NAME = 40;
+const SOURCE_WIDTHS = [Infinity, 300, 120]; // a source is clipped only when the essential lines do not fit whole
+// A per-scope destinations line only repeats the combined one, so it is not essential.
+const ESSENTIAL_DETAIL = /^(destinations|executable files|(scope \S+ )?source): /;
+const SOURCE_DETAIL = /^(scope \S+ )?source: /;
 
 function cleanLine(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, " ").replace(/\s+/g, " ").trim();
@@ -91,20 +96,20 @@ export function launchEntry(server: McpServer, scope?: Scope): LaunchEntry {
   return { command: server.command, args: server.args, env: Object.fromEntries(Object.keys(server.env ?? {}).map((key) => [key, ""])), scope };
 }
 
-/** Native dialog text: one bounded summary, the launch, the full plan digest, and bounded details. */
-export function formatOsApprovalText(request: OsApprovalRequest): string {
-  const summary = cleanLine(request.summary);
-  const clippedSummary = summary.length > 500 ? `${summary.slice(0, 497)}...` : summary;
-  const head = [
-    clippedSummary,
-    ...launchLines(request.launch ?? []),
-    `scope: ${request.scope}`,
-    `plan digest: ${request.digest}`,
-  ];
+function clipName(name: string): string {
+  return name.length > MAX_NAME ? `${name.slice(0, 20)}...${name.slice(-17)}` : name;
+}
+
+function middleClip(line: string, max: number): string {
+  if (line.length <= max) return line;
+  const keep = max - 3;
+  const head = Math.ceil(keep / 2);
+  return `${line.slice(0, head)}...${line.slice(-(keep - head))}`;
+}
+
+function cutDialogText(head: readonly string[], detail: readonly string[]): string {
   const lines = [...head];
-  for (const raw of request.detail ?? []) {
-    const line = cleanLine(raw);
-    if (!line) continue;
+  for (const line of detail) {
     const next = `  ${line}`;
     if (lines.join("\n").length + next.length + 1 > MAX_TEXT) {
       lines.push("  ...");
@@ -115,6 +120,77 @@ export function formatOsApprovalText(request: OsApprovalRequest): string {
   const combined = lines.join("\n");
   if (combined.length <= MAX_TEXT) return combined;
   return `${combined.slice(0, MAX_TEXT - 4)}\n...`;
+}
+
+interface FormattedOsApproval {
+  text: string;
+  missingEssential: boolean;
+}
+
+function formatOsApproval(request: OsApprovalRequest): FormattedOsApproval {
+  const summary = cleanLine(request.summary);
+  const clippedSummary = summary.length > 500 ? `${summary.slice(0, 497)}...` : summary;
+  const head = [
+    clippedSummary,
+    ...launchLines(request.launch ?? []),
+    `scope: ${request.scope}`,
+    `plan digest: ${request.digest}`,
+  ];
+  const detail: string[] = [];
+  for (const raw of request.detail ?? []) {
+    const line = cleanLine(raw);
+    if (line) detail.push(line);
+  }
+  const essential = detail.map((line) => ESSENTIAL_DETAIL.test(line));
+  const full = [...head, ...detail.map((line) => `  ${line}`)].join("\n");
+  if (full.length <= MAX_TEXT || !essential.some(Boolean)) {
+    return { text: cutDialogText(head, detail), missingEssential: false };
+  }
+  const cleanedName = cleanLine(request.name);
+  const short = request.name.length > MAX_NAME ? clipName(cleanedName || request.name) : null;
+  const named = detail.map((line) => {
+    let next = line;
+    if (short !== null) {
+      for (const name of new Set([request.name, cleanedName])) {
+        if (name) next = next.split(name).join(short);
+      }
+    }
+    return next;
+  });
+  const headText = head.join("\n");
+  const cost = (line: string): number => 1 + 2 + line.length;
+  const budget = MAX_TEXT - (1 + "  ...".length);
+  let transformed = named;
+  let current = 0;
+  for (const width of SOURCE_WIDTHS) {
+    transformed = named.map((line) => (SOURCE_DETAIL.test(line) ? middleClip(line, width) : line));
+    const all = [headText, ...transformed.map((line) => `  ${line}`)].join("\n");
+    if (all.length <= MAX_TEXT) return { text: all, missingEssential: false };
+    current = transformed.reduce((total, line, index) => total + (essential[index] ? cost(line) : 0), headText.length);
+    if (current <= budget) break;
+  }
+  if (current > budget) return { text: cutDialogText(head, transformed), missingEssential: true };
+  const include = [...essential];
+  for (let i = 0; i < transformed.length; i++) {
+    if (essential[i]) continue;
+    const add = cost(transformed[i]!);
+    if (current + add > budget) break;
+    include[i] = true;
+    current += add;
+  }
+  const lines = [headText];
+  let omitted = false;
+  for (let i = 0; i < transformed.length; i++) {
+    if (include[i]) lines.push(`  ${transformed[i]}`);
+    else omitted = true;
+  }
+  if (omitted) lines.push("  ...");
+  return { text: lines.join("\n"), missingEssential: false };
+}
+
+/** Native dialog text: one bounded summary, the launch, the full plan digest, and bounded details. */
+export function formatOsApprovalText(request: OsApprovalRequest): string {
+  return formatOsApproval(request).text;
 }
 
 export type OsDialogKind = "macos" | "zenity" | "kdialog";
@@ -223,13 +299,18 @@ export async function runOsApproval(request: OsApprovalRequest, options: OsAppro
   const platform = options.platform ?? process.platform;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const run = options.run ?? defaultRun;
-  const text = formatOsApprovalText(request);
+  const formatted = formatOsApproval(request);
+  const text = formatted.text;
   const commands = osDialogCommand(platform, text, timeoutMs);
   if (commands.length === 0) {
     return { approved: false, reason: "unavailable", detail: `no native approval dialog is available on ${platform}` };
   }
   if (launchLines(request.launch ?? []).join("\n").length > MAX_LAUNCH) {
     return { approved: false, reason: "error", detail: "the launch command does not fit in the approval dialog" };
+  }
+  // A remove runs no new code, and refusing it would leave something the hub cannot take back.
+  if (formatted.missingEssential && request.verb !== "remove") {
+    return { approved: false, reason: "error", detail: "the source, destinations and executable files do not fit in the approval dialog; run it from the CLI for one scope, or remove some harnesses first" };
   }
   let unavailableDetail: string | undefined;
   let failedDetail: string | undefined;

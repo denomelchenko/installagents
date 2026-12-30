@@ -201,6 +201,105 @@ describe("formatOsApprovalText", () => {
   });
 });
 
+describe("essential approval lines", () => {
+  it("shortens a long name in detail lines, keeps it in the summary and never clips destinations", () => {
+    const longName = "n".repeat(128);
+    const destinations = Array.from({ length: 8 }, (_, i) => `/home/u/.harness-${i}/skills/${longName}`);
+    const request: OsApprovalRequest = {
+      ...approval,
+      name: longName,
+      summary: `install skill ${longName} in user`,
+      detail: [
+        `source: /${"s".repeat(500)}/${longName}`,
+        `destinations: ${destinations.join(", ")}`,
+        "executable files: run.sh",
+      ],
+    };
+    const text = formatOsApprovalText(request);
+    expect(text.length).toBeLessThanOrEqual(1800);
+    expect(text.split("\n")[0]).toContain(longName);
+    expect(text).toMatch(/^  source: \/s+/m);
+    expect(text).not.toContain(`  source: /${"s".repeat(500)}/${longName}`);
+    const destinationsLine = text.split("\n").find((line) => line.startsWith("  destinations: "));
+    expect(destinationsLine).toBeDefined();
+    expect(destinationsLine!.slice("  destinations: ".length).split(", ")).toHaveLength(destinations.length);
+    for (let i = 0; i < destinations.length; i++) expect(destinationsLine).toContain(`/home/u/.harness-${i}/skills/`);
+    expect(text).toContain("  executable files: run.sh");
+  });
+
+  it("shows source, destinations and executable files when the launch is near the limit", async () => {
+    const longName = "n".repeat(128);
+    const request: OsApprovalRequest = {
+      ...approval,
+      name: longName,
+      summary: `install skill ${longName} in user`,
+      detail: [
+        `source: /${"s".repeat(300)}/${longName}`,
+        `destinations: /home/u/.agents/skills/${longName}, /home/u/.claude/skills/${longName}`,
+        "executable files: run.sh",
+      ],
+      launch: [{ command: "node", args: ["-e", "x".repeat(970)] }],
+    };
+    let shown = 0;
+    let text = "";
+    const decision = await runOsApproval(request, {
+      platform: "darwin",
+      run: async (_command, args) => {
+        shown += 1;
+        text = args[2] ?? "";
+        return { code: 0, stdout: "Approve" };
+      },
+    });
+    expect(decision).toEqual({ approved: true });
+    expect(shown).toBe(1);
+    expect(text).toContain("source: ");
+    expect(text).toContain("destinations: ");
+    expect(text).toContain("executable files: run.sh");
+    expect(text.length).toBeLessThanOrEqual(1800);
+  });
+
+  it("leaves a long source whole when only the other lines overflow", () => {
+    const source = `source: /${"s".repeat(400)}`;
+    const text = formatOsApprovalText({ ...approval, detail: [source, "destinations: /a", `replacement: ${"r".repeat(1500)}`] });
+    expect(text).toContain(`  ${source}`);
+    expect(text).toContain("  destinations: /a");
+  });
+
+  it("still opens a remove dialog whose destinations cannot fit", async () => {
+    let shown = 0;
+    const decision = await runOsApproval({ ...approval, verb: "remove", detail: [`destinations: ${"/d".repeat(1200)}`] }, {
+      platform: "darwin",
+      run: async () => { shown += 1; return { code: 0, stdout: "Approve" }; },
+    });
+    expect(decision).toEqual({ approved: true });
+    expect(shown).toBe(1);
+  });
+
+  it("refuses with an error and opens no dialog when an essential line cannot fit", async () => {
+    const destinations = Array.from({ length: 10 }, (_, i) => `/home/u/skills-${i}/${"d".repeat(120)}`).join(", ");
+    const request: OsApprovalRequest = {
+      ...approval,
+      detail: [
+        `source: /${"s".repeat(500)}`,
+        `destinations: ${destinations}`,
+        "executable files: run.sh",
+      ],
+      launch: [{ command: "node", args: ["-e", "x".repeat(970)] }],
+    };
+    let shown = 0;
+    const decision = await runOsApproval(request, {
+      platform: "darwin",
+      run: async () => {
+        shown += 1;
+        return { code: 0, stdout: "Approve" };
+      },
+    });
+    expect(decision).toMatchObject({ approved: false, reason: "error" });
+    if (!decision.approved) expect(decision.detail).toContain("do not fit");
+    expect(shown).toBe(0);
+  });
+});
+
 describe("osDialogCommand", () => {
   const text = "install alpha; $(touch /tmp/x) && rm -rf / 'quoted' \"double\"";
   const seconds = (timeoutMs: number): string => String(Math.max(1, Math.ceil(timeoutMs / 1000)));
