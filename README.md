@@ -3,7 +3,7 @@
 An MCP server that lets an agent **install skills and MCP servers into its own harness**, and a
 local console that shows a human what is installed, where it landed, and what has drifted.
 
-Status: P1 in progress. Nothing is published yet.
+Status: P1 in progress.
 
 The product targets a POSIX platform, and Windows is not supported in this version.
 
@@ -57,26 +57,34 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
 
 ## For humans
 
-The package is not on a registry yet, so nothing here is reached through `npx`: it is reached
-from a checkout, after a build:
+Install the package globally. Node 22 or later is required.
 
 ```bash
-pnpm install && pnpm build
+npm i -g installagents
 ```
 
 Then, with `<path/to/your-skill>` standing for the directory that holds the skill:
 
 ```bash
-node dist/cli/src/bin.js install <path/to/your-skill> --target claude-code,codex --confirm
-node dist/cli/src/bin.js update <name> [--project] [--confirm] [--force]  # one scope; user by default
-node dist/cli/src/bin.js list                     # matrix: artifact × harness, with state
-node dist/cli/src/bin.js verify                   # exit 3 when bytes have drifted
-node dist/cli/src/bin.js doctor                   # what needs repair, and whether the store can replay it
-node dist/cli/src/bin.js remove <name> --confirm  # takes back what this tool installed
-node dist/cli/src/bin.js prune [--confirm] [--scope user|project|all]  # drops store bytes nothing names; previews unless --confirm
-node dist/cli/src/bin.js export --out /tmp/site --confirm   # static site; add --include-journal to publish the journal
-node dist/cli/src/bin.js serve                    # local host for the same view, 127.0.0.1:7317
-node dist/cli/src/bin.js unlock [--project]       # clear a writer lock only when its holder is confirmed dead
+installagents install <path/to/your-skill> --target claude-code,codex --confirm
+# one scope; user by default
+installagents update <name> [--project] [--confirm] [--force]
+# matrix: artifact × harness, with state
+installagents list
+# exit 3 when bytes have drifted
+installagents verify
+# what needs repair, and whether the store can replay it
+installagents doctor
+# takes back what this tool installed
+installagents remove <name> --confirm
+# drops store bytes nothing names, previews unless --confirm
+installagents prune [--confirm] [--scope user|project|all]
+# static site, add --include-journal to publish the journal
+installagents export --out /tmp/site --confirm
+# local host for the same view, 127.0.0.1:7317
+installagents serve
+# clear a writer lock only when its holder is confirmed dead
+installagents unlock [--project]
 ```
 
 `--confirm` never authorizes a write by itself: it asks for the native OS approval dialog at
@@ -298,6 +306,8 @@ changed or a previously unchanged root no longer matches. `hub_repair` never for
 | Linux | `/usr/bin/zenity`, then `/usr/bin/kdialog` if zenity is unavailable, cannot launch or fails to start its toolkit, with fixed title `installagents approval` and `Cancel` as the default |
 | anything else | no dialog, fails closed |
 
+Neither Linux dialog, zenity or kdialog, has been clicked by hand.
+
 The providers use absolute binary paths, pass every value as one argv item, use no shell, and have
 no environment variable bypass. The CLI waits 120 seconds; the MCP server waits 50 seconds
 (`MCP_APPROVAL_TIMEOUT_MS`), under the 60-second tool timeout Codex documents by default. An MCP
@@ -366,11 +376,12 @@ One writer at a time holds `<stateRoot>/lock.json.writer` per scope and state ro
 is published atomically and complete; a crash before publication leaves only a non-authoritative
 temp. A confirmed-dead owner is never taken over automatically: the next writer fails fast, names
 the holder pid and start time, and prints the command that clears it, with the full path of this
-build and, for a project lock, a `cd` into the project. By hand it is
-`node dist/cli/src/bin.js unlock` from the clone (user default) or, from the project directory,
-`node /absolute/path/to/installagents/dist/cli/src/bin.js unlock --project`. You can also `--scope project`. A live holder is
-waited on; an empty, malformed, unreadable or unknown owner is treated as busy, inspected only by hand, and never
-evicted automatically.
+build and, for a project lock, a `cd` into the project. By hand it is `installagents unlock` (user
+default) or, from the project directory, `installagents unlock --project`; you can also pass
+`--scope project`. The message the hub prints names the full path of the build's entry point, so
+its project form reads `node /absolute/path/to/installagents/dist/cli/src/bin.js unlock --project`.
+A live holder is waited on; an empty, malformed, unreadable or unknown owner is treated as busy,
+inspected only by hand, and never evicted automatically.
 
 `unlock` refuses a live holder, refuses an unreadable or unknown owner (inspect those by hand),
 and clears only a confirmed-dead owner, quarantining and re-verifying it so it cannot remove a
@@ -387,35 +398,39 @@ evidence; the hub keeps it when recovery conflicts.
 
 ## Connecting the MCP server
 
-The agent-facing half is a stdio MCP server at `dist/mcp/src/bin.js`. Both clients below are
-given an absolute path, because a client launches the server from its own working directory: a
-relative path only works while you are standing in the checkout. The server calls itself
-`installagents`.
+The agent-facing half is a stdio MCP server installed as `installagents-mcp`. Both clients below
+launch it by that name. The server calls itself `installagents`.
 
 Claude Code:
 
 ```bash
-claude mcp add --scope user installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
+claude mcp add --scope user installagents -- installagents-mcp
 ```
 
 Codex, either through its CLI:
 
 ```bash
-codex mcp add installagents -- node /absolute/path/to/installagents/dist/mcp/src/bin.js
+codex mcp add installagents -- installagents-mcp
 ```
 
 or in `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.installagents]
-command = "node"
-args = ["/absolute/path/to/installagents/dist/mcp/src/bin.js"]
-env_vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME"]
+command = "installagents-mcp"
+env_vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
+  "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 ```
 
 Codex hands an MCP server only a few environment variables. Without `env_vars` the hub cannot see
-`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` and cannot refuse on them; add the line by hand after
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` and cannot refuse on them, and on Linux the
+approval dialog has no display to open on, so every write is refused. Add the line by hand after
 `codex mcp add`.
+
+Both clients find `installagents-mcp` through their own `PATH`. If a client cannot find it (started
+from a desktop launcher, or after switching Node versions), use the full path of `node` as the command
+and `<npm root -g>/installagents/dist/mcp/src/bin.js` as its argument, both written out; `command -v node`
+and `npm root -g` print them.
 
 ## Installing an MCP server
 
@@ -442,7 +457,7 @@ directory name or `--name`, and `targets` is ignored: the harnesses are the ones
 skills root:
 
 ```bash
-node dist/cli/src/bin.js install <path/to/the/artifact> --target codex,cursor --confirm
+installagents install <path/to/the/artifact> --target codex,cursor --confirm
 ```
 
 The five MCP config rows are in the harness table above: `openhands` and `dsh` have no documented
@@ -558,6 +573,10 @@ Apache-2.0.
 This repository is the product. The project's working documents (the ordered backlog, the record
 of what was measured, the defect register and the decisions waiting on the owner) are kept outside
 it and are not published here.
+
+To build from a checkout: `pnpm install && pnpm build`. The built bins are
+`dist/cli/src/bin.js` and `dist/mcp/src/bin.js`; run `node dist/cli/src/bin.js <command>` to try a
+change before publishing.
 
 `package.json` carries the checks CI runs, and each one is measured:
 
