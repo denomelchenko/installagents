@@ -161,6 +161,48 @@ describe("toml config", () => {
     expect(removeConfigEntry(s.value, "files", { expected: { command: "node", env: { K: "v" } } }).removed).toBe(true);
     expect(readConfigEntries(s.value)).toEqual({ other: { command: "x" } });
   });
+  // D-331: a person's full-line comment inside the hub's table is theirs; an update keeps it
+  // directly after the table header instead of dropping it with the old lines.
+  it("keeps a full-line comment inside its table across an update", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\n# keep this\ncommand = "node"\nargs = ["old.js"]\n\n[tail]\nk = 1\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["new.js"] }, { expected: { command: "node", args: ["old.js"] } });
+    expect(readFileSync(s.file, "utf8")).toBe(`[mcp_servers.files]\n# keep this\ncommand = "node"\nargs = [ "new.js" ]\n\n[tail]\nk = 1\n`);
+    expect(readConfigEntries(s.value)).toEqual({ files: { command: "node", args: ["new.js"] } });
+  });
+  it("keeps a comment in place and once across a second update", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\ncommand = "node"\n# mine\nargs = ["one.js"]\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["two.js"] }, { expected: { command: "node", args: ["one.js"] } });
+    expect(readFileSync(s.file, "utf8")).toBe(`[mcp_servers.files]\n# mine\ncommand = "node"\nargs = [ "two.js" ]\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["three.js"] }, { expected: { command: "node", args: ["two.js"] } });
+    expect(readFileSync(s.file, "utf8")).toBe(`[mcp_servers.files]\n# mine\ncommand = "node"\nargs = [ "three.js" ]\n`);
+  });
+  it("keeps a comment and the line endings of a CRLF table", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\r\n# keep me\r\ncommand = "node"\r\nargs = ["old.js"]\r\n\r\n[tail]\r\nk = 1\r\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["new.js"] }, { expected: { command: "node", args: ["old.js"] } });
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toBe(`[mcp_servers.files]\r\n# keep me\r\ncommand = "node"\r\nargs = [ "new.js" ]\r\n\r\n[tail]\r\nk = 1\r\n`);
+    expect(body).not.toMatch(/(?<!\r)\n/);
+  });
+  it("keeps a comment under the env sub-table", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\ncommand = "node"\n\n[mcp_servers.files.env]\n# keep env note\nAPI_KEY = "old"\n`);
+    writeConfigEntry(s.value, "files", { command: "deno", env: { API_KEY: "new" } }, { expected: { command: "node", env: { API_KEY: "old" } } });
+    expect(readFileSync(s.file, "utf8")).toBe(`[mcp_servers.files]\n# keep env note\ncommand = "deno"\n\n  [mcp_servers.files.env]\n  API_KEY = "new"\n`);
+    expect(readConfigEntries(s.value)).toEqual({ files: { command: "deno", env: { API_KEY: "new" } } });
+  });
+  // The `#` line inside the triple-quoted string is masked out of the shape lines, so only the
+  // real comment is carried over; an unfixed tree loses the real comment too.
+  it("does not turn a # inside a multiline string into a comment line", () => {
+    const s = site("toml", "mcp_servers");
+    writeFileSync(s.file, `[mcp_servers.files]\n# real comment\ncommand = "node"\nargs = ["""\n# not a comment\n"""]\n`);
+    writeConfigEntry(s.value, "files", { command: "node", args: ["new.js"] }, { expected: { command: "node", args: ["# not a comment\n"] } });
+    const body = readFileSync(s.file, "utf8");
+    expect(body).toBe(`[mcp_servers.files]\n# real comment\ncommand = "node"\nargs = [ "new.js" ]\n`);
+    expect(body).not.toContain("# not a comment");
+  });
 });
 
 describe("a config the hub did not create (D-91)", () => {

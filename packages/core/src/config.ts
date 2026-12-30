@@ -416,7 +416,23 @@ function tomlBody(before: string, site: ConfigSite, name: string, value: unknown
   while (end > start + 1 && /^\s*(#|$)/.test(shape[end - 1]!)) end--;
   const closed = lines[end - 1]!.endsWith("\n");
   const tail = lines.slice(end).join("");
-  if (!remove) return lines.slice(0, start).join("") + block() + (closed ? eol : "") + tail;
+  if (!remove) {
+    // D-331: the person's full-line comments inside the table survive the replacement, directly
+    // after the new block's header line. Read the masked shape so a `#` inside a multi-line string
+    // is never taken for a comment.
+    const kept: string[] = [];
+    for (let i = start + 1; i < end; i++) {
+      if (/^\s*#/.test(shape[i]!)) kept.push(lines[i]!.replace(/\r?\n$/, ""));
+    }
+    // TOML.stringify writes a table header first (`[key.name]`); an empty table is `[key]\nname = { }`
+    // and a sub-table-only value starts with `[key.name.env]`, so the first line is the insertion point.
+    const written = block();
+    const at = written.indexOf(eol);
+    const withKept = kept.length === 0 ? written
+      : at === -1 ? `${written}${eol}${kept.join(eol)}`
+      : `${written.slice(0, at + eol.length)}${kept.join(eol)}${eol}${written.slice(at + eol.length)}`;
+    return lines.slice(0, start).join("") + withKept + (closed ? eol : "") + tail;
+  }
   // The blank line above the block is the one the append wrote.
   const head = lines.slice(0, start > 0 && lines[start - 1]!.trim() === "" ? start - 1 : start).join("");
   return (closed ? head : head.replace(/\r?\n$/, "")) + tail;
