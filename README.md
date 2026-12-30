@@ -270,8 +270,11 @@ write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests on
 approval at action time. The dialog shows a concise action summary and the full plan digest, plus
 bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
 files and executable files a skill write puts down, replacements (one line per distinct change) and,
-last, the first names of both. The dialog is cut at 1800 characters, so very long paths with many
-destinations can still cut the names off. For an
+last, the first names of both. The dialog is cut at 1800 characters. When it overflows, a long name
+is shortened in the detail lines, a long source path is clipped in the middle, and the source,
+destinations, executable files and `force: true` lines are kept first. A write whose lines still do
+not fit is refused. A `remove` is never refused for this, so very long paths can cut its
+destinations off. For an
 `mcp_server` it also names the launch the harness will run: the command and arguments, escaped, and
 the names of its env keys. Env values are never shown. A launch too long for the dialog is refused,
 and the refusal says why.
