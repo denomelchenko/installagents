@@ -1980,6 +1980,8 @@ async function removeRecovered(
   }
   if (!plan.ok) return { code: EXIT.needsHuman, lines: plan.lines };
   const { effective, skill } = plan;
+  const atHome = homeProjectUserInstallRefusal(surface, adapterList, scope, name, effective);
+  if (atHome) return { code: EXIT.needsHuman, lines: [atHome] };
   const { destinations, stale } = skill!;
   lines.push(...plan.lines);
 
@@ -2324,6 +2326,27 @@ function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], s
   if (!split.length) return null;
   const what = kind === "skill" ? "skills directory" : "server file";
   return `refused: the project root is your home directory, and ${split.join(", ")} would keep a second ${what} there; drop --project (MCP: project: true)`;
+}
+
+/** Refusal when a project remove or repair at home would drop or duplicate a user install kept at another destination. */
+function homeProjectUserInstallRefusal(surface: Surface, adapterList: readonly Adapter[], scope: Scope, name: string, ids: readonly string[]): string | null {
+  if (scope !== "project" || canonicalPath(surface.projectRoot) !== canonicalPath(surface.home)) return null;
+  let state: UserState;
+  try { state = readTrustedState(surface, scope).state; } catch { return null; }
+  const opts = { home: surface.home, projectRoot: surface.projectRoot };
+  for (const id of ids) {
+    const adapter = adapterList.find((a) => a.id === id);
+    const userBase = adapter?.targets("user", opts)[0]?.base;
+    const projectBase = adapter?.targets("project", opts)[0]?.base;
+    if (!userBase || !projectBase) continue;
+    const userDest = join(userBase, name);
+    const projectDest = join(projectBase, name);
+    if (canonicalTarget(userDest) === canonicalTarget(projectDest)) continue;
+    if (committedAt(state, userDest) && !committedAt(state, projectDest)) {
+      return `refused: ${name} at ${userDest} is a user install; drop --project (MCP: project: true)`;
+    }
+  }
+  return null;
 }
 
 /** Refusal when the project's .installagents is a link to the user hub (not home itself). */
@@ -3246,6 +3269,8 @@ async function repairRecovered(
       return { code, lines: [(error as Error).message] };
     }
   }
+  const atHome = homeProjectUserInstallRefusal(surface, adapterList, scope, name, known);
+  if (atHome) return { code: EXIT.needsHuman, lines: [atHome] };
   // The store is opened only once the name and the entry are known: a refused verb still leaves
   // no directory behind (D-10).
   let record: ReturnType<Store["readTreeRecord"]>;

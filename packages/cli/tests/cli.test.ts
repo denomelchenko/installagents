@@ -4402,4 +4402,53 @@ describe("a project whose .installagents links to ~/.installagents takes no proj
     expect(await runCli(["repair", w.name, "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
     expect(await runCli(["remove", w.name, "--project", "--confirm"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
   });
+
+  it("refuses --project remove and repair of an opencode user install at home, and plain remove leaves nothing", async () => {
+    const home = world();
+    const atHome = { ...deps(home), projectRoot: home.home };
+    expect(await runCli(["install", home.skill, "--target", "opencode", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    const userDest = join(home.home, ".config", "opencode", "skills", home.name);
+    const projectDest = join(home.home, ".opencode", "skills", home.name);
+    expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
+    const refusal = `refused: ${home.name} at ${userDest} is a user install; drop --project (MCP: project: true)`;
+    for (const argv of [["remove", home.name, "--project", "--confirm"], ["repair", home.name, "--project", "--confirm"]]) {
+      home.lines = [];
+      expect(await runCli(argv, atHome), argv.join(" ")).toBe(EXIT.needsHuman);
+      expect(home.lines.join("\n"), argv.join(" ")).toContain(refusal);
+    }
+    expect(existsSync(join(userDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(projectDest)).toBe(false);
+    home.lines = [];
+    expect(await runCli(["remove", home.name, "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(userDest)).toBe(false);
+    expect(existsSync(projectDest)).toBe(false);
+    const lockFile = join(home.home, ".installagents", "lock.json");
+    const lock = existsSync(lockFile) ? JSON.parse(readFileSync(lockFile, "utf8")) as { entries: unknown[] } : { entries: [] };
+    expect(lock.entries).toEqual([]);
+    const stateFile = join(home.home, ".installagents", "state.json");
+    const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")) as { records?: { target?: string }[] } : { records: [] };
+    expect((state.records ?? []).filter((r) => r.target?.includes(home.name))).toEqual([]);
+  });
+
+  it("allows --target claude-code alone on a project remove at home after an opencode user install", async () => {
+    const home = world();
+    const atHome = { ...deps(home), projectRoot: home.home };
+    expect(await runCli(["install", home.skill, "--target", "claude-code", "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(await runCli(["install", home.skill, "--target", "opencode", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    const claudeDest = join(home.home, ".claude", "skills", home.name);
+    const opencodeDest = join(home.home, ".config", "opencode", "skills", home.name);
+    expect(existsSync(join(claudeDest, "SKILL.md"))).toBe(true);
+    expect(existsSync(join(opencodeDest, "SKILL.md"))).toBe(true);
+    home.lines = [];
+    expect(await runCli(["remove", home.name, "--target", "claude-code", "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(claudeDest)).toBe(false);
+    expect(existsSync(join(opencodeDest, "SKILL.md"))).toBe(true);
+    home.lines = [];
+    expect(await runCli(["remove", home.name, "--project", "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(home.lines.join("\n")).toContain(`refused: ${home.name} at ${opencodeDest} is a user install; drop --project (MCP: project: true)`);
+    expect(existsSync(join(opencodeDest, "SKILL.md"))).toBe(true);
+    home.lines = [];
+    expect(await runCli(["remove", home.name, "--confirm"], atHome), home.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(opencodeDest)).toBe(false);
+  });
 });
