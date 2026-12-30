@@ -78,6 +78,17 @@ describe("assertNoDates", () => {
       expect(() => assertNoDates(lock)).toThrow(`carries a date field at ${key}:`);
     }
   });
+
+  // `license` is copied from the artifact, not written by the hub; its value may look like an
+  // instant. The key rule and the top-level rule stay in force.
+  it("accepts an ISO-8601 instant as the entry license value but not at the top level or under a date key", () => {
+    const licensed = { ...clean(), entries: [{ ...entry(), license: ISO }] } as unknown as Lockfile;
+    expect(() => assertNoDates(licensed)).not.toThrow();
+    const topLevel = { ...clean(), license: ISO } as unknown as Lockfile;
+    expect(() => assertNoDates(topLevel)).toThrow(`carries a date field at license:`);
+    const dateKey = { ...clean(), entries: [{ ...entry(), licenseAt: ISO }] } as unknown as Lockfile;
+    expect(() => assertNoDates(dateKey)).toThrow(/date field/);
+  });
 });
 
 describe("writeLock and readLock", () => {

@@ -188,13 +188,15 @@ const isDateValue = isInstant;
  */
 export function assertNoDates(lock: Lockfile): void {
   for (const [key, value] of Object.entries(lock)) {
-    if (isDateKey(key)) throw new Error(`lock carries a date field: ${key}`);
-    if (isDateValue(value)) throw new Error(`lock carries a date field at ${key}: ${JSON.stringify(value)}`);
+    if (isDateKey(key)) throw new LockError(`lock carries a date field: ${key}`);
+    if (isDateValue(value)) throw new LockError(`lock carries a date field at ${key}: ${JSON.stringify(value)}`);
   }
   lock.entries.forEach((e, i) => {
     for (const [key, value] of Object.entries(e)) {
-      if (isDateKey(key)) throw new Error(`lock entry ${e.name} carries a date field`);
-      if (isDateValue(value)) throw new Error(`lock entry ${e.name} carries a date field at entries[${i}].${key}: ${JSON.stringify(value)}`);
+      if (isDateKey(key)) throw new LockError(`lock entry ${e.name} carries a date field: ${key}`);
+      // `license` is copied verbatim from the artifact, not a date the hub wrote.
+      if (key === "license") continue;
+      if (isDateValue(value)) throw new LockError(`lock entry ${e.name} carries a date field at entries[${i}].${key}: ${JSON.stringify(value)}`);
     }
   });
 }

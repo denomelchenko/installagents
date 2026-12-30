@@ -7,7 +7,7 @@ import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, pri
 import { ManifestError, UnreadableBlobError, UnreplayableManifestError, loaderEnvRefusal, readArtifact, readMetadata, readStoredServer, stable, type McpServer } from "./manifest.js";
 import { ConfigError, readConfigEntries, renderConfigRemoval, renderConfigWrite, sameJson, type ConfigExpectation, type ConfigOrigin } from "./config.js";
 import { askDoor, previewLaunch, previewLines, previewSafe, previewTree, refusalLinesFor, writeAllowed } from "./authorise.js";
-import { LockError, WRITER, assertArtifactName, assertDirectChild, holderAlive, inspectWriterLock, nameKey, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
+import { LockError, WRITER, assertArtifactName, assertDirectChild, assertNoDates, holderAlive, inspectWriterLock, nameKey, readLock, unlockBreakPath, unlockCommand, withWriterLock, writeLock, type LockEntry, type Lockfile } from "./lock.js";
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
@@ -1052,6 +1052,8 @@ function approvedSides(entry: TxEntryInput): Pick<TransactionReplacement, "befor
 }
 
 function transactionPlanInfo(plan: TxPlan, scope: Scope): PlanInfo {
+  // A hand-edited date field is refused at preview and before commit; writeLock alone would fail after commit and leave it pending.
+  assertNoDates(plan.lockAfter);
   // Two entries on one path are signed and then refused on every recovery, which locks the scope.
   const seen = new Set<string>();
   for (const entry of plan.entries) {

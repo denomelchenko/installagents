@@ -8,9 +8,9 @@ import { EXIT } from "../src/exit.js";
 import { canonical, recordedSource } from "../src/approval.js";
 import type { Adapter, Artifact, InstallTarget, Scope } from "../src/adapter.js";
 import { diagnose, installArtifact, installServer, list, matrixRows, planUpdate, readRoots, recoverPendingUnderLock, remove, repair, updateArtifact, verify } from "../src/usecases.js";
-import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type UserState } from "../src/state.js";
+import { canonicalPath, readTrustedState, writeTrustedState, type ServerClaim, type StatePending, type UserState } from "../src/state.js";
 import { readJournal } from "../src/journal.js";
-import { unlockWriterLock, withWriterLock } from "../src/lock.js";
+import { unlockWriterLock, withWriterLock, type Lockfile } from "../src/lock.js";
 import { readTree, Store, treeDigest } from "../src/store.js";
 import { runCli } from "../../cli/src/index.js";
 import { spawn } from "node:child_process";
@@ -4682,5 +4682,124 @@ describe("manifest source.kind other than local is refused where the source is t
     expect(checked.lines.join("\n")).not.toContain("not verified:");
     const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
     expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+});
+
+describe("a license that looks like an ISO instant", () => {
+  const INSTANT = "2026-12-31T23:59:59Z";
+
+  it("installs a skill, then updates, removes and prunes without refusing its license", async () => {
+    const w = world();
+    writeFileSync(join(w.skill, "SKILL.md"), `---\nname: demo\ndescription: demo skill\nlicense: ${INSTANT}\n---\n# demo\n`);
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { name: string; license?: string }[] };
+    expect(lock.entries[0]?.license).toBe(INSTANT);
+
+    writeFileSync(join(w.skill, "SKILL.md"), `---\nname: demo\ndescription: demo skill\nlicense: ${INSTANT}\n---\n# demo v2\n`);
+    const updated = await updateArtifact(adapters, surface, "user", { name: "demo", approved: true });
+    expect(updated.code, updated.lines.join("\n")).toBe(EXIT.clean);
+    expect(updated.lines.join("\n")).toContain("updated demo");
+
+    const removed = await remove(adapters, surface, "user", { name: "demo", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+
+    const out: string[] = [];
+    const pruned = await runCli(["prune", "--confirm"], { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    expect(pruned, out.join("\n")).toBe(EXIT.clean);
+    expect(out.join("\n")).toContain("pruned");
+  });
+
+  it("installs an mcp_server whose manifest license is the same instant, then removes it", async () => {
+    const w = world();
+    const dir = join(w.home, "srvsrc");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "srv", license: INSTANT, source: { kind: "local", ref: dir }, server: { command: "node" },
+    }));
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const installed = await installServer(adapters, surface, "user", { name: "srv", dir, server: { command: "node" }, targets: ["codex"], approved: true });
+    expect(installed.code, installed.lines.join("\n")).toBe(EXIT.clean);
+    const lock = JSON.parse(readFileSync(join(w.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; license?: string }[] };
+    expect(lock.entries[0]?.license).toBe(INSTANT);
+    const removed = await remove(adapters, surface, "user", { name: "srv", approved: true, force: false });
+    expect(removed.code, removed.lines.join("\n")).toBe(EXIT.clean);
+  });
+
+  it("recovers a scope stuck with a committed pending whose lockAfter carried the instant license", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const first = await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false });
+    expect(first.code, first.lines.join("\n")).toBe(EXIT.clean);
+    const { state } = readTrustedState(surface, "user");
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as Lockfile;
+    const at = "2026-12-30T12:00:00.000Z";
+    const tx = "123e4567-e89b-42d3-a456-426614174000";
+    const lockAfter: Lockfile = { ...lock, entries: lock.entries.map((e) => ({ ...e, license: INSTANT })) };
+    const pending: StatePending = {
+      version: 1, id: tx, verb: "install", at, artifact: { name: "demo", kind: "skill" },
+      lockBefore: lock, lockAfter,
+      recordsAfter: state.records, claimsAfter: state.serverClaims ?? [], parentDirs: [],
+      committedAt: at,
+      journalEvent: { event: { v: 1, at, verb: "install", name: "demo", scope: "user", by: "cli", result: "ok", targets: ["codex"], tx }, tx },
+      entries: [],
+    };
+    writeTrustedState(surface, "user", { ...state, pending });
+    const other = join(w.home, "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const next = await installArtifact(adapters, surface, "user", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(next.code, next.lines.join("\n")).toBe(EXIT.clean);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    const after = JSON.parse(readFileSync(lockPath, "utf8")) as { entries: { name: string; license?: string }[] };
+    expect(after.entries.find((e) => e.name === "demo")?.license).toBe(INSTANT);
+    expect(after.entries.some((e) => e.name === "other")).toBe(true);
+    expect(existsSync(join(w.home, ".agents", "skills", "other", "SKILL.md"))).toBe(true);
+  });
+
+  it("refuses the next write before commit when the lock carries an installedAt entry, and writes once it is deleted", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "demo", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    // A second entry, so removing it still writes the edited one.
+    const keeper = join(w.home, "keeper");
+    mkdirSync(keeper, { recursive: true });
+    writeFileSync(join(keeper, "SKILL.md"), "# keeper");
+    expect((await installArtifact(adapters, surface, "user", { dir: keeper, name: "keeper", targets: ["codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const lockPath = join(w.home, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(lockPath, "utf8")) as { version: 1; entries: Record<string, unknown>[] };
+    lock.entries.find((e) => e.name === "demo")!.installedAt = "2026-10-18T09:00:00Z";
+    const edited = `${JSON.stringify(lock, null, 2)}\n`;
+    writeFileSync(lockPath, edited);
+    const other = join(w.home, "other-skill");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    const refused = await installArtifact(adapters, surface, "user", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(refused.code, refused.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(refused.lines.join("\n")).toContain("lock entry demo carries a date field");
+    expect(existsSync(join(w.home, ".agents", "skills", "other"))).toBe(false);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
+    expect(readFileSync(lockPath, "utf8")).toBe(edited);
+    // The preview refuses too, and the verbs that only catch named errors answer instead of throwing.
+    for (const answer of [
+      await installArtifact(adapters, surface, "user", { dir: other, name: "other", targets: ["codex"], approved: false, force: false, planOnly: true }),
+      await remove(adapters, surface, "user", { name: "keeper", approved: true, force: false }),
+      await repair(adapters, surface, "user", { name: "demo", approved: true, force: true }),
+    ]) {
+      expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+      expect(answer.lines.join("\n")).toContain("carries a date field: installedAt");
+    }
+    expect(readFileSync(lockPath, "utf8")).toBe(edited);
+
+    const clean = JSON.parse(edited) as { version: 1; entries: Record<string, unknown>[] };
+    delete clean.entries.find((e) => e.name === "demo")!.installedAt;
+    writeFileSync(lockPath, `${JSON.stringify(clean, null, 2)}\n`);
+    const retried = await installArtifact(adapters, surface, "user", { dir: other, name: "other", targets: ["codex"], approved: true, force: false });
+    expect(retried.code, retried.lines.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "other", "SKILL.md"))).toBe(true);
+    expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
   });
 });
