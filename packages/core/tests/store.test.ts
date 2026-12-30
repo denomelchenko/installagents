@@ -135,20 +135,32 @@ it("keeps the mode of the file it replaces", () => {
   // The blob reader is the last one in this file that answered an unreadable file with an unnamed
   // error: its sibling `readMeta` has always named the cause, and `readTreeRecordAt` now does too.
   it("reports an unreadable blob as a StoreError carrying its reason", () => {
-    const root = mkdtempSync(join(tmpdir(), "blob-"));
-    mkdirSync(join(root, "blobs"), { recursive: true });
-    const digest = "a".repeat(64);
-    const path = join(root, "blobs", digest);
-    writeFileSync(path, "hello");
-    expect(new TextDecoder().decode(readBlobAt(root, digest)!)).toBe("hello");
-    expect(readBlobAt(root, "b".repeat(64))).toBeNull();   // absent is still null, not an error
+    const s = mk();
+    const digest = s.put(bytes("hello"));
+    const path = join(s.root, "blobs", digest);
+    expect(new TextDecoder().decode(readBlobAt(s.root, digest)!)).toBe("hello");
+    expect(readBlobAt(s.root, "b".repeat(64))).toBeNull();   // absent is still null, not an error
     chmodSync(path, 0o000);
     try {
-      expect(() => readBlobAt(root, digest)).toThrow(StoreError);
-      expect(() => readBlobAt(root, digest)).toThrow(/EACCES/);
+      expect(() => readBlobAt(s.root, digest)).toThrow(StoreError);
+      expect(() => readBlobAt(s.root, digest)).toThrow(/EACCES/);
     } finally {
       chmodSync(path, 0o644);
     }
+  });
+
+  it("reads a blob only when its bytes hash to its name, and throws a StoreError naming the path otherwise", () => {
+    const s = mk();
+    const digest = s.put(bytes("hello"));
+    const path = join(s.root, "blobs", digest);
+    expect(new TextDecoder().decode(readBlobAt(s.root, digest)!)).toBe("hello");
+    writeFileSync(path, "tampered");
+    let thrown: unknown;
+    try { readBlobAt(s.root, digest); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(StoreError);
+    expect((thrown as Error).message).toContain(path);
+    expect((thrown as Error).message).toMatch(/does not match|digest/);
+    expect(readBlobAt(s.root, "b".repeat(64))).toBeNull();
   });
 
   it("still answers a tree record that will not parse with null", () => {

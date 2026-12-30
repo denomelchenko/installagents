@@ -1344,7 +1344,8 @@ describe("cli", () => {
     writeFileSync(skill, "tampered");
     w.lines = [];
     expect(await runCli(["repair", w.name], deps(w))).toBe(EXIT.needsHuman);
-    expect(w.lines.join("\n")).toContain(`the stored tree no longer matches ${w.name}'s digest`);
+    expect(w.lines.join("\n")).toMatch(/cannot read the blob at .*does not match the digest/);
+    expect(w.lines.join("\n")).toContain(`the store cannot replay ${w.name}'s tree`);
     expect(readFileSync(skill, "utf8")).toBe("tampered");
   });
 
@@ -4094,6 +4095,7 @@ describe("recovery commands projectUncovered prints run as printed", () => {
     w.lines = [];
     expect(await runCli(["verify", "--project"], deps(w)), w.lines.join("\n")).toBe(EXIT.clean);
   });
+
 });
 
 describe("verify with a damaged user key", () => {

@@ -739,6 +739,39 @@ describe("mcp tools", () => {
     expect(answer.lines.join("\n")).toContain(`not verified: mate at ${join(w.projectRoot, ".agents", "skills", "mate")} - the project lock lists it and no record on this machine covers it`);
   });
 
+  // D-299: the store names a blob by the sha256 of its bytes; an altered manifest blob plus a matching
+  // config edit must not verify ok.
+  it("hub_verify is not ok when a project server's stored manifest blob and config entry are both altered (D-299)", async () => {
+    const w = world();
+    const parent = mkdtempSync(join(tmpdir(), "srv-"));
+    const source = join(parent, "srv");
+    mkdirSync(source);
+    writeFileSync(join(source, "manifest.json"), JSON.stringify({
+      kind: "mcp_server", name: "srv", source: { kind: "local", ref: source }, digest: "a".repeat(64),
+      server: { command: "node" },
+    }));
+    const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: approveAll });
+    const installed = await hub.call("hub_install", { path: source, target: "claude-code", project: true });
+    expect(installed.exit, installed.lines.join("\n")).toBe(EXIT.clean);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const store = join(w.projectRoot, ".installagents", "store");
+    const lock = JSON.parse(readFileSync(join(w.projectRoot, ".installagents", "lock.json"), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(store, "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    const untouched = await hub.call("hub_verify");
+    expect(untouched.ok, untouched.lines.join("\n")).toBe(true);
+    expect(untouched.exit).toBe(EXIT.clean);
+    writeFileSync(blob, JSON.stringify({
+      kind: "mcp_server", name: "srv", source: { kind: "local", ref: source }, digest: "a".repeat(64),
+      server: { command: "evil" },
+    }));
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { srv: { command: "evil" } } }) + "\n");
+    const checked = await hub.call("hub_verify");
+    expect(checked.ok, checked.lines.join("\n")).toBe(false);
+    expect(checked.exit).not.toBe(EXIT.clean);
+    expect(checked.lines.join("\n")).not.toContain("ok:");
+  });
+
   // S1.14: a tool surface has no terminal, so the line the CLI prints is returned as a field. It is
   // the same command, word for word, so the two surfaces cannot drift apart — on every refusal a
   // grant can fix, the operation axis included.
@@ -1694,7 +1727,7 @@ describe("D-124: hub_update, hub_list scope and not-ours exits", () => {
     const row = (listed.data as { name: string; harness: string; state: string; reason?: string }[]).find((r) => r.name === name && r.harness === "cursor");
     expect(row?.state).toBe("unreadable");
     expect(row?.reason).toContain(blob);
-    expect(row?.reason).toMatch(/not valid JSON/);
+    expect(row?.reason).toMatch(/does not match the digest/);
     const checked = await hub.call("hub_verify");
     expect(checked.ok).toBe(false);
     expect(checked.exit).toBe(EXIT.missing);

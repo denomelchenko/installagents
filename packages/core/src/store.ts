@@ -379,7 +379,9 @@ export function readBlobAt(root: string, digest: Digest): Uint8Array | null {
   const path = storePath(root, "blobs", digest);
   try {
     assertRegularFile(path);
-    return new Uint8Array(readFileSync(path));
+    const bytes = new Uint8Array(readFileSync(path));
+    if (sha256(bytes) !== digest) throw new StoreError(`cannot read the blob at ${path}: the content does not match the digest ${digest}`);
+    return bytes;
   } catch (error) {
     if (error instanceof StoreError) throw error;
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a missing file
@@ -551,7 +553,7 @@ export class Store {
     privateDir(join(root, "trees"));
   }
   private blobPath(d: Digest): string { assertDigest(d, "blob digest"); return storePath(this.root, "blobs", d); }
-  /** `put` is where a torn file is noticed and rewritten; `get` returns bytes without re-hashing them. */
+  /** `put` is where a torn file is noticed and rewritten; `get` reads through `readBlobAt`, which refuses bytes that no longer hash to their name. */
   put(bytes: Uint8Array): Digest {
     const d = contentDigest(bytes);
     const path = this.blobPath(d);

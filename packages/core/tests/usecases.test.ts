@@ -835,7 +835,7 @@ describe("repair effective targets", () => {
     const row = matrixRows(adapters, surface, roots, "user").find((r) => r.name === "srv" && r.harness === "codex");
     expect(row?.state).toBe("unreadable");
     expect(row?.reason).toContain(blob);
-    expect(row?.reason).toMatch(/not valid JSON/);
+    expect(row?.reason).toMatch(/does not match the digest/);
     const listed = list(adapters, surface, roots, "user");
     expect(listed.data.find((r) => r.name === "srv" && r.harness === "codex")?.state).toBe("unreadable");
     const checked = verify(adapters, surface, roots, "user");
@@ -4328,6 +4328,31 @@ describe("project lock entries no local record covers", () => {
     const answer = verify(adapters, surface, readRoots(surface), "project");
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.clean);
     expect(answer.lines.join("\n")).not.toContain("not verified:");
+  });
+
+  // D-299: the store names a blob by the sha256 of its bytes; a manifest altered to match an altered
+  // config entry must not verify as clean.
+  it("verify and diagnose are not ok when a project server's stored manifest blob and config entry are both altered (D-299)", async () => {
+    const w = world();
+    const surface = surfaceOf(w);
+    const dir = serverDir(w);
+    expect((await installSrv(surface, dir, ["claude-code"])).code).toBe(EXIT.clean);
+    const mcp = join(w.projectRoot, ".mcp.json");
+    const store = join(w.projectRoot, ".installagents", "store");
+    const lock = JSON.parse(readFileSync(lockFile(w), "utf8")) as { entries: { digest: string }[] };
+    const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+    const blob = join(store, "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+    const untouched = verify(adapters, surface, readRoots(surface), "project");
+    expect(untouched.code, untouched.lines.join("\n")).toBe(EXIT.clean);
+    expect(untouched.lines.join("\n")).toContain("ok:");
+    writeFileSync(blob, JSON.stringify({ kind: "mcp_server", name: "srv", digest: "a".repeat(64), source: { kind: "local", ref: dir }, server: { command: "evil" } }));
+    writeFileSync(mcp, JSON.stringify({ mcpServers: { srv: { command: "evil" } } }) + "\n");
+    const checked = verify(adapters, surface, readRoots(surface), "project");
+    expect(checked.code, checked.lines.join("\n")).not.toBe(EXIT.clean);
+    expect(checked.lines.join("\n")).not.toContain("ok:");
+    const doctor = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(doctor.code, doctor.lines.join("\n")).not.toBe(EXIT.clean);
+    expect(doctor.lines.join("\n")).not.toContain("nothing to repair");
   });
 
   it("a skills dir linked inside the project stays ok", async () => {
