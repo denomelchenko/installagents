@@ -7,7 +7,9 @@
 // the real ~/.claude or ~/.agents directories. Exits non-zero if an assertion fails.
 //
 // `--clean` (or INSTALLAGENTS_E2E_CLEAN=1) installs the packed tarball offline into a temp
-// directory and runs both bins and the module seam from there.
+// directory and runs both bins and the module seam from there. `INSTALLAGENTS_E2E_PREFIX`
+// points at a prefix where npm installed the packed tarball (`npm install --prefix`), and
+// runs both bins and the seam from <prefix>/node_modules/installagents instead.
 import { spawnSync, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -126,6 +128,20 @@ function materializeCleanPackage() {
   return { cliBin: join(pkgDir, pkg.bin.installagents), mcpBin: join(pkgDir, pkg.bin["installagents-mcp"]), distDir: join(pkgDir, "dist") };
 }
 
+/** Uses the package npm installed into a prefix; refuses a missing or checkout-resolved copy. */
+function materializePrefixPackage(prefix) {
+  const pkgDir = join(prefix, "node_modules", "installagents");
+  if (!existsSync(pkgDir)) throw new Error(`INSTALLAGENTS_E2E_PREFIX ${prefix} has no node_modules/installagents; install the packed tarball with npm install --prefix first`);
+  const resolved = realpathSync(pkgDir);
+  const rootReal = realpathSync(root);
+  if (resolved === rootReal || resolved.startsWith(rootReal + sep)) throw new Error(`prefixed package ${resolved} resolves under the checkout`);
+  const pkg = JSON.parse(readFileSync(join(resolved, "package.json"), "utf8"));
+  const cli = pkg.bin?.installagents;
+  const mcp = pkg.bin?.["installagents-mcp"];
+  if (!cli || !mcp) throw new Error("prefixed package declares no installagents bins");
+  return { cliBin: join(resolved, cli), mcpBin: join(resolved, mcp), distDir: join(resolved, "dist") };
+}
+
 // Test harness only: a child imports the built CLI or MCP module and injects a scripted OS
 // approver through the approveOs dependency. Production runCli/createHubTools use
 // requestOsApproval; no environment variable or wire argument can approve a write.
@@ -166,7 +182,18 @@ let cliBin = join(root, "dist/cli/src/bin.js");
 let mcpBin = join(root, "dist/mcp/src/bin.js");
 let distDir = join(root, "dist");
 let ready = true;
-if (cleanMode) {
+const prefixMode = process.env.INSTALLAGENTS_E2E_PREFIX;
+if (prefixMode) {
+  try {
+    const installed = materializePrefixPackage(prefixMode);
+    cliBin = installed.cliBin;
+    mcpBin = installed.mcpBin;
+    distDir = installed.distDir;
+  } catch (error) {
+    problems.push(`prefix tarball mode: ${firstLine(error)}`);
+    ready = false;
+  }
+} else if (cleanMode) {
   try {
     const packed = materializeCleanPackage();
     cliBin = packed.cliBin;

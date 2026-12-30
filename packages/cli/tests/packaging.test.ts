@@ -7,6 +7,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
   bin?: Record<string, string>;
   packageManager?: string;
+  private?: boolean;
+  repository?: { type?: string; url?: string };
+  publishConfig?: { access?: string };
 };
 const build = JSON.parse(readFileSync(join(root, "tsconfig.build.json"), "utf8")) as {
   compilerOptions: { rootDir: string; outDir: string };
@@ -17,6 +20,9 @@ const e2eScript = readFileSync(join(root, "scripts/e2e-mcp.mjs"), "utf8");
 const workflow = readFileSync(join(root, ".github/workflows/ci.yml"), "utf8");
 // Comments explain rejected options (for example --no-frozen-lockfile); only active YAML counts.
 const workflowActive = workflow.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
+const publishPath = join(root, ".github/workflows/publish.yml");
+const publishWorkflow = existsSync(publishPath) ? readFileSync(publishPath, "utf8") : "";
+const publishActive = publishWorkflow.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n");
 
 /** dist/cli/src/bin.js -> packages/cli/src/bin.ts, using the declared build layout. */
 function sourceOf(binPath: string): string {
@@ -47,6 +53,12 @@ describe("published package", () => {
 
   it("keeps test files out of the build output", () => {
     expect(build.exclude ?? []).toContain("packages/**/tests/**");
+  });
+
+  it("declares the repository and public publish config while staying private until the owner removes it", () => {
+    expect(pkg.repository).toEqual({ type: "git", url: "git+https://github.com/denomelchenko/installagents.git" });
+    expect(pkg.publishConfig).toEqual({ access: "public" });
+    expect(pkg.private).toBe(true);
   });
 });
 
@@ -138,6 +150,17 @@ describe("agent-path end-to-end script", () => {
     expect(e2eScript).toContain('join(distDir, mode === "cli" ? "cli/src/index.js" : "mcp/src/tools.js")');
     expect(e2eScript).toContain('distDir: join(pkgDir, "dist")');
   });
+
+  it("takes bins and dist from INSTALLAGENTS_E2E_PREFIX via node_modules/installagents and refuses a missing or checkout-resolved package", () => {
+    expect(e2eScript).toContain("process.env.INSTALLAGENTS_E2E_PREFIX");
+    expect(e2eScript).toContain("<prefix>/node_modules/installagents");
+    expect(e2eScript).toContain("function materializePrefixPackage(prefix)");
+    expect(e2eScript).toContain('join(prefix, "node_modules", "installagents")');
+    expect(e2eScript).toContain("has no node_modules/installagents");
+    expect(e2eScript).toContain("prefixed package ${resolved} resolves under the checkout");
+    expect(e2eScript).toContain("pkg.bin?.installagents");
+    expect(e2eScript).toContain('pkg.bin?.["installagents-mcp"]');
+  });
 });
 
 describe("CI workflow", () => {
@@ -200,6 +223,101 @@ describe("CI workflow", () => {
     expect(uses.length).toBeGreaterThan(0);
     for (const line of uses) expect(line).toMatch(/@[0-9a-f]{40}(?: # v\d+)?$/);
     for (const line of workflow.split("\n")) {
+      if (!line.trim() || line.trim().startsWith("#")) continue;
+      expect(line, `unindented content outside a top-level key: ${line}`).toMatch(/^(?:[A-Za-z_][\w-]*:|\s+)/);
+    }
+  });
+});
+
+describe("publish workflow", () => {
+  const topLevelBlocks = (yaml: string): Record<string, string> => Object.fromEntries(
+    yaml.split(/\n(?=[A-Za-z_][\w-]*:)/).map((block) => [/^([A-Za-z_][\w-]*):/.exec(block)?.[1] ?? "", block]),
+  );
+  const blocks = topLevelBlocks(publishActive);
+  const jobsBlock = blocks.jobs ?? "";
+  const jobKeys = [...jobsBlock.matchAll(/^  ([A-Za-z_][\w-]*):\s*$/gm)].map((m) => m[1]);
+  const shaFor = (yaml: string, action: string) => new RegExp(`${action}@([0-9a-f]{40})`).exec(yaml)?.[1];
+
+  it("triggers only on a published release", () => {
+    expect(blocks.on).toMatch(/^on:\n  release:\n    types: \[published\]\n?$/);
+  });
+
+  it("grants contents read and id-token write for provenance", () => {
+    expect(blocks.permissions).toMatch(/^permissions:\n  contents: read\n  id-token: write\n?$/);
+  });
+
+  it("publishes from a single ubuntu-latest job on node 24 without a dependency cache", () => {
+    expect(jobKeys).toEqual(["publish"]);
+    expect(jobsBlock).toMatch(/^\s+runs-on: ubuntu-latest$/m);
+    expect(publishActive).not.toContain("macos-latest");
+    expect(publishActive).not.toContain("matrix");
+    expect(publishActive).toMatch(/^\s+node-version: ["']?24["']?$/m);
+    expect(publishActive).not.toMatch(/^\s+cache:/m);
+  });
+
+  it("checks out without persisting credentials and configures the npm registry", () => {
+    const checkouts = publishActive.match(/actions\/checkout@/g) ?? [];
+    const noPersist = publishActive.match(/persist-credentials: false/g) ?? [];
+    expect(checkouts).toHaveLength(1);
+    expect(noPersist).toHaveLength(1);
+    expect(publishActive).toMatch(/^\s+registry-url: https:\/\/registry\.npmjs\.org$/m);
+  });
+
+  it("runs every gate check on the packed tarball and publishes exactly the tested tarball", () => {
+    const runs = publishActive
+      .split("\n")
+      .filter((line) => /^\s+- run: /.test(line))
+      .map((line) => line.replace(/^\s+- run: /, ""));
+    expect(runs).toEqual([
+      "pnpm install --frozen-lockfile --ignore-scripts",
+      "pnpm typecheck",
+      "pnpm test",
+      "pnpm build",
+      "pnpm check:tokens",
+      "pnpm check:package",
+      "pnpm test:e2e",
+      'npm pack --pack-destination "$RUNNER_TEMP/pack"',
+      'npm install --prefix "$RUNNER_TEMP/prefix" --ignore-scripts "$RUNNER_TEMP"/pack/installagents-*.tgz',
+      "pnpm test:e2e",
+      'npm audit --prefix "$RUNNER_TEMP/prefix" --omit=dev',
+      'npm publish "$RUNNER_TEMP"/pack/installagents-*.tgz --provenance --access public',
+    ]);
+    expect(publishActive.match(/- run: pnpm test:e2e/g) ?? []).toHaveLength(2);
+    expect(publishActive.match(/INSTALLAGENTS_E2E_PREFIX/g) ?? []).toHaveLength(1);
+    expect(publishActive).toMatch(/- run: pnpm test:e2e\n\s+env:\n\s+INSTALLAGENTS_E2E_PREFIX: \$\{\{ runner\.temp \}\}\/prefix/);
+  });
+
+  it("passes the npm token only to the publish step", () => {
+    expect(publishActive.match(/secrets\.NPM_TOKEN/g) ?? []).toHaveLength(1);
+    expect(publishActive.match(/NODE_AUTH_TOKEN/g) ?? []).toHaveLength(1);
+    expect(publishActive).toMatch(/- run: npm publish "\$RUNNER_TEMP"\/pack\/installagents-\*\.tgz --provenance --access public\n\s+env:\n\s+NODE_AUTH_TOKEN: \$\{\{ secrets\.NPM_TOKEN \}\}/);
+  });
+
+  it("pins every action to the same full commit SHA as ci.yml", () => {
+    const uses = publishActive.split("\n").filter((line) => /^\s+- uses: /.test(line));
+    expect(uses.length).toBeGreaterThan(0);
+    for (const line of uses) expect(line).toMatch(/^\s+- uses: [\w.-]+\/[\w.-]+@[0-9a-f]{40}(?: # v\d+)?$/);
+    for (const action of ["actions/checkout", "pnpm/action-setup", "actions/setup-node"]) {
+      expect(shaFor(publishActive, action), `${action} missing from publish.yml`).toBeTruthy();
+      expect(shaFor(publishActive, action), `${action} SHA differs from ci.yml`).toBe(shaFor(workflow, action));
+    }
+  });
+
+  it("never continues on error and explains private and trusted publishing in comments", () => {
+    expect(publishWorkflow).not.toContain("continue-on-error");
+    expect(publishWorkflow).toMatch(/tested tarball is the published one/i);
+    expect(publishWorkflow).toMatch(/npm refuses[^\n]*private/i);
+    expect(publishWorkflow).toMatch(/trusted publishing/i);
+  });
+
+  it("is structurally sane YAML with unique top-level keys", () => {
+    expect(publishWorkflow.endsWith("\n")).toBe(true);
+    expect(publishWorkflow).not.toContain("\r");
+    expect(publishWorkflow).not.toContain("\t");
+    const topLevel = [...publishActive.matchAll(/^([A-Za-z_][\w-]*):/gm)].map((m) => m[1]);
+    expect(new Set(topLevel).size).toBe(topLevel.length);
+    expect(topLevel).toEqual(expect.arrayContaining(["name", "on", "permissions", "jobs"]));
+    for (const line of publishWorkflow.split("\n")) {
       if (!line.trim() || line.trim().startsWith("#")) continue;
       expect(line, `unindented content outside a top-level key: ${line}`).toMatch(/^(?:[A-Za-z_][\w-]*:|\s+)/);
     }

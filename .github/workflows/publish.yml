@@ -1,0 +1,41 @@
+name: publish
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      # No dependency cache: a release is built from the registry and the lockfile alone.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm typecheck
+      - run: pnpm test
+      - run: pnpm build
+      - run: pnpm check:tokens
+      - run: pnpm check:package
+      - run: pnpm test:e2e
+      # The tested tarball is the published one. npm installs it as a consumer would, without the
+      # lockfile or the pnpm overrides, so the run and the audit see what a consumer gets.
+      - run: npm pack --pack-destination "$RUNNER_TEMP/pack"
+      - run: npm install --prefix "$RUNNER_TEMP/prefix" --ignore-scripts "$RUNNER_TEMP"/pack/installagents-*.tgz
+      - run: pnpm test:e2e
+        env:
+          INSTALLAGENTS_E2E_PREFIX: ${{ runner.temp }}/prefix
+      - run: npm audit --prefix "$RUNNER_TEMP/prefix" --omit=dev
+      # npm refuses a package marked "private", so nothing publishes until the owner removes that line.
+      # After the first release, trusted publishing replaces the token and this env block goes.
+      - run: npm publish "$RUNNER_TEMP"/pack/installagents-*.tgz --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

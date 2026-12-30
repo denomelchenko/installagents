@@ -16,6 +16,13 @@
     "opencode"
   ],
   "homepage": "https://installagents.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/denomelchenko/installagents.git"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=22"
   },
