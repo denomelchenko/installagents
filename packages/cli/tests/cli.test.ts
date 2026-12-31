@@ -3456,7 +3456,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
     const stateBefore = readFileSync(statePathNow, "utf8");
     const lockBefore = readFileSync(lockPathNow, "utf8");
     w.lines = [];
-    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("srv is already installed for claude-code; install cannot replace its content for only codex");
     expect(readFileSync(statePathNow, "utf8")).toBe(stateBefore);
     expect(readFileSync(lockPathNow, "utf8")).toBe(lockBefore);
@@ -3465,7 +3465,7 @@ describe("Stage 4 CLI claims, shared roots and recovery", () => {
 
     writeServer(s.dir, "srv", A, ["-e", "1"]);
     w.lines = [];
-    expect(await runCli(["install", s.dir, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", s.dir, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     const adaptersOf = () => (readStateFile(root).serverClaims ?? []).map((c) => c.adapterId).sort();
     expect(adaptersOf()).toEqual(["claude-code", "codex"]);
     expect([...readLock(root).entries[0]!.targets].sort()).toEqual(["claude-code", "codex"]);
