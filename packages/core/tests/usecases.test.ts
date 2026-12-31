@@ -4541,6 +4541,42 @@ describe("project lock entries no local record covers", () => {
     expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
   });
 
+  // Claude Code keeps its user and project entries at home in different files; the advice must name both (D-303).
+  it.each(["blob newline", "trees dir removed", "codex entry missing"] as const)("the home advice for two harnesses works as printed (%s, D-303)", async (how) => {
+    const w = world();
+    const home = { home: w.home, projectRoot: w.home };
+    const dir = serverDir(w);
+    expect((await installServer(adapters, home, "user", { name: "srv", dir, server: { command: "node" }, targets: ["claude-code", "codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const store = join(w.home, ".installagents", "store");
+    const claude = join(w.home, ".claude.json");
+    const toml = join(w.home, ".codex", "config.toml");
+    if (how === "trees dir removed") rmSync(join(store, "trees"), { recursive: true, force: true });
+    else {
+      const lock = JSON.parse(readFileSync(lockFile(w).replace(w.projectRoot, w.home), "utf8")) as { entries: { digest: string }[] };
+      const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
+      const blob = join(store, "blobs", record.find((f) => f.path === "manifest.json")!.digest!);
+      writeFileSync(blob, readFileSync(blob, "utf8") + "\n");
+      if (how === "codex entry missing") writeFileSync(toml, "");
+    }
+    const plain = verify(adapters, home, readRoots(home), "all");
+    if (how === "blob newline") expect(plain.code, plain.lines.join("\n")).toBe(EXIT.missing);
+    if (how === "trees dir removed") expect(plain.code, plain.lines.join("\n")).toBe(EXIT.drift);
+    const answer = verify(adapters, home, readRoots(home), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    const line = answer.lines.find((l) => l.includes("the stored manifest cannot be read"))!;
+    for (const [, files] of line.matchAll(/delete the srv entry from ([^,]+(?:, \/[^,]+)*?)(?=, then run|, or delete| to drop it| if it is there)/g)) {
+      for (const file of files!.split(", ")) {
+        if (file === claude) writeFileSync(claude, "{}\n");
+        if (file === toml) writeFileSync(toml, "");
+      }
+    }
+    const targets = /--target (\S+) --confirm/.exec(line)![1]!;
+    const out: string[] = [];
+    expect(await runCli(["install", dir, "--name", "srv", "--target", targets, "--confirm"], { ...home, out: (l) => out.push(l), approveOs: async () => ({ approved: true }) }), line + "\n" + out.join("\n")).toBe(EXIT.clean);
+    const after = verify(adapters, home, readRoots(home), "all");
+    expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+  });
+
   it("a project store that is gone with an intact config entry is named, not ok (D-303)", async () => {
     const w = world();
     const surface = surfaceOf(w);

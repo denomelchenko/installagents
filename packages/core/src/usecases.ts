@@ -187,7 +187,8 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
   const holdingFiles = (name: string, targets: readonly string[]): string[] => {
     const files: string[] = [];
     for (const id of targets) {
-      const site = adapterList.find((a) => a.id === id)?.config?.("project", opts);
+      // At home Claude Code keeps the user and project entries in different files; the user one is what was written.
+      const site = adapterList.find((a) => a.id === id)?.config?.(shared ? "user" : "project", opts);
       if (!site) continue;
       let config: Record<string, unknown>;
       try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }); } catch { continue; }
@@ -239,9 +240,11 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         else if (unreadableManifest(entry.digest)) {
           let live: Record<string, unknown> | null = null;
           try { live = readConfigEntries(site); } catch { live = null; }
-          if (live && !Object.hasOwn(live, entry.name)) {
+          const present = !!live && Object.hasOwn(live, entry.name);
+          // At home the lock is the user's own and another harness may hold the entry, so it is not offered for editing.
+          if (live && !present && !shared) {
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read and the config entry is missing; delete the ${entry.name} entry from ${join(surface.projectRoot, ".installagents", "lock.json")} to drop it, or delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
-          } else if (live && valueDigest(live[entry.name]) !== claim.expectedFragmentDigest) {
+          } else if (present && valueDigest(live![entry.name]) !== claim.expectedFragmentDigest) {
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read and the config entry does not match the recorded claim; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
           } else if (live) {
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
