@@ -184,12 +184,12 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     ...entries.filter((e) => e.name === name).flatMap((e) => e.targets),
     ...(state.serverClaims ?? []).filter((c) => c.name === name).map((c) => c.adapterId),
   ].filter(known))];
+  // On a shared root a user install may have written outside the project file (Claude Code, OpenCode, Devin).
+  const sitesOf = (id: string) => (shared ? ["user", "project"] as const : ["project"] as const)
+    .flatMap((s) => adapterList.find((a) => a.id === id)?.config?.(s, opts) ?? []);
   const holdingFiles = (name: string, targets: readonly string[]): string[] => {
     const files: string[] = [];
-    for (const id of targets) {
-      // At home Claude Code keeps the user and project entries in different files; the user one is what was written.
-      const site = adapterList.find((a) => a.id === id)?.config?.(shared ? "user" : "project", opts);
-      if (!site) continue;
+    for (const site of targets.flatMap(sitesOf)) {
       let config: Record<string, unknown>;
       try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }); } catch { continue; }
       if (Object.hasOwn(config, name) && !files.includes(site.file)) files.push(site.file);
@@ -229,10 +229,11 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
       const adapter = adapterList.find((a) => a.id === id);
       if (!adapter) continue;
       if (entry.kind === "mcp_server") {
-        const site = adapter.config?.("project", opts);
-        if (!site) continue;
+        const sites = sitesOf(id);
+        if (!sites.length) continue;
         resolved = true;
-        const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site));
+        const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && sites.some((s) => siteKey(s) === c.siteFile));
+        const site = sites.find((s) => siteKey(s) === claim?.siteFile) ?? sites[sites.length - 1]!;
         if (shared && claim?.artifactDigest !== entry.digest) continue;
         const from = fixFrom || site.file;
         if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it; delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);

@@ -4542,15 +4542,15 @@ describe("project lock entries no local record covers", () => {
   });
 
   // Claude Code keeps its user and project entries at home in different files; the advice must name both (D-303).
-  it.each(["blob newline", "trees dir removed", "codex entry missing"] as const)("the home advice for two harnesses works as printed (%s, D-303)", async (how) => {
+  it.each(["blob newline", "trees dir removed", "codex entry missing", "claude-code only"] as const)("the home advice works as printed (%s, D-303)", async (how) => {
     const w = world();
     const home = { home: w.home, projectRoot: w.home };
     const dir = serverDir(w);
-    expect((await installServer(adapters, home, "user", { name: "srv", dir, server: { command: "node" }, targets: ["claude-code", "codex"], approved: true, force: false })).code).toBe(EXIT.clean);
+    expect((await installServer(adapters, home, "user", { name: "srv", dir, server: { command: "node" }, targets: how === "claude-code only" ? ["claude-code"] : ["claude-code", "codex"], approved: true, force: false })).code).toBe(EXIT.clean);
     const store = join(w.home, ".installagents", "store");
     const claude = join(w.home, ".claude.json");
     const toml = join(w.home, ".codex", "config.toml");
-    if (how === "trees dir removed") rmSync(join(store, "trees"), { recursive: true, force: true });
+    if (how === "trees dir removed" || how === "claude-code only") rmSync(join(store, "trees"), { recursive: true, force: true });
     else {
       const lock = JSON.parse(readFileSync(lockFile(w).replace(w.projectRoot, w.home), "utf8")) as { entries: { digest: string }[] };
       const record = JSON.parse(readFileSync(join(store, "trees", lock.entries[0]!.digest), "utf8")) as { path: string; digest?: string }[];
