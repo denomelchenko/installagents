@@ -157,11 +157,12 @@ export function userNotVerified(surface: Surface): string | null {
 
 /**
  * Project lock entries no signed project record (skill) or server claim (MCP) covers: one line per
- * uncovered destination, or per harness for a server. A shared root answers [] (the user state is
- * the project state); a state error answers [] because projectNotVerified already names it.
+ * uncovered destination, or per harness for a server. On a shared root (the user state is the
+ * project state) only a claimed server with an unreadable manifest is named; a state error answers
+ * [] because projectNotVerified already names it.
  */
 export function projectUncovered(adapterList: readonly Adapter[], surface: Surface, lock: Lockfile | null, onlyName?: string): string[] {
-  if (resolveAuthIdentity(surface, "project").shared) return [];
+  const shared = resolveAuthIdentity(surface, "project").shared;
   let state: UserState;
   try {
     state = readTrustedState(surface, "project").state;
@@ -217,9 +218,10 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
   };
   for (const entry of entries) {
     if (onlyName !== undefined && entry.name !== onlyName) continue;
+    if (shared && entry.kind !== "mcp_server") continue;
     let resolved = false;
     const targets = entry.kind === "mcp_server" ? serverTargets(entry.name) : entry.targets.filter(known);
-    const reinstall = `installagents install <source of ${entry.name}> --name ${entry.name} --target ${targets.join(",")} --project --confirm`;
+    const reinstall = `installagents install <source of ${entry.name}> --name ${entry.name} --target ${targets.join(",")}${shared ? "" : " --project"} --confirm`;
     const fixFrom = entry.kind === "mcp_server" ? holdingFiles(entry.name, targets).join(", ") : "";
     const copies = entry.kind === "mcp_server" ? [] : holdingDirs(entry.name, targets);
     for (const id of entry.targets) {
@@ -230,6 +232,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         if (!site) continue;
         resolved = true;
         const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && c.siteFile === siteKey(site));
+        if (shared && claim?.artifactDigest !== entry.digest) continue;
         const from = fixFrom || site.file;
         if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it; delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
         else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
@@ -257,8 +260,9 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         }
       }
     }
-    if (!resolved) add(`${entry.name}\u0000`, `not verified: ${entry.name} at ${entry.targets.join(", ")} - the project lock lists it and no record on this machine covers it`);
+    if (!resolved && !shared) add(`${entry.name}\u0000`, `not verified: ${entry.name} at ${entry.targets.join(", ")} - the project lock lists it and no record on this machine covers it`);
   }
+  if (shared) return lines;
   for (const record of state.records) {
     if (record.state !== "committed" || !pathPresent(record.target)) continue;
     const name = basename(record.target);

@@ -4522,6 +4522,25 @@ describe("project lock entries no local record covers", () => {
     }
   });
 
+  // At home the two scopes share one state; a damaged manifest must still not verify as a project (D-303).
+  it("verify --project at home names a server whose stored manifest is unreadable, and its advice works (D-303)", async () => {
+    const w = world();
+    const home = { home: w.home, projectRoot: w.home };
+    const dir = serverDir(w);
+    expect((await installSrv(home, dir, ["codex"])).code).toBe(EXIT.clean);
+    expect(verify(adapters, home, readRoots(home), "project").code).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "store", "trees"), { recursive: true, force: true });
+    const toml = join(w.home, ".codex", "config.toml");
+    const answer = verify(adapters, home, readRoots(home), "project");
+    expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
+    expect(answer.lines.join("\n")).toContain(`the stored manifest cannot be read; delete the srv entry from ${toml}, then run installagents install <source of srv> --name srv --target codex --confirm`);
+    writeFileSync(toml, "");
+    const out: string[] = [];
+    expect(await runCli(["install", dir, "--name", "srv", "--target", "codex", "--confirm"], { ...home, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
+    const after = verify(adapters, home, readRoots(home), "project");
+    expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+  });
+
   it("a project store that is gone with an intact config entry is named, not ok (D-303)", async () => {
     const w = world();
     const surface = surfaceOf(w);
