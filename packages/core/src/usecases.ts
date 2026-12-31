@@ -190,6 +190,8 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
   const holdingFiles = (name: string, targets: readonly string[]): string[] => {
     const files: string[] = [];
     for (const site of targets.flatMap(sitesOf)) {
+      // On a shared root only a claimed entry is the hub's; the same name in another file may be the person's own.
+      if (shared && !state.serverClaims?.some((c) => c.name === name && c.siteFile === siteKey(site))) continue;
       let config: Record<string, unknown>;
       try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }); } catch { continue; }
       if (Object.hasOwn(config, name) && !files.includes(site.file)) files.push(site.file);

@@ -4550,6 +4550,10 @@ describe("project lock entries no local record covers", () => {
     const store = join(w.home, ".installagents", "store");
     const claude = join(w.home, ".claude.json");
     const toml = join(w.home, ".codex", "config.toml");
+    // A hand-written entry of the same name in a file the hub never wrote must not be named.
+    const own = join(w.home, ".mcp.json");
+    const ownText = `${JSON.stringify({ mcpServers: { srv: { command: "mine" } } })}\n`;
+    if (how === "claude-code only") writeFileSync(own, ownText);
     if (how === "trees dir removed" || how === "claude-code only") rmSync(join(store, "trees"), { recursive: true, force: true });
     else {
       const lock = JSON.parse(readFileSync(lockFile(w).replace(w.projectRoot, w.home), "utf8")) as { entries: { digest: string }[] };
@@ -4564,6 +4568,7 @@ describe("project lock entries no local record covers", () => {
     const answer = verify(adapters, home, readRoots(home), "project");
     expect(answer.code, answer.lines.join("\n")).toBe(EXIT.needsHuman);
     const line = answer.lines.find((l) => l.includes("the stored manifest cannot be read"))!;
+    expect(line).not.toContain(own);
     for (const [, files] of line.matchAll(/delete the srv entry from ([^,]+(?:, \/[^,]+)*?)(?=, then run|, or delete| to drop it| if it is there)/g)) {
       for (const file of files!.split(", ")) {
         if (file === claude) writeFileSync(claude, "{}\n");
@@ -4575,6 +4580,7 @@ describe("project lock entries no local record covers", () => {
     expect(await runCli(["install", dir, "--name", "srv", "--target", targets, "--confirm"], { ...home, out: (l) => out.push(l), approveOs: async () => ({ approved: true }) }), line + "\n" + out.join("\n")).toBe(EXIT.clean);
     const after = verify(adapters, home, readRoots(home), "all");
     expect(after.code, after.lines.join("\n")).toBe(EXIT.clean);
+    if (how === "claude-code only") expect(readFileSync(own, "utf8")).toBe(ownText);
   });
 
   it("a project store that is gone with an intact config entry is named, not ok (D-303)", async () => {
