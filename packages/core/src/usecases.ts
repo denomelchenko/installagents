@@ -2574,7 +2574,8 @@ export async function installServer(
             snapshotServer = freshServer;
             const claims = state.serverClaims ?? [];
             const managed = requiresClaims(surface, scope);
-            const covered = claims.filter((c) => c.name === name && coveredClaim(adapterList, surface, scope, targets, c));
+            // The sites were chosen before the lock; asking the adapter again here could answer with another file.
+            const covered = claims.filter((c) => c.name === name && sites.some(({ id, site }) => id === c.adapterId && siteKey(site) === c.siteFile));
             const uncovered = claims.filter((c) => c.name === name && !covered.includes(c));
             if (managed && uncovered.some((c) => c.artifactDigest !== digest)) {
               throw new SharedRootClaimConflictError(`shared root claim conflict: ${name} is still claimed at ${uncovered.map((c) => c.siteFile).join(", ")} with another digest; remove it from the scope that owns it or install the same artifact`);

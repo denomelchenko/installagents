@@ -747,6 +747,10 @@ export function writeTrustedState(surface: Surface, scope: Scope, state: UserSta
       throw new AuthKeyUnavailableError(`cannot create the auth key at ${identity.keyPath}: $HOME must be writable before state can be written`);
     }
   }
+  // A state no reader accepts would lock every later command out, so it is refused before it is signed.
+  const bad = (why: string): RecordError => new RecordError(`refused: nothing was recorded, because a later command could not read it: ${why}`);
+  if (state.serverClaims !== undefined) validateClaims(state.serverClaims, bad);
+  if (state.pending !== undefined) validateClaims(state.pending.claimsAfter, bad);
   const signed = signState(state, identity, key);
   const path = join(identity.stateRoot, "state.json");
   assertUniqueCaseInsensitive(signed.records.map((r) => r.target), "state records");

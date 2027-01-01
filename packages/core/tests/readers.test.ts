@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
-import { lockPath, readTrustedState, trustedConfigDestination } from "../src/state.js";
+import { lockPath, readTrustedState, trustedConfigDestination, writeTrustedState } from "../src/state.js";
 import { withWriterLock } from "../src/lock.js";
 import { EXIT } from "../src/exit.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, updateArtifact, verify } from "../src/usecases.js";
@@ -471,6 +471,27 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     expect(() => readTrustedState(w.surface, "user")).not.toThrow();
   });
 
+  it("signs no second claim when the choice of file changes while install waits for the lock", async () => {
+    const w = setup();
+    writeFileSync(w.jsonc, "{}\n");
+    await install(w);
+    writeFileSync(w.json, "{}\n");
+    writeFileSync(w.jsonc, "{}\n"); // the entry is gone, so nothing compares it before the claims are rebuilt
+    const other = (claims: Record<string, string>[]) => [...claims, { ...claims[0]!, name: "other", siteFile: claims[0]!.siteFile!.replace(/jsonc$/, "json") }];
+    await whileWaiting(w, () => installServer(adapters, w.surface, "user", { name: "srv", dir: w.srv, server: { command: "node" }, targets: ["opencode"], approved: true, force: false }), other);
+    expect(() => readTrustedState(w.surface, "user")).not.toThrow();
+  });
+
+  it("refuses to sign a state that no reader accepts", async () => {
+    const w = setup();
+    await install(w);
+    const path = join(w.home, ".installagents", "state.json");
+    const before = readFileSync(path, "utf8");
+    const { state } = readTrustedState(w.surface, "user");
+    const twice = { ...state, serverClaims: [...state.serverClaims!, ...state.serverClaims!] };
+    expect(() => writeTrustedState(w.surface, "user", twice)).toThrow("duplicates the claim");
+    expect(readFileSync(path, "utf8")).toBe(before);
+  });
 });
 
 describe("D-383: a record that spells a directory differently from the disk", () => {
