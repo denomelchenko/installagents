@@ -401,22 +401,56 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     const w = world();
     const dir = join(w.home, ".config", "opencode");
     mkdirSync(dir, { recursive: true });
+    const surface = { home: w.home, projectRoot: w.project };
     const out: string[] = [];
-    const run = (...argv: string[]) => main(argv, { home: w.home, projectRoot: w.project, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
-    return { ...w, out, run, json: join(dir, "opencode.json"), jsonc: join(dir, "opencode.jsonc") };
+    let env: Record<string, string> | undefined;
+    const run = (...argv: string[]) => main(argv, { ...surface, env, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    return { ...w, surface, out, run, moveConfigHome: () => { env = { XDG_CONFIG_HOME: join(w.home, ".config") }; }, json: join(dir, "opencode.json"), jsonc: join(dir, "opencode.jsonc") };
+  };
+  type World = ReturnType<typeof setup>;
+  const clean = async (w: World, ...argv: string[]) => expect(await w.run(...argv), w.out.join("\n")).toBe(EXIT.clean);
+  const install = (w: World, ...more: string[]) => clean(w, "install", w.srv, "--target", "opencode", "--confirm", ...more);
+  /** What another process leaves in the state while this one waits for the writer lock. */
+  const whileWaiting = async <T>(w: World, start: () => Promise<T>, change: (claims: Record<string, string>[]) => Record<string, string>[]): Promise<T> => {
+    let pending: Promise<T> | undefined;
+    await withWriterLock(lockPath(w.surface, "user"), async () => {
+      pending = start();
+      await new Promise((resolve) => setTimeout(resolve, 300)); // the plan is made; the write waits for this lock
+      const path = join(w.home, ".installagents", "state.json");
+      const state = JSON.parse(readFileSync(path, "utf8")) as { auth?: unknown; serverClaims: Record<string, string>[] };
+      delete state.auth;
+      state.serverClaims = change(state.serverClaims);
+      writeFileSync(path, JSON.stringify(state));
+    });
+    return pending!;
   };
 
-  it.each(["jsonc", "json"] as const)("verifies and removes the entry written to the .%s after the other file appears", async (first) => {
+  it.each([["user", "jsonc"], ["user", "json"], ["project", "jsonc"], ["project", "json"]] as const)("verifies and removes a %s entry written to the .%s after the other file appears", async (scope, first) => {
     const w = setup();
-    const [mine, theirs] = first === "jsonc" ? [w.jsonc, w.json] : [w.json, w.jsonc];
+    const at = scope === "user" ? [w.json, w.jsonc] : [join(w.project, "opencode.json"), join(w.project, "opencode.jsonc")];
+    const [mine, theirs] = first === "jsonc" ? [at[1]!, at[0]!] : [at[0]!, at[1]!];
+    const flag = scope === "user" ? [] : ["--scope", "project"];
     if (first === "jsonc") writeFileSync(mine, "{}\n");
-    expect(await w.run("install", w.srv, "--target", "opencode", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
+    await install(w, ...flag);
+    expect(readFileSync(mine, "utf8")).toContain("srv");
     writeFileSync(theirs, "{}\n");
-    for (const verb of ["verify", "doctor"]) expect(await w.run(verb), w.out.join("\n")).toBe(EXIT.clean);
-    expect(await w.run("repair", "srv", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
-    expect(await w.run("remove", "srv", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
+    for (const verb of ["verify", "doctor"]) await clean(w, verb, ...flag);
+    await clean(w, "repair", "srv", "--confirm", ...flag);
+    await clean(w, "remove", "srv", "--confirm", ...flag);
     expect(existsSync(mine) ? readFileSync(mine, "utf8") : "").not.toContain("srv");
     expect(readFileSync(theirs, "utf8")).toBe("{}\n");
+  });
+
+  it("does not write over the person's own entry in the other file, even with --force", async () => {
+    const w = setup();
+    await install(w);
+    const own = '{ "mcp": { "srv": { "type": "local", "command": ["mine"] } } }\n';
+    writeFileSync(w.json, "{}\n");
+    writeFileSync(w.jsonc, own);
+    for (const argv of [["repair", "srv"], ["install", w.srv, "--target", "opencode"]]) {
+      expect(await w.run(...argv, "--force", "--confirm"), w.out.join("\n")).not.toBe(EXIT.clean);
+      expect(readFileSync(w.jsonc, "utf8")).toBe(own);
+    }
   });
 
   it("lets recovery restore either sibling, and no other file", () => {
@@ -424,9 +458,19 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     writeFileSync(w.json, "{}\n");
     writeFileSync(w.jsonc, "{}\n");
     const lock = { version: 1, entries: [{ name: "srv", kind: "mcp_server", targets: ["opencode"] }] } as never;
-    const trusted = (target: string) => trustedConfigDestination(adapters, { home: w.home, projectRoot: w.project }, "user", "srv", "opencode", target, lock);
+    const trusted = (target: string) => trustedConfigDestination(adapters, w.surface, "user", "srv", "opencode", target, lock);
     expect([trusted(w.json), trusted(w.jsonc), trusted(join(w.home, ".config", "opencode", "config.json"))]).toEqual([true, true, false]);
   });
+
+  it("signs no claim without a harness when the claim goes away while repair waits for the lock", async () => {
+    const w = setup();
+    writeFileSync(w.jsonc, "{}\n");
+    await install(w);
+    writeFileSync(w.json, "{}\n");
+    await whileWaiting(w, () => repair(adapters, w.surface, "user", { name: "srv", approved: true, force: false }), () => []);
+    expect(() => readTrustedState(w.surface, "user")).not.toThrow();
+  });
+
 });
 
 describe("D-383: a record that spells a directory differently from the disk", () => {
@@ -445,67 +489,6 @@ describe("D-383: a record that spells a directory differently from the disk", ()
     writeFileSync(path, JSON.stringify(state));
     expect(await run("verify"), out.join("\n")).toBe(EXIT.clean);
     expect(await run("remove", kind === "skill" ? "skill" : "srv", "--confirm"), out.join("\n")).toBe(EXIT.clean);
-  });
-});
-
-describe("D-382: a person renames the OpenCode config under the hub", () => {
-  const setup = () => {
-    const w = world();
-    const dir = join(w.home, ".config", "opencode");
-    mkdirSync(dir, { recursive: true });
-    const surface = { home: w.home, projectRoot: w.project };
-    const out: string[] = [];
-    const run = (...argv: string[]) => main(argv, { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
-    const other = join(w.root, "other");
-    mkdirSync(other);
-    writeFileSync(join(other, "manifest.json"), readFileSync(join(w.srv, "manifest.json"), "utf8").replace('"name":"srv"', '"name":"other"'));
-    return { ...w, surface, other, out, run, json: join(dir, "opencode.json"), jsonc: join(dir, "opencode.jsonc") };
-  };
-  const clean = async (w: ReturnType<typeof setup>, ...argv: string[]) => expect(await w.run(...argv), w.out.join("\n")).toBe(EXIT.clean);
-
-  it("follows an entry into the file it was renamed to", async () => {
-    const w = setup();
-    writeFileSync(w.jsonc, "{}\n");
-    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
-    renameSync(w.jsonc, w.json);
-    writeFileSync(w.jsonc, "{}\n");
-    await clean(w, "verify");
-    await clean(w, "repair", "srv", "--confirm");
-    await clean(w, "remove", "srv", "--confirm");
-    expect(readFileSync(w.json, "utf8")).not.toContain("srv");
-    expect(readTrustedState(w.surface, "user").state.serverClaims ?? []).toEqual([]);
-    await clean(w, "verify");
-  });
-
-  it("is not held by an older claim on the file that no longer has the entries", async () => {
-    const w = setup();
-    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
-    renameSync(w.json, w.jsonc);
-    await clean(w, "install", w.other, "--target", "opencode", "--confirm");
-    writeFileSync(w.json, "{}\n");
-    await clean(w, "verify");
-    await clean(w, "remove", "other", "--confirm");
-    expect(readFileSync(w.jsonc, "utf8")).not.toContain('"other"');
-  });
-
-  it("signs no claim without a harness when the claim goes away while repair waits for the lock", async () => {
-    const w = setup();
-    writeFileSync(w.jsonc, "{}\n");
-    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
-    writeFileSync(w.json, "{}\n");
-    let pending: ReturnType<typeof repair> | undefined;
-    await withWriterLock(lockPath(w.surface, "user"), async () => {
-      pending = repair(adapters, w.surface, "user", { name: "srv", approved: true, force: false });
-      await new Promise((resolve) => setTimeout(resolve, 300)); // the plan is made; the write waits for this lock
-      // What a remove in another process leaves behind: no claim, so config() answers with the other file.
-      const path = join(w.home, ".installagents", "state.json");
-      const state = JSON.parse(readFileSync(path, "utf8")) as { auth?: unknown; serverClaims: unknown[] };
-      delete state.auth;
-      state.serverClaims = [];
-      writeFileSync(path, JSON.stringify(state));
-    });
-    await pending;
-    expect(() => readTrustedState(w.surface, "user")).not.toThrow();
   });
 });
 

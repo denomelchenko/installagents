@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import type { Adapter, Scope } from "./adapter.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import { stable } from "./manifest.js";
-import { isConfigOrigin, readConfigEntries, type ConfigOrigin } from "./config.js";
+import { isConfigOrigin, type ConfigOrigin } from "./config.js";
 import { ADAPTER_ID, assertUniqueCaseInsensitive, isArtifactName, isInstant, validateLock, type Lockfile } from "./lock.js";
 import { canonical } from "./approval.js";
 import { basename, dirname } from "node:path";
@@ -441,24 +441,15 @@ export function claimedAt(siteFile: string, file: string): boolean {
 }
 
 /**
- * Which of two sibling config files is the hub's: where a claimed entry is, else the path a claim names.
- * Read without authentication on purpose: it only chooses between two files of one scope, and every write still verifies the state.
+ * Which of two sibling config files this scope's claim names. Read without authentication on purpose:
+ * it only chooses between two files of one scope, and every write still verifies the state.
  */
-export function claimedSibling(surface: Surface, scope: Scope, adapterId: string, files: readonly string[], key: string): string | null {
+export function claimedSibling(surface: Surface, scope: Scope, adapterId: string, files: readonly string[]): string | null {
   try {
     const identity = resolveAuthIdentity(surface, scope);
     if (identity.authScope === "project" && projectStateLink(surface)) return null;
-    const claims = (readState(join(identity.stateRoot, "state.json"))?.serverClaims ?? []).filter((c) => c.adapterId === adapterId);
-    const at = (file: string): ServerClaim[] => claims.filter((c) => claimedAt(respelled(c.siteFile), file));
-    const here = files.flatMap(at);
-    const holds = (file: string, of: readonly ServerClaim[]): boolean => {
-      try {
-        const entries = readConfigEntries({ file, format: "jsonc", key }, true);
-        return of.some((c) => Object.hasOwn(entries, c.name));
-      } catch { return false; }
-    };
-    // A person may rename one file into the other, so the entry itself outranks the recorded path (D-382).
-    return files.find((f) => holds(f, at(f))) ?? files.find((f) => holds(f, here)) ?? files.find((f) => at(f).length > 0) ?? null;
+    const claims = readState(join(identity.stateRoot, "state.json"))?.serverClaims ?? [];
+    return files.find((file) => claims.some((c) => c.adapterId === adapterId && claimedAt(respelled(c.siteFile), file))) ?? null;
   } catch { return null; }
 }
 
