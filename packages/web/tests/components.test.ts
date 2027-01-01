@@ -251,6 +251,13 @@ describe("components", () => {
     expect(sanitizeExportText("https://alice:secret@example.com/private/path", ctx)).toBe("https://example.com");
   });
 
+  it("replaces every non-http(s) URL with (external link), and keeps prose that only looks like a scheme", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    expect(sanitizeExportText("ftp://evil.example/path", ctx)).toBe("(external link)");
+    expect(sanitizeExportText("from git+ssh://u:tok@host/repo end", ctx)).toBe("from (external link) end");
+    expect(sanitizeExportText("node:fs and owner: text", ctx)).toBe("node:fs and owner: text");
+  });
+
   it("links an artifact's alternate document where asked", () => {
     const html = shell({ depth: "child", alternate: "demo.json" });
     expect(html).toContain('<link rel="alternate" type="application/ld+json" href="demo.json">');

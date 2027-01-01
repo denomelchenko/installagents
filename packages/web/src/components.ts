@@ -560,6 +560,16 @@ export interface ExportTextContext {
   projectRoot?: string;
 }
 
+/** An http(s) URL keeps its origin only; any other scheme is not printed (README: `(external link)`). */
+function originOnly(raw: string): string {
+  try {
+    const url = new URL(raw);
+    return /^https?:$/.test(url.protocol) ? `${url.protocol}//${url.host}` : "(external link)";
+  } catch {
+    return "(external link)";
+  }
+}
+
 /**
  * D12: text from locks, manifests and skill metadata is untrusted in a published export. URLs keep
  * their scheme and host only; configured roots shorten to ~ or .; every other absolute POSIX,
@@ -567,14 +577,7 @@ export interface ExportTextContext {
  */
 export function sanitizeExportText(value: string, ctx: ExportTextContext = {}): string {
   // At least two scheme letters, so C:// is treated as a drive path, never a URL.
-  let out = value.replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, (raw) => {
-    try {
-      const url = new URL(raw);
-      return `${url.protocol}//${url.host}`;
-    } catch {
-      return "(external link)";
-    }
-  });
+  let out = value.replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, originOnly);
   const roots: ReadonlyArray<readonly [string | undefined, string]> = [
     [ctx.projectRoot, "."],
     [ctx.home, "~"],
