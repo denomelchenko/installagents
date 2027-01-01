@@ -427,3 +427,22 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     expect([trusted(w.json), trusted(w.jsonc), trusted(join(w.home, ".config", "opencode", "config.json"))]).toEqual([true, true, false]);
   });
 });
+
+describe("D-383: a record that spells a directory differently from the disk", () => {
+  it.each([["skill", "records", "real"], ["server", "serverClaims", "siteFile"]] as const)("still removes the %s", async (kind, list_, field) => {
+    const w = world();
+    if (!existsSync(w.home.replace(/home$/, "HOME"))) return; // a case-sensitive volume has no second spelling
+    const surface = { home: w.home, projectRoot: kind === "server" ? w.home : w.project };
+    const out: string[] = [];
+    const run = (...argv: string[]) => main(argv, { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    expect(await run("install", kind === "skill" ? w.skill : w.srv, "--target", "claude-code", "--confirm"), out.join("\n")).toBe(EXIT.clean);
+    // What an older build stored: the spelling a symlink target was written in. An unsigned user state is still read.
+    const path = join(w.home, ".installagents", "state.json");
+    const state = JSON.parse(readFileSync(path, "utf8")) as Record<string, Record<string, string>[]> & { auth?: unknown };
+    delete state.auth;
+    state[list_]![0]![field] = state[list_]![0]![field]!.replace("/home/", "/HOME/");
+    writeFileSync(path, JSON.stringify(state));
+    expect(await run("verify"), out.join("\n")).toBe(EXIT.clean);
+    expect(await run("remove", kind === "skill" ? "skill" : "srv", "--confirm"), out.join("\n")).toBe(EXIT.clean);
+  });
+});

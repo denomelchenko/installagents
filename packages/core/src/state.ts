@@ -449,8 +449,32 @@ export function claimedSibling(surface: Surface, scope: Scope, adapterId: string
     const identity = resolveAuthIdentity(surface, scope);
     if (identity.authScope === "project" && projectStateLink(surface)) return null;
     const claims = readState(join(identity.stateRoot, "state.json"))?.serverClaims ?? [];
-    return files.find((file) => claims.some((c) => c.adapterId === adapterId && claimedAt(c.siteFile, file))) ?? null;
+    return files.find((file) => claims.some((c) => c.adapterId === adapterId && claimedAt(respelled(c.siteFile), file))) ?? null;
   } catch { return null; }
+}
+
+/**
+ * A path an older build stored in another case or Unicode form, spelled as the disk has it (D-383).
+ * A link now standing in its directory chain means the tree changed since the write, so it is left as recorded.
+ */
+function respelled(stored: string): string {
+  for (let at = dirname(stored); at !== dirname(at); at = dirname(at)) {
+    try { if (lstatSync(at).isSymbolicLink()) return stored; } catch { /* a missing part has no spelling to take */ }
+  }
+  return canonicalDestination(stored);
+}
+
+function withDiskSpelling(state: UserState): UserState {
+  const claims = state.serverClaims;
+  return {
+    ...state,
+    records: state.records.map((r) => r.real === undefined ? r : { ...r, real: respelled(r.real) }),
+    ...(claims ? { serverClaims: claims.map((c) => {
+      const siteFile = respelled(c.siteFile);
+      // Two claims respelled into one would make the state invalid on the next write.
+      return claims.some((o) => o !== c && o.name === c.name && o.adapterId === c.adapterId && o.siteFile === siteFile) ? c : { ...c, siteFile };
+    }) } : {}),
+  };
 }
 
 /** A destination keeps its exact leaf name; only its containing directory follows symlinks. */
@@ -679,7 +703,7 @@ export function readTrustedState(surface: Surface, scope: Scope): TrustedState {
   if (auth === undefined) {
     if (hasPending) throw badPending();
     if (identity.authScope === "project") throw badState();
-    return { identity, exists: true, state: raw, legacy: true, path };
+    return { identity, exists: true, state: withDiskSpelling(raw), legacy: true, path };
   }
   if (!auth || typeof auth !== "object" || Array.isArray(auth) || auth.version !== 1 || auth.alg !== "hmac-sha256" || (auth.scope !== "user" && auth.scope !== "project") || typeof auth.keyId !== "string" || !/^[0-9a-f]{16}$/.test(auth.keyId) || typeof auth.mac !== "string" || !DIGEST.test(auth.mac)) {
     throw hasPending ? badPending() : badState();
@@ -698,7 +722,7 @@ export function readTrustedState(surface: Surface, scope: Scope): TrustedState {
   const a = Buffer.from(auth.mac, "hex");
   const b = Buffer.from(expected, "hex");
   if (a.length !== b.length || !timingSafeEqual(a, b)) throw hasPending ? badPending() : badState();
-  return { identity, exists: true, state: raw, legacy: false, path };
+  return { identity, exists: true, state: withDiskSpelling(raw), legacy: false, path };
 }
 
 /** Re-sign and atomically replace the whole state document. None of these helpers ever deletes state.json. */
