@@ -228,7 +228,8 @@ pointed elsewhere and something is there, `remove`, `update`, `repair` and `inst
 both directories. Point the link back, or, if you moved the directory yourself, rerun the command with
 `--force`, which replaces or deletes what is there now; a tool call has no `--force`. With nothing at
 the destination there, the write goes on and prints the old directory. `repair --project` run from
-the home directory is the exception: it refuses there; run it without `--project`. An install made by an earlier
+the home directory is the exception: it refuses there; run it without `--project`. The one case that goes
+through is `repair --project --force` for a directory moved inside home. An install made by an earlier
 build carries no such record and is not checked.
 
 A scope that an earlier build locked with `the pending transaction is untrusted (duplicate entry target)`
