@@ -251,6 +251,12 @@ describe("components", () => {
     expect(sanitizeExportText("https://alice:secret@example.com/private/path", ctx)).toBe("https://example.com");
   });
 
+  it("strips userinfo, path and query from http(s) URLs, with or without //", () => {
+    const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
+    expect(sanitizeExportText("https:u:tok@host/x", ctx)).toBe("https://host");
+    expect(sanitizeExportText("see http://u:tok@host/x?y=1 now", ctx)).toBe("see http://host now");
+  });
+
   it("replaces every non-http(s) URL with (external link), and keeps prose that only looks like a scheme", () => {
     const ctx = { home: "/Users/den", projectRoot: "/work/proj" };
     expect(sanitizeExportText("ftp://evil.example/path", ctx)).toBe("(external link)");

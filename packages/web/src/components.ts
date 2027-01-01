@@ -578,6 +578,8 @@ function originOnly(raw: string): string {
 export function sanitizeExportText(value: string, ctx: ExportTextContext = {}): string {
   // At least two scheme letters, so C:// is treated as a drive path, never a URL.
   let out = value.replace(/\b[a-z][a-z0-9+.-]+:\/\/[^\s"'<>]+/gi, originOnly);
+  // http(s) written without // carries the same userinfo, so it is reduced too; other schemes without // stay prose or paths.
+  out = out.replace(/\bhttps?:(?!\/\/)[^\s"'<>]+/gi, (raw) => originOnly(raw.replace(/^(https?):/i, "$1://")));
   const roots: ReadonlyArray<readonly [string | undefined, string]> = [
     [ctx.projectRoot, "."],
     [ctx.home, "~"],
