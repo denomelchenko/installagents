@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Moved, Scope } from "../../core/src/adapter.js";
 import type { ConfigFormat } from "../../core/src/config.js";
@@ -40,7 +40,10 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
       const rel = scope === "user" ? spec.config.user : spec.config.project;
       if (!rel) return null;
       const root = scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd());
-      return { file: join(root, rel), format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
+      // An existing `.jsonc` is the person's config; a second `.json` beside it would be a rival.
+      const plain = join(root, rel);
+      const file = spec.config.format === "jsonc" && !existsSync(plain) && existsSync(`${plain}c`) ? `${plain}c` : plain;
+      return { file, format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
     },
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {
       const dest = join(t.base, a.name);
