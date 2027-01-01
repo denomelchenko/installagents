@@ -1667,7 +1667,12 @@ async function recoverPending(
   const conflicts: string[] = [];
   for (const entry of pending.entries) {
     try { await settleEntry(entry); }
-    catch (error) { conflicts.push((error as Error).message); }
+    catch (error) {
+      // The rollback accepts the original bytes, or nothing where there were none: say how to get there.
+      const way = entry.targetKind === "config" && entry.before.kind !== "absent" && entry.backupSlot && kindOf(entry.backupSlot).present
+        ? `copy ${entry.backupSlot} back over ${entry.target}` : `move ${entry.target} aside`;
+      conflicts.push(`${(error as Error).message} (to clear it: keep a copy of your changes, ${way}, run the command again, then add them back)`);
+    }
   }
   if (conflicts.length) throw new StoreError("cannot roll back transaction " + pending.id + ": " + conflicts.join("; ") + "; the pending transaction is kept for manual recovery");
   try {

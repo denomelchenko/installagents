@@ -2232,6 +2232,29 @@ describe("Stage 2 authenticated transactions and shared-root claims", () => {
     expect(readTrustedState(surface, "user").state.pending).toBeUndefined();
   });
 
+  it("names the way to clear a killed install whose config was edited afterwards, and it works (D-381)", async () => {
+    const w = sharedWorld();
+    const surface = { home: w.home, projectRoot: w.projectRoot };
+    const config = join(w.home, ".cursor", "mcp.json");
+    mkdirSync(join(w.home, ".cursor"), { recursive: true });
+    writeFileSync(config, '{"mcpServers":{}}\n');
+    const dir = serverSource(w, "srv", "a".repeat(64), ["-e", "1"]);
+    const request = { name: "srv", dir, server: { command: "node", args: ["-e", "1"] }, targets: ["cursor"], approved: true };
+    const crashed = await runCrash({ mode: "server", surface, scope: "user", request, killRenameTo: canonicalPath(config) });
+    expect(JSON.stringify(crashed), crashed.stderr).toContain("SIGKILL");
+    expect(unlockWriterLock(lockAt(w, "user")).cleared).toBe(true);
+    const edited = JSON.parse(readFileSync(config, "utf8")) as { mcpServers: Record<string, unknown> };
+    edited.mcpServers["mine"] = { command: "other" };
+    writeFileSync(config, JSON.stringify(edited));
+    const skill = { dir: w.skill, name: "other-skill", targets: ["claude-code"], approved: true, force: false };
+    const refused = await installArtifact(adapters, surface, "user", skill);
+    expect(refused.code).not.toBe(EXIT.clean);
+    const way = /to clear it: keep a copy of your changes, copy (.+?) back over (.+?), run the command again/.exec(refused.lines.join("\n"));
+    expect(way, refused.lines.join("\n")).not.toBeNull();
+    cpSync(way![1]!, way![2]!);
+    expect((await installArtifact(adapters, surface, "user", skill)).code).toBe(EXIT.clean);
+  });
+
   it("rolls back a shared-root config rewrite without publishing claims after SIGKILL", async () => {
     const w = sharedWorld();
     const surface = { home: w.home, projectRoot: w.projectRoot };
