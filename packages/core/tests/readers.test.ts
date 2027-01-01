@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, updateArtifact, verify } from "../src/usecases.js";
-import { runCli } from "../../cli/src/index.js";
+import { main, runCli } from "../../cli/src/index.js";
 
 const world = () => {
   const root = mkdtempSync(join(tmpdir(), "rd-"));
@@ -375,5 +375,22 @@ describe("D-357: repair advice and a project config linked outside the project",
     }
     const out = text(verify(adapters, surface, readRoots(surface), "project"));
     expect(out).toContain(`delete the srv entry from ${claude}, then run`);
+  });
+});
+
+describe("OpenCode reads opencode.json and opencode.jsonc together", () => {
+  it("writes no second copy of an entry the sibling file already holds", async () => {
+    const w = world();
+    const dir = join(w.home, ".config", "opencode");
+    mkdirSync(dir, { recursive: true });
+    const [json, jsonc] = [join(dir, "opencode.json"), join(dir, "opencode.jsonc")];
+    writeFileSync(jsonc, "{}\n");
+    const out: string[] = [];
+    const run = (...argv: string[]) => main(argv, { home: w.home, projectRoot: w.project, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    expect(await run("install", w.srv, "--target", "opencode", "--confirm"), out.join("\n")).toBe(EXIT.clean);
+    writeFileSync(json, "{}\n");
+    expect(await run("repair", "srv", "--confirm"), out.join("\n")).toBe(EXIT.needsHuman);
+    expect(out.join("\n")).toContain(`${jsonc} already holds a server named srv`);
+    expect(readFileSync(json, "utf8")).toBe("{}\n");
   });
 });

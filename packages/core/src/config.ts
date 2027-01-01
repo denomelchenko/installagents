@@ -225,6 +225,15 @@ function assertFlat(doc: Record<string, unknown>, site: ConfigSite, name: string
   }
 }
 
+/** OpenCode reads `.json` and `.jsonc` together, so a second entry of one name would outlive its removal. */
+function assertNoSibling(site: ConfigSite, name: string): void {
+  if (site.format !== "jsonc") return;
+  const sibling = site.file.endsWith("c") ? site.file.slice(0, -1) : `${site.file}c`;
+  let entries: Record<string, unknown>;
+  try { entries = readConfigEntries({ ...site, file: sibling }, true); } catch { return; }
+  if (Object.hasOwn(entries, name)) throw new ConfigError(`refused: ${sibling} already holds a server named ${name}; keep one of ${site.file} and ${sibling}, then run the command again`);
+}
+
 function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string, unknown> {
   if (!Object.hasOwn(doc, site.key)) return {};
   const table = doc[site.key];
@@ -544,6 +553,7 @@ export function renderConfigWrite(site: ConfigSite, name: string, value: Record<
     throw new ConfigError(Object.hasOwn(want, "absent") ? `refused: ${site.file} already holds ${name}` : `refused: ${site.file} holds a different ${name} than expected`);
   }
   assertFlat(doc, site, name);
+  assertNoSibling(site, name);
   const mode = before === null ? 0o600 : modeOf(site.file);
   // An entry that already holds this value is not rewritten: its formatting is the person's.
   const next = before !== null && Object.hasOwn(table, name) && sameJson(table[name], value) ? before
