@@ -160,7 +160,8 @@ Seven harnesses are supported today:
 | `windsurf-devin` | `~/.config/devin/skills` | `.devin/skills` | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json` |
 | `openhands` | `~/.agents/skills` | `.agents/skills` | none |
 
-OpenCode reads `opencode.jsonc` too: the hub uses it when no `opencode.json` is beside it. It also
+OpenCode reads `opencode.jsonc` too: the hub writes it when no `opencode.json` is beside it, and
+with both present keeps to the one its servers are recorded in. It also
 documents an `mcp.servers` shape; `list` reads the servers there, and no verb edits such a file.
 
 A config that is a symlink, as a dotfile manager makes it, is read by `list`, `verify` and `doctor`.
