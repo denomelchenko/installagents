@@ -275,6 +275,13 @@ describe("components", () => {
     }
   });
 
+  it("says no artifacts match only when a filter is applied, not for a page past the end", () => {
+    const past = catalogPage([], { mode: "served", total: 1, filters: {} });
+    expect(past).not.toContain("match these filters");
+    expect(past).toContain("This page holds no artifacts.");
+    expect(catalogPage([], { mode: "served", total: 1, filters: { applied: [{ label: "Name", value: "x" }] } })).toContain("No artifacts match these filters.");
+  });
+
   it("links an artifact's alternate document where asked", () => {
     const html = shell({ depth: "child", alternate: "demo.json" });
     expect(html).toContain('<link rel="alternate" type="application/ld+json" href="demo.json">');

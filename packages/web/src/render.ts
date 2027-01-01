@@ -268,15 +268,17 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
   if (!sorted.length) {
     // A filter that matched nothing is a different page from a catalog that holds nothing: the
     // second offers an install command, the first must not — and it needs a way back.
-    // "Nothing to show" is not the same as "nothing exists": a filter that matched nothing, or a
-    // page offset past the end of a non-empty match set, both land here with `total > 0`.
-    const filtered = (filters.applied?.length ?? 0) > 0 || total > 0;
-    const empty = filtered
+    // "Nothing to show" is not the same as "nothing exists": a page offset past the end of a non-empty
+    // match set lands here with `total > 0` and no filter, and gets its own sentence.
+    const firstPage = mode === "served" ? "/catalog.html" : href("root", "catalog.html");
+    const empty = (filters.applied?.length ?? 0) > 0
       ? emptyState({
           sentence: "No artifacts match these filters.",
           support: "Clear a filter or widen the search.",
-          link: { href: mode === "served" ? "/catalog.html" : href("root", "catalog.html"), label: "Show every artifact" },
+          link: { href: firstPage, label: "Show every artifact" },
         })
+      : total > 0
+        ? emptyState({ sentence: "This page holds no artifacts.", link: { href: firstPage, label: "Show the first page" } })
       : mode === "served"
         ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this:", command: installCommand(COMMANDS.exampleTargets) })
         : emptyState({
