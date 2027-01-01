@@ -4508,3 +4508,15 @@ describe("a project whose .installagents links to ~/.installagents takes no proj
     expect(existsSync(opencodeDest)).toBe(false);
   });
 });
+
+// D-364: HOME is resolved once at the entry, so a relative HOME installs the same as an absolute one.
+describe("entry points resolve a relative HOME (D-364)", () => {
+  it("installs into a relative HOME after approval", async () => {
+    const w = world();
+    const relativeHome = relative(process.cwd(), w.home);
+    expect(relativeHome.startsWith("/")).toBe(false);
+    expect(await main(["install", w.skill, "--target", "codex", "--confirm"], { ...deps(w), home: relativeHome })).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain("is outside the user root");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+});

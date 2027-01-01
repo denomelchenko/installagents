@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -449,5 +449,24 @@ describe("mcp stdio cancellation", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(existsSync(installed)).toBe(false);
     await transport.close();
+  });
+});
+
+describe("mcp entry resolves a relative HOME (D-364)", () => {
+  it("installs into a relative HOME after approval", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const { approveOs } = approvals();
+    const server = createMcpServer({ home: relative(process.cwd(), home), projectRoot, approveOs });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
+    await client.close();
+    expect(install.isError).toBeFalsy();
+    expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(true);
   });
 });

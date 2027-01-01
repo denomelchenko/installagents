@@ -727,7 +727,9 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     return EXIT.needsHuman;
   }
   try {
-    return await runCli(argv, deps);
+    // D-364: a relative HOME joins relative targets that the user root check cannot match, so it is resolved here, once.
+    // An unset HOME stays empty and refuses as before; resolve("") would name the current directory.
+    return await runCli(argv, { ...deps, home: deps.home && resolve(deps.home) });
   } catch (error) {
     if (!named(error)) throw error;
     deps.out(error.message);

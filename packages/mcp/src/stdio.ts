@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { resolve } from "node:path";
 import { z } from "zod";
 import { createHubTools, TOOLS } from "./tools.js";
 import type { OsApprover } from "../../core/src/approval.js";
@@ -33,7 +34,9 @@ const ANNOTATIONS = {
 
 /** One server, nine tools, stdio transport. Logic lives in tools.ts (tested). */
 export function createMcpServer(deps: McpDeps, clientGone: AbortSignal = new AbortController().signal): McpServer {
-  const hub = createHubTools(deps);
+  // D-364: a relative HOME joins relative targets that the user root check cannot match, so it is resolved here, once.
+  // An unset HOME stays empty: resolve("") would name the current directory.
+  const hub = createHubTools({ ...deps, home: deps.home && resolve(deps.home) });
   const server = new McpServer({ name: "installagents", version: "0.1.0" });
   for (const tool of TOOLS) {
     const inputSchema = z.object(SCHEMAS[tool.name]).strict();
