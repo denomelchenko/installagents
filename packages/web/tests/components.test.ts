@@ -282,6 +282,8 @@ describe("components", () => {
     const filtered = { applied: [{ label: "Name", value: "x" }] };
     expect(catalogPage([], { mode: "served", total: 0, filters: filtered })).toContain("No artifacts match these filters.");
     expect(catalogPage([], { mode: "served", total: 1, filters: filtered })).toContain("This page holds no artifacts.");
+    // The link leaves the filters behind, so its label must not promise the first page of this search.
+    expect(catalogPage([], { mode: "served", total: 1, filters: filtered })).toContain("Show every artifact");
   });
 
   it("prints --project in the install command of a project-scope artifact page only", () => {

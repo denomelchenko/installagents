@@ -278,7 +278,7 @@ ${mode === "served" ? filterForm(filters, AXIS_OPTIONS) : `<p class="caption">Se
           link: { href: firstPage, label: "Show every artifact" },
         })
       : total > 0
-        ? emptyState({ sentence: "This page holds no artifacts.", link: { href: firstPage, label: "Show the first page" } })
+        ? emptyState({ sentence: "This page holds no artifacts.", link: { href: firstPage, label: filters.applied?.length ? "Show every artifact" : "Show the first page" } })
       : mode === "served"
         ? emptyState({ sentence: "This catalog holds no artifacts yet.", support: "To add one, run this:", command: installCommand(COMMANDS.exampleTargets) })
         : emptyState({
