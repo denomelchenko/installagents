@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
@@ -103,9 +103,12 @@ describe("D-348: a symlinked config", () => {
     linked(join(w.home, ".claude.json"), join(w.root, "dotfiles"));
     for (const verb of [list, verify, diagnose]) expect(verb(adapters, surface, readRoots(surface), "all").code).toBe(EXIT.clean);
     expect(text(list(adapters, surface, readRoots(surface), "all"))).toContain("srv");
-    const before = readFileSync(join(w.root, "dotfiles", "linked.json"), "utf8");
-    await server(surface, w.srv).catch(() => undefined);
-    expect(readFileSync(join(w.root, "dotfiles", "linked.json"), "utf8")).toBe(before);
+    const config = join(w.home, ".claude.json");
+    const before = readFileSync(config, "utf8");
+    const write = await installServer(adapters, surface, "user", { name: "other", dir: w.srv, server: { command: "node" }, targets: ["claude-code"], approved: true, force: false }).then(text, (error: Error) => error.message);
+    expect(write).toContain("is a symlink");
+    expect(lstatSync(config).isSymbolicLink()).toBe(true);
+    expect(readFileSync(config, "utf8")).toBe(before);
   });
 
   it("still shows a lost entry at home", async () => {
@@ -220,6 +223,7 @@ describe.runIf(folds)("D-365: a case-only rename of an installed directory", () 
     const answer = verify(adapters, surface, readRoots(surface), "user");
     expect(answer.code, text(answer)).toBe(EXIT.clean);
     expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => [r.name, r.origin])).toEqual([["Demo", "hub"]]);
+    expect(diagnose(adapters, surface, readRoots(surface), "user").code).toBe(EXIT.clean);
   });
 });
 
@@ -253,7 +257,7 @@ describe("D-362: remove --project at home after a second repoint", () => {
     rmSync(link);
     symlinkSync(join(w.home, "moved2"), link);
     await run("repair", "alpha", "--confirm", "--project", "--force");
-    if (await run("remove", "alpha", "--confirm", "--project", "--force") === EXIT.clean) return;
+    expect(await run("remove", "alpha", "--confirm", "--project", "--force")).toBe(EXIT.needsHuman);
     expect(out.join("\n")).toContain("remove alpha --confirm --force without --project");
     expect(await run("remove", "alpha", "--confirm", "--force"), out.join("\n")).toBe(EXIT.clean);
   });
@@ -322,5 +326,34 @@ describe("D-374: a project server whose stored manifest is unreadable", () => {
     expect(rows.map((r) => [r.name, r.origin, r.state])).toEqual([["srv", "hub", "unreadable"]]);
     expect(verify(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.needsHuman);
     expect(text(diagnose(adapters, surface, readRoots(surface), "project"))).not.toContain("unclaimed:");
+  });
+});
+
+describe("a project skills directory replaced by a link after the install", () => {
+  it("is one refused row, and doctor advises no removal", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await installArtifact(adapters, surface, "project", { dir: w.skill, name: "alpha", targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const base = join(w.project, ".claude", "skills");
+    renameSync(base, join(w.root, "moved-out"));
+    symlinkSync(join(w.root, "moved-out"), base);
+    const rows = list(adapters, surface, readRoots(surface), "project").data;
+    expect(rows.map((r) => [r.name, r.state])).toEqual([["alpha", "unreadable"]]);
+    expect(text(diagnose(adapters, surface, readRoots(surface), "project"))).not.toContain("stale:");
+  });
+});
+
+describe("a linked project server config", () => {
+  it("is not called unclaimed by doctor when its entry drifted", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await server(surface, w.srv, "project")).code).toBe(EXIT.clean);
+    const file = join(w.project, ".mcp.json");
+    renameSync(file, join(w.project, "real.json"));
+    symlinkSync(join(w.project, "real.json"), file);
+    writeFileSync(file, readFileSync(file, "utf8").replace('"node"', '"mine"'));
+    const out = text(diagnose(adapters, surface, readRoots(surface), "project"));
+    expect(out).toContain("drift: srv @ claude-code");
+    expect(out).not.toContain("unclaimed");
   });
 });

@@ -203,6 +203,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     for (const site of targets.flatMap(sitesOf)) {
       // On a shared root only a claimed entry is the hub's; the same name in another file may be the person's own.
       if (shared && !state.serverClaims?.some((c) => c.name === name && claimedAt(c.siteFile, site.file))) continue;
+      if (leavesRoot(surface, site.file)) continue;
       let config: Record<string, unknown>;
       try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }, true); } catch { continue; }
       if (Object.hasOwn(config, name) && !files.includes(site.file)) files.push(site.file);
@@ -648,6 +649,9 @@ export function diagnose(
     const lock = roots.locks[which];
     for (const record of trustedStates[which]?.records ?? []) {
       if (seen.has(record.target) || staleSeen.has(record.target) || reportedOutside.has(record.target)) continue;
+      // The same directory listed under another case, and a project path the matrix already refused, are not stale.
+      if (rows.some((r) => r.path.toLowerCase() === record.target.toLowerCase() && canonicalPath(r.path) === canonicalPath(record.target))) continue;
+      if (which === "project" && leavesRoot(surface, record.target)) continue;
       const registered = isRegisteredSkillTarget(adapterList, surface, which, record.target);
       if (record.state === "intent") {
         if (!registered) { reportedOutside.add(record.target); note(`untrusted intent: ${record.target} - outside the registered adapter roots; left untouched`); }
@@ -2816,7 +2820,7 @@ function projectServerProven(adapterList: readonly Adapter[], surface: Surface, 
   if (!site) return false;
   let state: ReturnType<typeof readTrustedState>;
   try { state = readTrustedState(surface, scope); } catch { return false; }
-  const claim = state.state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === adapterId && c.artifactDigest === entry.digest && c.siteFile === canonicalPath(site.file));
+  const claim = state.state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === adapterId && c.artifactDigest === entry.digest && claimedAt(c.siteFile, site.file));
   if (!claim) return false;
   try {
     const server = readStoredServer(join(stateRoot(surface, scope), "store"), entry.digest);

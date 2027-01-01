@@ -169,10 +169,12 @@ export function buildMatrix(
   };
   const adaptersById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   // Rows carry the lock's names where it has them, so `verify <name>` still sees the refusal.
+  const refused = new Set<string>();
   const refuse = (adapter: Adapter, path: string, server: boolean): void => {
     const held = [...lockByName.get("project")!.values()].filter((e) => e.targets.includes(adapter.id) && (e.kind === "mcp_server") === server).map((e) => e.name);
     for (const name of held.length ? held : [basename(path)]) {
       if (wanted && !wanted.has(name)) continue;
+      refused.add(`${name}\u0000${adapter.id}`);
       rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: "foreign", scope: "project", reason: `refused: ${path} leads outside the project root`, conformance: adapter.conformance });
     }
   };
@@ -316,6 +318,7 @@ export function buildMatrix(
         // The scope and kind belong to the key: a foreign config entry cannot hide a missing skill,
         // and a name installed in both roots is two rows.
         if (seen.has(`${entry.name}\u0000${harness}\u0000${scope}\u0000${entry.kind ?? ""}`)) continue;
+        if (scope === "project" && refused.has(`${entry.name}\u0000${harness}`)) continue;
         const adapter = adaptersById.get(harness);
         if (!adapter) continue;
         if (scope === "project") {
