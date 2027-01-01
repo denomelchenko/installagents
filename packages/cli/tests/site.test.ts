@@ -551,6 +551,36 @@ describe("site", () => {
     }
   }, 30000);
 
+  // D-358: lock entries from a project state that is missing or unsigned are dropped, and the notice says so.
+  for (const [label, plant] of [
+    ["a missing project state", null],
+    ["an unsigned project state", '{"version":1,"records":[]}'],
+  ] as const) {
+    it(`drops project lock entries under ${label} from the console and the export`, async () => {
+      const deps = await seeded();
+      const forged = "forged-entry";
+      const dir = join(deps.projectRoot, ".installagents");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "lock.json"), JSON.stringify({ version: 1, entries: [{ name: forged, kind: "skill", source: "local", ref: "/tmp/forged", digest: "c".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }] }));
+      if (plant !== null) writeFileSync(join(dir, "state.json"), plant);
+      const { url, close } = await serveSite(deps, 0);
+      try {
+        const catalog = await (await fetch(new URL("/catalog.html", url))).text();
+        expect(catalog).toContain("Project state skipped");
+        expect(catalog).not.toContain(forged);
+        expect((await fetch(new URL(`/a/${forged}.html`, url))).status).toBe(404);
+      } finally {
+        await close();
+      }
+      const out = mkdtempSync(join(tmpdir(), "dist-"));
+      const preview = await previewExport(deps, out, "all");
+      expect(preview.lines.join("\n")).toContain("Project state skipped");
+      await confirmExport(deps, out, "all");
+      expect(readFileSync(join(out, "catalog.html"), "utf8")).not.toContain(forged);
+      expect(existsSync(join(out, "a", `${forged}.html`))).toBe(false);
+    }, 30000);
+  }
+
   // D-369: an untrusted project state skips the project journal on the journal page and the card, with the notice.
   it("skips an untrusted project journal on the journal page and an artifact card, without a 500", async () => {
     const deps = await seeded();

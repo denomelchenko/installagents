@@ -42,15 +42,21 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
   const locks: { user: Lockfile | null; project: Lockfile | null } = { user: null, project: null };
   const lockRead = new Set<Scope>();
   const lockByPath = new Map<string, Lockfile | null>();
+  // One read per physical lock file, shared by every route and notice of this request.
+  const readLockOnce = (which: Scope): Lockfile | null => {
+    const path = join(stateDir(which), "lock.json");
+    const real = realOrSelf(path);
+    if (!lockByPath.has(real)) lockByPath.set(real, readLock(path));
+    return lockByPath.get(real) ?? null;
+  };
   const lockFor = (which: Scope): Lockfile | null => {
     if (!lockRead.has(which)) {
       if (which === "project" && projectLinked) {
         locks[which] = null;
       } else {
-        const path = join(stateDir(which), "lock.json");
-        const real = realOrSelf(path);
-        if (!lockByPath.has(real)) lockByPath.set(real, readLock(path));
-        locks[which] = lockByPath.get(real) ?? null;
+        locks[which] = readLockOnce(which);
+        // D-358: entries a project state cannot vouch for are not shown, as for a linked project.
+        if (which === "project" && projectUnverified(deps, locks[which]) !== null) locks[which] = null;
       }
       lockRead.add(which);
     }
@@ -126,7 +132,7 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
     return trust;
   };
   const installScope = (entry: LockEntry) => installScopeOf(locks.project, entry, resolveAuthIdentity(deps, "user").shared);
-  return { rows, entries, trustFor, installScope };
+  return { rows, entries, trustFor, installScope, projectLock: () => readLockOnce("project") };
 }
 
 /** A displayed or exported scope is trusted only after whole-state authentication; untrusted state contributes no claims. */
@@ -147,16 +153,24 @@ function installScopeOf(lock: Lockfile | null | undefined, entry: LockEntry, sha
   return !shared && lock?.entries.some((e) => e.name === entry.name) ? "project" : "user";
 }
 
+/** Why the project lock cannot be shown, or null. Without a lock or a state file there is nothing to vouch for, and no identity is hashed. */
+function projectUnverified(deps: SiteDeps, lock: Lockfile | null): string | null {
+  if (lock === null && !existsSync(join(deps.projectRoot, ".installagents", "state.json"))) return null;
+  // A shared root has one lock and one state, the user's own: it is not a project claim to verify.
+  if (resolveAuthIdentity(deps, "project").shared) return null;
+  return projectNotVerified(deps, lock);
+}
+
 /** The notice every HTML page and the preview carry when the project state is skipped: a link, or a state that cannot be verified. */
-function projectSkipNotice(deps: SiteDeps): string | null {
+function projectSkipNotice(deps: SiteDeps, readProjectLock: () => Lockfile | null): string | null {
   const link = projectStateLink(deps);
   if (link !== null) return `Project state skipped: ${link} is a link.`;
-  const skipped = `Project state skipped: ${statePath(deps, "project")} is not verified.`;
+  const unverified = (): string => `Project state skipped: ${statePath(deps, "project")} is not verified.`;
   try {
-    return projectNotVerified(deps, readLock(lockPath(deps, "project"))) === null ? null : skipped;
+    return projectUnverified(deps, readProjectLock()) === null ? null : unverified();
   } catch (error) {
     // An unreadable project lock is unverified too; the page must not fail for it (D-369).
-    if (error instanceof LockError) return skipped;
+    if (error instanceof LockError) return unverified();
     throw error;
   }
 }
@@ -706,7 +720,9 @@ async function captureProject(deps: SiteDeps, scope: ExportScope, includeJournal
       if (!(error instanceof UntrustedProjectStateError)) throw error;
       snapshot = { lock: readLock(join(root, "lock.json")), state: null, authenticated: false };
     }
-    const events = includeJournal ? readJournalUnlocked(deps, "project").events : undefined;
+    // D-358: a lock or journal the project state cannot vouch for is not exported.
+    if (projectUnverified(deps, snapshot.lock) !== null) snapshot = { lock: null, state: null, authenticated: false };
+    const events = includeJournal && snapshot.authenticated ? readJournalUnlocked(deps, "project").events : undefined;
     return { events, snapshot, recovered };
   }, { waitMs, scope: "project" });
 }
@@ -749,7 +765,7 @@ export async function previewExport(
     const built = makePreview(deps, outDir, scope, { includeJournal }, project.events, userEvents, project.snapshot, userSnap).preview;
     preview = project.recovered || userRecovered ? { info: built.info, lines: [RECOVERED_NOTE, ...built.lines] } : built;
   });
-  const skipNote = scope === "user" ? null : projectSkipNotice(deps);
+  const skipNote = scope === "user" ? null : projectSkipNotice(deps, () => readLock(join(deps.projectRoot, ".installagents", "lock.json")));
   if (skipNote !== null) preview = { info: preview!.info, lines: [...preview!.lines, skipNote] };
   return preview!;
 }
@@ -1262,13 +1278,12 @@ function catalogRequest(entries: LockEntry[], trustFor: (entry: LockEntry) => Tr
 }
 
 /** The newest events merged across the requested trails; duplicate physical roots are read once. */
-async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number): Promise<JournalSnapshot> {
+async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number, readProjectLock: () => Lockfile | null): Promise<JournalSnapshot> {
   const shared = resolveAuthIdentity(deps, "user").shared;
-  const linked = projectStateLink(deps) !== null;
   const roots: Scope[] = shared ? ["user"] : scope === "all" ? ["user", "project"] : [scope];
   const snapshots: JournalSnapshot[] = [];
   for (const which of roots) {
-    if (which === "project" && linked) continue;
+    if (which === "project" && projectSkipNotice(deps, readProjectLock) !== null) continue;
     try {
       snapshots.push(await snapshotJournal(deps, which, { limit }));
     } catch (error) {
@@ -1281,10 +1296,9 @@ async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number)
 }
 
 /** One request, one page. The caller turns a thrown error into the failure document. */
-async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
+async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all", session: ReturnType<typeof siteSession>): Promise<Response> {
   const path = url.pathname;
   if (path === "/404.html") return { status: 200, type: HTML, body: notFoundPage("served") };
-  const session = siteSession(deps, scope);
 
   if (path === "/llms.txt") return { status: 200, type: TEXT, body: llmsTxt(session.entries()) };
   if (path === "/catalog.json") return { status: 200, type: DATA, body: catalogJson(session.entries()) };
@@ -1297,7 +1311,7 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
     // would name the wrong cause in the one sentence this route exists to get right.
     let snapshot: JournalSnapshot;
     try {
-      snapshot = await collectJournal(deps, scope, 100);
+      snapshot = await collectJournal(deps, scope, 100, session.projectLock);
     } catch (error) {
       if (!(error instanceof JournalError)) throw error;
       return { status: 500, type: HTML, body: stateErrorPage("the hub could not read its journal", "served") };
@@ -1320,7 +1334,7 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
     const own = session.rows(new Set([entry.name]));
     let events: JournalEvent[] = [];
     let journalUnreadable = false;
-    try { events = (await collectJournal(deps, scope, Infinity)).events; } catch (error) { if (!(error instanceof JournalError)) throw error; journalUnreadable = true; }
+    try { events = (await collectJournal(deps, scope, Infinity, session.projectLock)).events; } catch (error) { if (!(error instanceof JournalError)) throw error; journalUnreadable = true; }
     return { status: 200, type: HTML, body: artifactPage(entry, session.trustFor(entry), { mode: "served", rows: own, events, journalUnreadable, installScope: session.installScope(entry) }) };
   }
 
@@ -1356,9 +1370,12 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
 
 /** A linked project state is skipped by every route; an HTML page names the link once. */
 async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
-  const response = await respondRoutes(deps, url, scope);
-  const notice = scope === "user" ? null : projectSkipNotice(deps);
-  if (notice === null || response.type !== HTML) return response;
+  const session = siteSession(deps, scope);
+  const response = await respondRoutes(deps, url, scope, session);
+  // Only a page that shows project data names the skip; a 404 reads no project state (the route-scoped reads).
+  const shows = response.status === 200 && response.type === HTML && url.pathname !== "/404.html";
+  const notice = scope === "user" || !shows ? null : projectSkipNotice(deps, session.projectLock);
+  if (notice === null) return response;
   return { ...response, body: withNotice(response.body, notice) };
 }
 
