@@ -59,7 +59,7 @@ export interface OsApprovalOptions {
 
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_TEXT = 1800;
-const MAX_LAUNCH = 1000; // summary (500), scope and digest must still fit under MAX_TEXT
+export const MAX_LAUNCH = 1000; // summary (500), scope and digest must still fit under MAX_TEXT
 const MAX_NAME = 40;
 const SOURCE_WIDTHS = [Infinity, 300, 120]; // a source is clipped only when the essential lines do not fit whole
 // A per-scope destinations line only repeats the combined one, so it is not essential.

@@ -4778,6 +4778,21 @@ describe("approval in the terminal", () => {
     expect(w.lines.join("\n")).toContain(String.raw`a\u001b[2Kb`);
   });
 
+  it("turns the terminal off past a damaged lock", async () => {
+    const w = world();
+    await enable(w);
+    writeFileSync(join(w.home, ".installagents", "lock.json"), "{");
+    expect(await runCli(["approvals", "dialog"], deps(w)), w.lines.join(" / ")).toBe(EXIT.clean);
+    expect(w.lines).toEqual(["approvals: dialog"]);
+  });
+
+  it("answers a setting it cannot write with a sentence and exit 5", async () => {
+    const w = world();
+    mkdirSync(settings(w), { recursive: true });
+    expect(await main(["approvals", "dialog"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.at(-1)).toContain("cannot write the setting");
+  });
+
   it("shows the weaker channel in doctor, and a damaged setting", async () => {
     const w = world();
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
@@ -4788,6 +4803,6 @@ describe("approval in the terminal", () => {
     writeFileSync(settings(w), "{");
     w.lines = [];
     expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.at(-1)).toBe("approvals: settings.json cannot be read, so the dialog is used; run installagents approvals dialog to rewrite it");
+    expect(w.lines.at(-1)).toBe("approvals: ~/.installagents/settings.json cannot be read, so the dialog is used; remove it to clear this");
   });
 });

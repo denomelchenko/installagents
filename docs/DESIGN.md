@@ -603,8 +603,8 @@ reader leaves with a command rather than with alarm.
    - The drift row's state word uses `--status-drift` on the page ground and `--status-drift-text`
      where the row sits on `--surface-raised`; the state word is always present, so colour is
      redundant.
-   - Every printed repair or reinstall command that carries `--confirm` asks the native OS approval
-   dialog of section 8.8 when run; a refused dialog exits `5` and applies no new changes.
+   - Every printed repair or reinstall command that carries `--confirm` asks for the approval of
+   section 8.8 when run; a refusal exits `5` and applies no new changes.
 4. **The empty state is a sentence, not an empty table**: when no row is failing, the page renders
    the literal text `No row is failing` at step 1 in `--text-primary`, one supporting line at step -1
    (`This page lists failing rows only; doctor checks the rest.`), the command
@@ -690,7 +690,7 @@ on, not by a flag or a stored grant.
 
 - **Scope.** Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) run
   with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
-  `hub_repair`), requests one native OS approval at action time. The dialog shows a concise action
+  `hub_repair`), requests one approval at action time. The dialog shows a concise action
   summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
   `from`/`to`, `force`, the number of files and executable files a skill write
   puts down, replacements (one line per distinct change, naming every adapter it applies to) and, last,
@@ -723,7 +723,8 @@ on, not by a flag or a stored grant.
   within 120 seconds; there is no fallback to the dialog. A dialog that never opened (no display, or
   `osascript` exit `1`) is reported as unavailable and followed by the command that turns the
   channel on. It is access for a person with no screen, not a boundary: a process that can open a
-  pseudo-terminal can answer it, and one with a shell can write the settings file.
+  pseudo-terminal can answer it, and one with a shell can write the settings file. A launch longer
+  than the dialog's limit is refused there too.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
   digest. `hub_remove`, `hub_repair` and `hub_update` try to recover both roots before they look the name
@@ -770,7 +771,7 @@ on, not by a flag or a stored grant.
   `npm_config_node_options`, `LD_*` or `DYLD_*`, because the dialog names env
   keys only. The check is at intake: `repair` replays a stored record as it is.
 - **Denied cases fail closed.** Cancelled, timed out, unavailable (no graphical dialog or
-  unsupported platform) and failed dialogs all fail closed: the CLI prints one sentence and exits
+  unsupported platform) and failed dialogs all fail closed: the CLI prints the reason and exits
   `5`; MCP returns `needsConfirmation` with the preview, plan and approval reason. A denial
   applies no new changes to installed targets, lock, state or store content and appends no journal
   success event; recovery of an interrupted transaction already on disk, disclosed in the preview,

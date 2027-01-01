@@ -181,7 +181,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    */
   const readLockOrRefuse = (which: Scope): Lockfile | null => {
     // D-368: unlock clears a dead writer lock and reads no entry, so a damaged lock.json must not stop it.
-    if (cmd === "unlock" || (which === "project" && projectStateLink(deps))) return { version: 1, entries: [] };
+    if (cmd === "unlock" || cmd === "approvals" || (which === "project" && projectStateLink(deps))) return { version: 1, entries: [] };
     try {
       return readLock(lockPath(deps, which)) ?? { version: 1, entries: [] };
     } catch (error) {
@@ -465,7 +465,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const answer = diagnose(adapters, deps, { locks, states: { user, project } }, readScope);
         for (const line of answer.lines) deps.out(line);
         const approvals = readApprovalChannel(deps.home);
-        if (approvals.damaged) deps.out("approvals: settings.json cannot be read, so the dialog is used; run installagents approvals dialog to rewrite it");
+        if (approvals.damaged) deps.out("approvals: ~/.installagents/settings.json cannot be read, so the dialog is used; remove it to clear this");
         else if (approvals.channel === "terminal") deps.out("approvals: terminal; a write is approved by typing approve, and installagents approvals dialog restores the window");
         return answer.code;
       } catch (error) {

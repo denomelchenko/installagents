@@ -1,9 +1,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { launchLines, type OsApprovalDecision, type OsApprovalRequest } from "./approval.js";
+import { launchLines, MAX_LAUNCH, type OsApprovalDecision, type OsApprovalRequest } from "./approval.js";
 import { previewSafe } from "./authorise.js";
-import { writePrivateAtomic } from "./store.js";
+import { StoreError, writePrivateAtomic } from "./store.js";
 
 export type ApprovalChannel = "dialog" | "terminal";
 
@@ -23,7 +23,14 @@ export function readApprovalChannel(home: string): { channel: ApprovalChannel; d
 }
 
 export function writeApprovalChannel(home: string, channel: ApprovalChannel): void {
-  writePrivateAtomic(settingsFile(home), `${JSON.stringify({ approvals: channel })}\n`);
+  const path = settingsFile(home);
+  try {
+    writePrivateAtomic(path, `${JSON.stringify({ approvals: channel })}\n`);
+  } catch (error) {
+    // A raw errno would leave the CLI as a stack trace instead of a sentence and exit 5.
+    if (error instanceof StoreError) throw error;
+    throw new StoreError(`cannot write the setting at ${path}: ${(error as Error).message}`);
+  }
 }
 
 export interface TtyStreams {
@@ -36,9 +43,14 @@ export function runTtyApproval(request: OsApprovalRequest, { input, output }: Tt
   if (!input.isTTY || !output.isTTY) {
     return Promise.resolve({ approved: false, reason: "unavailable", detail: "stdin and stdout are not a terminal" });
   }
+  const launch = launchLines(request.launch ?? []);
+  // A longer command scrolls its start off the screen before the prompt is read.
+  if (launch.join("\n").length > MAX_LAUNCH) {
+    return Promise.resolve({ approved: false, reason: "error", detail: "the launch command is too long to check before approving" });
+  }
   const text = [
     request.summary,
-    ...launchLines(request.launch ?? []),
+    ...launch,
     `scope: ${request.scope}`,
     `plan digest: ${request.digest}`,
     ...(request.detail ?? []).map((line) => `  ${line}`),

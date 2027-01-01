@@ -329,7 +329,7 @@ no environment variable bypass. The CLI waits 120 seconds; the MCP server waits 
 (`MCP_APPROVAL_TIMEOUT_MS`), under the 60-second tool timeout Codex documents by default. An MCP
 call the client cancels, or whose input closes, is cancelled: an approval that arrives after that
 applies nothing, and an open dialog is closed. Cancelled, timed out, unavailable (no graphical dialog or unsupported platform) and failed
-dialogs all fail closed: the CLI prints one sentence and exits `5`, MCP records a refusal
+dialogs all fail closed: the CLI prints the reason and exits `5`, MCP records a refusal
 journal entry and returns `needsConfirmation` with the preview, plan and approval reason. A
 denial applies no new changes to installed targets, lock, state or store content and appends no
 journal success event; apart from the disclosed recovery of an interrupted transaction already on
@@ -387,7 +387,7 @@ and you reinstall from the original source with `install --force --confirm` afte
 unowned manual entry, or remove `<name>` by hand from the listed config files. For an MCP server
 entry that is unclaimed or whose signed claim does not match, the hub likewise refuses to touch it
 and tells you to remove the manual config entry and reinstall. Every printed `--confirm` command
-asks the native OS approval dialog when run; a refused dialog exits `5` and applies no new changes.
+asks for approval when run (see "OS approval"); a refusal exits `5` and applies no new changes.
 
 `update` repairs and advances artifacts through the same core as install, from the local source
 recorded in the lock. It takes one scope, updates all materialised targets recorded for the entry
@@ -466,7 +466,7 @@ env_vars = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_CONFIG_HOME",
 
 Codex hands an MCP server only a few environment variables. Without `env_vars` the hub cannot see
 `CLAUDE_CONFIG_DIR`, `CODEX_HOME` or `XDG_CONFIG_HOME` and cannot refuse on them, and on Linux the
-approval dialog has no display to open on, so every write is refused. Add the line by hand after
+approval dialog has no display to open on, so a dialog write is refused. Add the line by hand after
 `codex mcp add`.
 
 Both clients find `installagents-mcp` through their own `PATH`. If a client cannot find it (started
@@ -558,8 +558,8 @@ there is no grant field.
 
 `export --out <dir>` writes a static site; there is no default destination and no inferred
 `./dist`. Without `--confirm` it previews the plan and exits `5`. With `--confirm` it requests
-native OS approval for the previewed plan, rechecks the plan digest under the writer lock, and
-exports only after approval; a changed plan or a refused OS dialog exits `5` and applies no new
+approval for the previewed plan, rechecks the plan digest under the writer lock, and
+exports only after approval; a changed plan or a refusal exits `5` and applies no new
 changes (planning may create hub-private lock or state bookkeeping; no export file is written).
 By default it renders
 `index.html`, `installed.html`, `catalog.html`, `404.html` and one page per artifact under `a/`,

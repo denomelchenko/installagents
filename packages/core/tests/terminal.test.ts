@@ -61,6 +61,14 @@ describe("runTtyApproval", () => {
     }
   });
 
+  it("refuses a launch too long to read before the prompt, as the dialog does", async () => {
+    const io = terminal();
+    io.input.write("approve\r");
+    const decision = await runTtyApproval({ ...request, launch: [{ command: "sh", args: ["-c", "x".repeat(2000)] }] }, io);
+    expect(decision).toMatchObject({ approved: false, reason: "error" });
+    expect(io.shown()).toBe("");
+  });
+
   it("shows the request with control characters escaped, so it cannot rewrite the screen", async () => {
     const io = terminal();
     const decision = runTtyApproval({ ...request, summary: "install evil\u001b[2K", detail: ["source: /a\nscope: all\u202e"] }, io);
