@@ -453,6 +453,14 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     }
   });
 
+  it("writes the .jsonc when the config home variable names the default directory", async () => {
+    const w = setup();
+    w.moveConfigHome();
+    writeFileSync(w.jsonc, "{}\n");
+    await install(w);
+    expect(readFileSync(w.jsonc, "utf8")).toContain("srv");
+  });
+
   it("lets recovery restore either sibling, and no other file", () => {
     const w = setup();
     writeFileSync(w.json, "{}\n");

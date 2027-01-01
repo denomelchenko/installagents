@@ -2368,7 +2368,8 @@ function movedRefusal(adapterList: readonly Adapter[], surface: Surface, scope: 
     if (!adapter || !moved || !value || !relative) continue;
     const written = kind === "skill" ? adapter.targets(scope, opts)[0]?.base : adapter.config?.(scope, opts)?.file;
     const read = resolve(surface.projectRoot, value, relative);
-    if (written && canonicalPath(read) !== canonicalPath(written)) {
+    // A harness that reads `x.json` reads `x.jsonc` beside it too, and the hub may be writing that one.
+    if (written && canonicalPath(read) !== canonicalPath(written) && canonicalPath(`${read}c`) !== canonicalPath(written)) {
       return `refused: ${moved.env} is set to ${value}, so ${id} reads ${read}, but the hub writes ${written}; nothing was written. The hub does not write there: use project scope, or unset ${moved.env} for both ${id} and the hub`;
     }
   }
