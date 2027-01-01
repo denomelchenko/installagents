@@ -162,6 +162,9 @@ export function userNotVerified(surface: Surface): string | null {
  * project state) only a claimed server with an unreadable manifest is named; a state error answers
  * [] because projectNotVerified already names it.
  */
+/** Whether the project rows already read the file a claim names. */
+const claimsProjectSite = (siteFile: string, file: string | undefined): boolean => file !== undefined && claimedAt(siteFile, file);
+
 /** The matrix already names such a path as refused. */
 const leavesRoot = (surface: Surface, path: string): boolean => {
   const top = canonicalPath(surface.projectRoot);
@@ -261,7 +264,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
           }
         }
-        else if (shared && !adapter.config?.("project", opts)?.file.endsWith(basename(site.file))) {
+        else if (shared && !claimsProjectSite(claim.siteFile, adapter.config?.("project", opts)?.file)) {
           // At home this claim sits in a user-site file the project rows never read (D-347).
           const live = readConfigEntries(site, true);
           if (!Object.hasOwn(live, entry.name)) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the config entry is missing; run ${reinstall}`);

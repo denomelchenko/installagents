@@ -47,6 +47,15 @@ describe("D-347: a user-site server entry at home", () => {
     for (const answer of read(surface)) expect(answer.code, text(answer)).toBe(EXIT.clean);
   });
 
+  it.each(["opencode", "windsurf-devin"])("is reported for %s, whose two files share a name", async (id) => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await installServer(adapters, surface, "user", { name: "srv", dir: w.srv, server: { command: "node" }, targets: [id], approved: true, force: false })).code).toBe(EXIT.clean);
+    const file = adapters.find((a) => a.id === id)!.config!("user", surface)!.file;
+    writeFileSync(file, "{}\n");
+    for (const answer of read(surface)) expect(text(answer)).toContain(`srv at ${file} - the config entry is missing`);
+  });
+
   it("is reported when it was edited", async () => {
     const w = world();
     const surface = { home: w.home, projectRoot: w.home };
