@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { adapters } from "../../adapters/src/registry.js";
+import { EXIT } from "../src/exit.js";
+import { diagnose, installArtifact, installServer, list, readRoots, verify } from "../src/usecases.js";
+import { runCli } from "../../cli/src/index.js";
+
+const world = () => {
+  const root = mkdtempSync(join(tmpdir(), "rd-"));
+  const home = join(root, "home");
+  const project = join(root, "project");
+  const srv = join(root, "srv");
+  const skill = join(root, "skill");
+  for (const dir of [home, project, srv, skill]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(srv, "manifest.json"), JSON.stringify({ kind: "mcp_server", name: "srv", source: { kind: "local", ref: srv }, digest: "a".repeat(64), server: { command: "node" } }));
+  writeFileSync(join(skill, "SKILL.md"), "# demo");
+  return { root, home, project, srv, skill };
+};
+type Surface = { home: string; projectRoot: string };
+const server = (surface: Surface, dir: string, scope: "user" | "project" = "user") =>
+  installServer(adapters, surface, scope, { name: "srv", dir, server: { command: "node" }, targets: ["claude-code"], approved: true, force: false });
+const text = (answer: { lines: string[] }) => answer.lines.join("\n");
+
+describe("D-347: a user-site server entry at home", () => {
+  const verbs = [verify, diagnose] as const;
+  const read = (surface: Surface) => verbs.map((verb) => verb(adapters, surface, readRoots(surface), "project"));
+
+  it("is reported by verify --project and doctor --project when it is gone, and the printed command restores it", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    const claude = join(w.home, ".claude.json");
+    writeFileSync(claude, "{}\n");
+    // A hand-written entry of the same name in the other file must not hide the loss.
+    writeFileSync(join(w.home, ".mcp.json"), `${JSON.stringify({ mcpServers: { srv: { command: "mine" } } })}\n`);
+    for (const answer of read(surface)) {
+      expect([EXIT.needsHuman, EXIT.drift], text(answer)).toContain(answer.code);
+      expect(text(answer)).toContain(`srv at ${claude} - the config entry is missing`);
+      expect(text(answer)).not.toContain("ok:");
+      expect(text(answer)).not.toContain("nothing to repair");
+    }
+    rmSync(join(w.home, ".mcp.json"));
+    const out: string[] = [];
+    expect(await runCli(["install", w.srv, "--name", "srv", "--target", "claude-code", "--confirm"], { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
+    for (const answer of read(surface)) expect(answer.code, text(answer)).toBe(EXIT.clean);
+  });
+
+  it("is reported when it was edited", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    const claude = join(w.home, ".claude.json");
+    writeFileSync(claude, readFileSync(claude, "utf8").replace('"node"', '"other"'));
+    for (const answer of read(surface)) {
+      expect([EXIT.needsHuman, EXIT.drift], text(answer)).toContain(answer.code);
+      expect(text(answer)).toContain(`srv at ${claude} - the config entry does not match the recorded claim`);
+    }
+  });
+});

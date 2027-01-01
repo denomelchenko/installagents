@@ -253,6 +253,12 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
             add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the stored manifest cannot be read; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
           }
         }
+        else if (shared && !adapter.config?.("project", opts)?.file.endsWith(basename(site.file))) {
+          // At home this claim sits in a user-site file the project rows never read (D-347).
+          const live = readConfigEntries(site);
+          if (!Object.hasOwn(live, entry.name)) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the config entry is missing; run ${reinstall}`);
+          else if (valueDigest(live[entry.name]) !== claim.expectedFragmentDigest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the config entry does not match the recorded claim; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
+        }
       } else {
         for (const target of adapter.targets("project", opts)) {
           const dest = join(target.base, entry.name);
