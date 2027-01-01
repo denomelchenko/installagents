@@ -290,3 +290,15 @@ describe("D-353: a file where an installed skill was", () => {
     expect(await runCli(["repair", "alpha", "--confirm", "--force"], { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
   });
 });
+
+describe("D-373: doctor at home with an unreadable stored manifest", () => {
+  it("names the file that holds the entry", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    rmSync(join(w.home, ".installagents", "store", "trees"), { recursive: true, force: true });
+    const answer = diagnose(adapters, surface, readRoots(surface), "project");
+    expect(text(answer)).toContain(join(w.home, ".claude.json"));
+    expect(text(answer)).not.toContain(join(w.home, ".mcp.json"));
+  });
+});

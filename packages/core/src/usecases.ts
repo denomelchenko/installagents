@@ -2768,15 +2768,25 @@ function forceRepairCommand(name: string, scope: Scope): string {
   return `installagents repair ${name} --force --confirm${scope === "project" ? " --project" : ""}`;
 }
 
+/** The files an entry is removed from by hand. At home a claim says which one, so no other file is named. */
+function guidanceFiles(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string[] {
+  const sites = configSites(adapterList, entry, scope, surface).map((site) => site.file);
+  if (canonicalPath(surface.projectRoot) !== canonicalPath(surface.home)) return sites;
+  let claimed: string[] = [];
+  try { claimed = (readTrustedState(surface, scope).state.serverClaims ?? []).filter((c) => c.name === entry.name).map((c) => c.siteFile); }
+  catch { /* an untrusted state vouches for no file */ }
+  return claimed.length ? [...new Set(claimed)] : sites;
+}
+
 /** No expected fragment can be derived, so neither force-repair nor adopting current config is offered. */
 function replayGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
-  const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
+  const files = guidanceFiles(adapterList, entry, scope, surface);
   return `the store cannot replay ${entry.name}; reinstall it from the original source with installagents install --force --confirm${scope === "project" ? " --project" : ""} after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
 }
 
 /** A project config entry without a matching signed claim is never adopted or force-repaired. */
 function unclaimedGuidance(adapterList: readonly Adapter[], entry: LockEntry, scope: Scope, surface: Surface): string {
-  const files = configSites(adapterList, entry, scope, surface).map((site) => site.file);
+  const files = guidanceFiles(adapterList, entry, scope, surface);
   return `the entry is unclaimed or its signed claim does not match; reinstall ${entry.name} from the original source with installagents install --force --confirm${scope === "project" ? " --project" : ""} after removing any unowned manual entry, or manually remove ${entry.name} from ${files.join(", ") || "the config file"}`;
 }
 
