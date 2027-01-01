@@ -725,6 +725,11 @@ on, not by a flag or a stored grant.
   channel on. It is access for a person with no screen, not a boundary: a process that can open a
   pseudo-terminal can answer it, and one with a shell can write the settings file. A launch longer
   than the dialog's limit is refused there too.
+- **MCP with no one to ask.** The server never reads an answer from its own streams. Where the
+  dialog is unavailable, or the terminal channel is on, the refusal carries the command for the
+  person to run, preceded by `approvals terminal` when the channel is off. It is built from the
+  canonical source path and the project root, and is withheld when a value holds a control or bidi
+  character. No command follows a cancel, a timeout or an error.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
   digest. `hub_remove`, `hub_repair` and `hub_update` try to recover both roots before they look the name

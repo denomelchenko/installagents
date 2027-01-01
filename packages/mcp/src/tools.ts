@@ -1,12 +1,13 @@
 import { existsSync, lstatSync, readFileSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { MatrixRow } from "../../core/src/matrix.js";
-import { mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
+import { cliCommand, mergeEntries, readLock, type LockEntry } from "../../core/src/lock.js";
 import { readMeta, type TreeFile } from "../../core/src/store.js";
 import { axesFor, ManifestError, readArtifact, type McpServer, type Metadata } from "../../core/src/manifest.js";
 import { canonicalPath, projectStateLink, stateRoot, type Surface } from "../../core/src/state.js";
 import { canonical, launchEntry, recordedSource, runOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
 import type { Scope } from "../../core/src/adapter.js";
+import { readApprovalChannel } from "../../core/src/terminal.js";
 import { adapters, adapterById } from "../../adapters/src/registry.js";
 import { EXIT, exitFor } from "../../core/src/exit.js";
 import { appendEventLocked, MAX_TARGET_COUNT } from "../../core/src/journal.js";
@@ -34,13 +35,13 @@ export interface TrustAxes {
 export const TOOLS: ToolSpec[] = [
   { name: "hub_search", description: "Call this to look up an installed artifact by name: it searches the installed lock only, not a source catalog. The data array lists matching entries; the lines carry a note about that limit." },
   { name: "hub_inspect", description: "Call this before installing anything: it returns the hub's record of an installed artifact — its lock entry, its four trust axes with evidence, and a row per harness it reached — so you can decide whether it is safe to use. It reads the installed lock only." },
-  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it from an existing local directory into the harness directories named by the required `target` argument and records a lock entry. It writes the user root unless `project` is true, which writes the project root. Every write asks for native OS approval at call time showing the plan digest; there are no persistent grants, and `force` is not accepted." },
-  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record. `targets` names the harnesses to take the artifact back from; without it, every harness the lock names loses its copy. Every affected root is planned first and one native OS approval prompt is asked at call time for the aggregate plan digest; there are no persistent grants, and `force` is not accepted." },
-  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes. Optional targets add harnesses without dropping the recorded ones, in every root that holds the name. Moving roots ask for native OS approval once at call time; there are no persistent grants, and `force` is not accepted." },
+  { name: "hub_install", description: "Call this when you have decided an artifact is needed for the task: it installs it from an existing local directory into the harness directories named by the required `target` argument and records a lock entry. It writes the user root unless `project` is true, which writes the project root. Every write asks for native OS approval at call time showing the plan digest; there are no persistent grants, and `force` is not accepted. Where nobody can answer a dialog, the answer carries the command for the person to run." },
+  { name: "hub_remove", description: "Call this to undo an install you made; it refuses to touch artifacts the hub did not record. `targets` names the harnesses to take the artifact back from; without it, every harness the lock names loses its copy. Every affected root is planned first and one native OS approval prompt is asked at call time for the aggregate plan digest; there are no persistent grants, and `force` is not accepted. Where nobody can answer a dialog, the answer carries the command for the person to run." },
+  { name: "hub_update", description: "Call this when the source of an installed artifact has changed and the user wants the newer bytes. Optional targets add harnesses without dropping the recorded ones, in every root that holds the name. Moving roots ask for native OS approval once at call time; there are no persistent grants, and `force` is not accepted. Where nobody can answer a dialog, the answer carries the command for the person to run." },
   { name: "hub_verify", description: "Call this to check that installed bytes still match the lock: it reports drift and missing files." },
   { name: "hub_list", description: "Call this to see what is installed, in which harness, and whether it is a copy, a symlink, missing or drifted." },
   { name: "hub_doctor", description: "Call this when verify reported drift or missing files: it lists repairs to apply." },
-  { name: "hub_repair", description: "Call this when verify or doctor reported drift or missing files you want put back: it rebuilds the installed copy from the hub's record. Every repair asks for native OS approval at call time showing the plan digest; there are no persistent grants. It refuses a destination holding files the hub never wrote; that replacement needs the CLI --force, and `force` is not accepted by a tool call." },
+  { name: "hub_repair", description: "Call this when verify or doctor reported drift or missing files you want put back: it rebuilds the installed copy from the hub's record. Every repair asks for native OS approval at call time showing the plan digest; there are no persistent grants. It refuses a destination holding files the hub never wrote; that replacement needs the CLI --force, and `force` is not accepted by a tool call. Where nobody can answer a dialog, the answer carries the command for the person to run." },
 ];
 
 type Plan = TransactionPlanInfo & { planDigest: string; recovered?: boolean };
@@ -49,6 +50,7 @@ type Told = { recovered: boolean; unchecked: { scope: Scope; error: string }[] }
 const PLAN_CHANGED = "the plan changed since it was previewed; rerun the command to preview the current plan";
 /** How long the MCP dialog waits. A client may stop waiting at its own timeout (D-206); CLI keeps 120 s. */
 export const MCP_APPROVAL_TIMEOUT_MS = 50_000;
+const TERMINAL_ON = "approval in the terminal is on, so no dialog was asked; no new changes were applied";
 const CANCELLED_LINE = osDeniedLine({ approved: false, reason: "cancelled" });
 
 /** The sentence a cancel between roots answers with: what already changed, and what did not. */
@@ -58,6 +60,7 @@ function cancelledLine(changed: readonly Scope[], pending: readonly Scope[]): st
 
 /** The sentence a refused OS dialog answers with; every reason fails closed and applies no new changes. */
 function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
+  if (decision.detail === TERMINAL_ON) return TERMINAL_ON;
   const sentences: Record<typeof decision.reason, string> = {
     cancelled: "OS approval was cancelled; no new changes were applied",
     timeout: "OS approval timed out; no new changes were applied",
@@ -76,6 +79,8 @@ export function createHubTools(deps: HubDeps) {
   // A client that stopped waiting (its cancel, or its stdin closed) must not get a write: an approval
   // that arrives after the abort is answered as cancelled.
   const askOs = async (request: OsApprovalRequest, signal?: AbortSignal): Promise<OsApprovalDecision> => {
+    // The server has no terminal of its own: stdin carries the protocol, so it never reads an answer.
+    if (readApprovalChannel(deps.home).channel === "terminal") return { approved: false, reason: "unavailable", detail: TERMINAL_ON };
     let verdict: OsApprovalDecision;
     try {
       verdict = await approveOs(request, signal);
@@ -84,6 +89,18 @@ export function createHubTools(deps: HubDeps) {
     }
     return signal?.aborted ? { approved: false, reason: "cancelled" } : verdict;
   };
+  /** A refusal nobody could answer names what the person runs; one they answered names nothing. */
+  const refused = (verdict: Extract<OsApprovalDecision, { approved: false }>, writes: readonly (readonly string[])[]): { data: { commands?: string[] }; lines: string[] } => {
+    const lines = [osDeniedLine(verdict)];
+    if (verdict.reason !== "unavailable") return { data: {}, lines };
+    const calls = verdict.detail === TERMINAL_ON ? writes : [["approvals", "terminal"], ...writes];
+    const commands = calls.map((args) => cliCommand(args, deps.projectRoot));
+    if (!commands.every((command) => command !== null)) {
+      return { data: {}, lines: [...lines, "no command is printed because a value holds a control character; ask the person to run the write from their own terminal"] };
+    }
+    return { data: { commands }, lines: [...lines, "ask the person to run this in their own terminal:", ...commands] };
+  };
+  const inRoot = (scope: Scope): string[] => (scope === "project" ? ["--project"] : []);
   const journalRefusal = (scope: Scope, name: string, targets: readonly string[]): Promise<unknown> =>
     appendEventLocked(surface, scope, { verb: "refusal", name, targets: [...targets] });
   // Only the between-roots cancels use this: an unrecordable refusal must not replace the report of what changed.
@@ -285,14 +302,15 @@ export function createHubTools(deps: HubDeps) {
           await journalRefusal(scope, name, ids);
           // S1.5: keep the launch in the preview, with env values reduced to byte lengths.
           const launch = planned.server ? previewLaunch(planned.server) : {};
+          const manual = refused(verdict, [["install", canonical(resolve(dir)), "--name", name, "--target", ids.join(","), "--confirm", ...inRoot(scope)]]);
           return {
             ok: false,
             exit: EXIT.needsHuman,
             data: {
-              needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason,
+              needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, ...manual.data,
               preview: { path: dir, target: ids.join(","), ...plan, ...launch }, planDigest: plan.planDigest,
             },
-            lines: [...planDecision.lines, osDeniedLine(verdict)],
+            lines: [...planDecision.lines, ...manual.lines],
           };
         }
         // After the person-approved dialog, plan again and bind execution to the exact digest shown.
@@ -366,10 +384,11 @@ export function createHubTools(deps: HubDeps) {
         }, signal);
         if (!verdict.approved) {
           for (const p of planned) await journalRefusal(p.scope, name, p.plan.targets);
+          const manual = refused(verdict, planned.map((p) => ["remove", name, "--confirm", ...(asked ? ["--target", asked.join(",")] : []), ...inRoot(p.scope)]));
           return {
             ok: false, exit: EXIT.needsHuman,
-            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: osScope, preview, planDigest: aggregate },
-            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict)],
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, ...manual.data, name, scope: osScope, preview, planDigest: aggregate },
+            lines: [...planned.flatMap((p) => p.lines), ...manual.lines],
           };
         }
         // Re-plan every root after approval and require every digest to match before executing ANY.
@@ -453,10 +472,11 @@ export function createHubTools(deps: HubDeps) {
         const verdict = await askOs(osRequestForPlan(plan, undefined, recordedSource(target.entry.ref), planDecision.server, true), signal);
         if (!verdict.approved) {
           await journalRefusal(target.scope, name, plan.targets);
+          const manual = refused(verdict, [["repair", name, "--confirm", ...inRoot(target.scope)]]);
           return {
             ok: false, exit: EXIT.needsHuman,
-            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, scope: target.scope, preview: { ...plan }, planDigest: plan.planDigest },
-            lines: [...planDecision.lines, osDeniedLine(verdict)],
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, ...manual.data, name, scope: target.scope, preview: { ...plan }, planDigest: plan.planDigest },
+            lines: [...planDecision.lines, ...manual.lines],
           };
         }
         const fresh = await safe(() => repair(adapters, surface, target.scope, { name, approved: false, force: false, planOnly: true }));
@@ -578,10 +598,12 @@ export function createHubTools(deps: HubDeps) {
         }, signal);
         if (!verdict.approved) {
           for (const m of moving) await journalRefusal(m.scope, name, m.plan.targets);
+          const manual = refused(verdict, moving.map((m) => ["update", name, "--confirm", ...inRoot(m.scope)]));
           return {
             ok: false, exit: EXIT.needsHuman,
-            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, name, from, to, scope: osScope, preview, planDigest: aggregate },
-            lines: [...planned.flatMap((p) => p.lines), osDeniedLine(verdict)],
+            data: { needsConfirmation: true, reason: "not-confirmed", approval: verdict.reason, ...manual.data, name, from, to, scope: osScope, preview, planDigest: aggregate },
+            lines: [...planned.flatMap((p) => p.lines), ...manual.lines,
+              ...(manual.data.commands && requested !== undefined ? ["the command adds no harness; call hub_install with the source and the new target for its command"] : [])],
           };
         }
         // Re-plan every found root after approval, including ones reported unchanged, so a success

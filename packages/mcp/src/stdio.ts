@@ -10,7 +10,8 @@ export interface McpDeps { home: string; projectRoot: string; env?: Readonly<Rec
 /**
  * The declared shape of every tool: which fields a caller must send, and whether the tool writes.
  * A client reads both from `tools/list`, so neither may be implied by a description (finding 11).
- * No schema accepts an approval, confirm or force flag: only the native OS dialog authorises a write.
+ * No schema accepts an approval, confirm or force flag: a write is authorised outside the protocol,
+ * by the native OS dialog or by the person running the command the refusal names.
  */
 const SCHEMAS = {
   hub_search: { query: z.string() },

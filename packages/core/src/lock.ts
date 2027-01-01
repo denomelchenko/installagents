@@ -6,6 +6,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { previewSafe } from "./authorise.js";
 import { assertNoLink, privateDir, privateFile, writeAtomic } from "./store.js";
 import type { Scope } from "./adapter.js";
 import type { Kind } from "./manifest.js";
@@ -226,6 +227,12 @@ export class UnlockError extends LockError {
 /** The CLI built beside this module: the same three levels up from `src/` and from `dist/`. */
 const CLI_BIN = fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url));
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
+
+/** A CLI call for a person to paste, or null when a value would not survive the screen it is read on. */
+export function cliCommand(args: readonly string[], cwd: string): string | null {
+  if ([cwd, ...args].some((value) => previewSafe(value) !== value)) return null;
+  return `cd ${shellQuote(cwd)} && node ${shellQuote(CLI_BIN)} ${args.map(shellQuote).join(" ")}`;
+}
 
 /** The command a person pastes into a shell to clear a dead owner of this scope's lock. */
 export function unlockCommand(lockFile: string, scope: Scope = "user"): string {

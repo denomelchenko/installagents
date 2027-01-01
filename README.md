@@ -353,7 +353,8 @@ dialog to open. Turn on approval in the terminal there:
 installagents approvals terminal
 ```
 
-With it on, a CLI write run with `--confirm` prints the request and waits up to 120 seconds for the
+Over MCP the server never reads an answer: where no dialog opens, or this is on, the refusal
+carries the command for the person to run in their own terminal. With it on, a CLI write run with `--confirm` prints the request and waits up to 120 seconds for the
 word `approve`. Enter, any other answer, Ctrl-C, Ctrl-D and the timeout all cancel. Standard input
 and output must both be a terminal, so a pipe or a redirect is refused.
 `installagents approvals dialog` turns it off, `installagents approvals` prints the current choice,
