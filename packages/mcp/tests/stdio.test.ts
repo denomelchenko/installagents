@@ -470,3 +470,25 @@ describe("mcp entry resolves a relative HOME (D-364)", () => {
     expect(existsSync(join(home, ".agents", "skills", basename(skill), "SKILL.md"))).toBe(true);
   });
 });
+
+// D-377: a blank token inside target is refused like an unknown harness, as the README states.
+describe("mcp hub_install refuses a blank token in target (D-377)", () => {
+  it("refuses codex,,cursor and installs nothing", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const { approveOs, requests } = approvals();
+    const server = createMcpServer({ home, projectRoot, approveOs });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    const client = new Client({ name: "test-client", version: "0.0.0" });
+    await client.connect(clientTransport);
+    const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex,,cursor" } });
+    await client.close();
+    expect(install.isError).toBe(true);
+    expect(JSON.stringify(install)).toContain("unknown harness: ");
+    expect(requests).toHaveLength(0);
+    expect(existsSync(join(home, ".agents", "skills", basename(skill)))).toBe(false);
+  });
+});

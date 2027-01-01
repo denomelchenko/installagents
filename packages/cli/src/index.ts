@@ -282,7 +282,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const name = flag("--name") ?? (basename(resolve(dir)) || "artifact");
       if (refused(() => assertArtifactName(name, flag("--name") === undefined ? "install (the name comes from the directory: pass --name)" : "install"))) return EXIT.needsHuman;
       // S1.12: a write names the harness it lands in. A default would write into one nobody named.
-      const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+      // D-377: a blank token inside a list reaches the unknown-harness refusal; a wholly blank list stays "requires --target".
+      const parts = (flag("--target") ?? "").split(",").map((s) => s.trim());
+      const targets = parts.every((s) => !s) ? [] : parts;
       if (!targets.length) {
         deps.out(`install requires --target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`);
         return EXIT.needsHuman;

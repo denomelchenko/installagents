@@ -4570,3 +4570,20 @@ describe("unlock with a damaged lock.json (D-368)", () => {
     expect(readFileSync(writer, "utf8")).toBe(String(process.pid));
   });
 });
+
+// D-377: a blank token inside a target list is refused like an unknown harness; a wholly blank list keeps its refusal.
+describe("install refuses a blank token in --target (D-377)", () => {
+  it("refuses codex,,cursor and installs nothing", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex,,cursor", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("unknown harness: ");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+    expect(existsSync(join(w.home, ".cursor", "skills", w.name))).toBe(false);
+  });
+
+  it("keeps the refusal of a wholly blank list", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", ",", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("install requires --target");
+  });
+});

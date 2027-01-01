@@ -217,7 +217,8 @@ export function createHubTools(deps: HubDeps) {
         // D-136: a file (or a missing path) answers the CLI's sentence, not an ENOTDIR from the tree read.
         if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return { ok: false, exit: EXIT.needsHuman, data: { error: "install requires an existing directory" }, lines: ["install requires an existing directory"] };
         const targets = typeof args["target"] === "string" ? args["target"] : "";
-        const ids = [...new Set(targets.split(",").map((s) => s.trim()).filter(Boolean))];  // D-146: one harness once, in preview, journal and success alike
+        const parts = targets.split(",").map((s) => s.trim());  // D-377: a blank token is refused as an unknown harness, not dropped
+        const ids = parts.every((s) => !s) ? [] : [...new Set(parts)];  // D-146: one harness once, in preview, journal and success alike
         // S1.12: the caller names the harness; a default would write into one nobody named.
         if (!ids.length) {
           const error = `hub_install requires target: the harnesses this hub knows are ${adapters.map((a) => a.id).join(", ")}`;
