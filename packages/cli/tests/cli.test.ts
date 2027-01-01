@@ -2423,7 +2423,8 @@ describe("OS approval", () => {
       expect(code, outcome.name).toBe(EXIT.needsHuman);
       const out = w.lines.join("\n");
       expect(out, outcome.name).toContain(`plan: install skill ${w.name} in user`);
-      expect(w.lines.at(-1), outcome.name).toBe(outcome.line);
+      // Only a dialog that never opened is followed by the way to approve without one.
+      expect(w.lines.at(outcome.name === "unavailable" ? -2 : -1), outcome.name).toBe(outcome.line);
       expect(asked, outcome.name).toBe(1);
       expect(existsSync(join(w.home, ".installagents")), outcome.name).toBe(false);
       expect(existsSync(join(w.home, ".agents")), outcome.name).toBe(false);
@@ -2470,7 +2471,7 @@ describe("OS approval", () => {
       const code = await runCli(["install", w.skill, "--target", "codex", "--confirm"], { home: w.home, projectRoot: w.projectRoot, out: (line: string) => w.lines.push(line) });
       expect(code).toBe(EXIT.needsHuman);
       expect(w.lines.join("\n")).toContain(`plan: install skill ${w.name} in user`);
-      expect(w.lines.at(-1)).toBe(sentence.unavailable);
+      expect(w.lines.at(-2)).toBe(sentence.unavailable);
     } finally {
       Object.defineProperty(process, "platform", original);
       for (const [name, value] of saved) {
@@ -4659,5 +4660,134 @@ describe("prune reachability is per store (D-354)", () => {
     expect(await runCli(["prune", "--confirm"], shared)).toBe(EXIT.clean);
     expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
     expect(storeFiles(w.home)).toEqual(before);
+  });
+});
+
+describe("approval in the terminal", () => {
+  type Answer = OsApprovalDecision | ((request: OsApprovalRequest) => OsApprovalDecision);
+  const yes: OsApprovalDecision = { approved: true };
+  const no = (reason: "cancelled" | "timeout" | "unavailable" | "error"): OsApprovalDecision => ({ approved: false, reason });
+  function surface(w: World, os: Answer, tty: Answer) {
+    const asked = { os: 0, tty: 0 };
+    const ask = (which: "os" | "tty", answer: Answer) => async (request: OsApprovalRequest) => {
+      asked[which]++;
+      return typeof answer === "function" ? answer(request) : answer;
+    };
+    return { asked, deps: { ...deps(w), approveOs: ask("os", os), approveTerminal: ask("tty", tty) } };
+  }
+  const settings = (w: World) => join(w.home, ".installagents", "settings.json");
+  const enable = async (w: World) => {
+    expect(await runCli(["approvals", "terminal"], surface(w, yes, no("error")).deps)).toBe(EXIT.clean);
+    w.lines = [];
+  };
+
+  it("is off by default and is turned on by the dialog where one opens", async () => {
+    const w = world();
+    expect(await runCli(["approvals"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines).toEqual(["approvals: dialog"]);
+    const s = surface(w, yes, no("error"));
+    expect(await runCli(["approvals", "terminal"], s.deps)).toBe(EXIT.clean);
+    expect(s.asked).toEqual({ os: 1, tty: 0 });
+    w.lines = [];
+    expect(await runCli(["approvals"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines).toEqual(["approvals: terminal"]);
+  });
+
+  it("asks in the terminal to turn it on only where no dialog opens", async () => {
+    const w = world();
+    const s = surface(w, no("unavailable"), yes);
+    expect(await runCli(["approvals", "terminal"], s.deps)).toBe(EXIT.clean);
+    expect(s.asked).toEqual({ os: 1, tty: 1 });
+    for (const reason of ["cancelled", "timeout", "error"] as const) {
+      const other = world();
+      const refused = surface(other, no(reason), yes);
+      expect(await runCli(["approvals", "terminal"], refused.deps), reason).toBe(EXIT.needsHuman);
+      expect(refused.asked, reason).toEqual({ os: 1, tty: 0 });
+      expect(existsSync(settings(other)), reason).toBe(false);
+    }
+  });
+
+  it("turns back to the dialog without asking, and refuses an unknown channel", async () => {
+    const w = world();
+    await enable(w);
+    const s = surface(w, no("error"), no("error"));
+    expect(await runCli(["approvals", "dialog"], s.deps)).toBe(EXIT.clean);
+    expect(s.asked).toEqual({ os: 0, tty: 0 });
+    w.lines = [];
+    expect(await runCli(["approvals", "none"], s.deps)).toBe(EXIT.needsHuman);
+    expect(w.lines).toEqual(["unknown approval channel: none; the channels are dialog and terminal"]);
+  });
+
+  it("carries install, remove and export through the terminal on a home that held nothing", async () => {
+    const w = world();
+    await enable(w);
+    const s = surface(w, no("error"), yes);
+    const out = join(mkdtempSync(join(tmpdir(), "out-")), "site");
+    for (const argv of [["install", w.skill, "--target", "codex", "--confirm"], ["list"], ["verify"], ["export", "--out", out, "--confirm"], ["remove", w.name, "--confirm"]]) {
+      expect(await runCli(argv, s.deps), `${argv[0]}: ${w.lines.join(" / ")}`).toBe(EXIT.clean);
+    }
+    expect(s.asked).toEqual({ os: 0, tty: 3 });
+  });
+
+  it("writes nothing when the terminal refuses, and names the terminal in the sentence", async () => {
+    const sentences = {
+      cancelled: "terminal approval was cancelled; no new changes were applied",
+      timeout: "terminal approval timed out; no new changes were applied",
+      unavailable: "terminal approval needs stdin and stdout to be a terminal; no new changes were applied",
+      error: "terminal approval failed; no new changes were applied",
+    } as const;
+    for (const reason of Object.keys(sentences) as (keyof typeof sentences)[]) {
+      const w = world();
+      await enable(w);
+      const s = surface(w, yes, no(reason));
+      expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], s.deps), reason).toBe(EXIT.needsHuman);
+      expect(w.lines.at(-1), reason).toBe(sentences[reason]);
+      expect(s.asked, reason).toEqual({ os: 0, tty: 1 });
+      expect(existsSync(join(w.home, ".agents")), reason).toBe(false);
+    }
+  });
+
+  it("refuses a plan that changed while the person was reading it", async () => {
+    const w = world();
+    await enable(w);
+    const s = surface(w, yes, () => { writeFileSync(join(w.skill, "SKILL.md"), "# other"); return yes; });
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], s.deps)).toBe(EXIT.needsHuman);
+    expect(w.lines.at(-1)).toContain("the plan changed since it was previewed");
+    expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
+  });
+
+  it("names the command when no dialog opens", async () => {
+    const w = world();
+    const s = surface(w, no("unavailable"), yes);
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], s.deps)).toBe(EXIT.needsHuman);
+    expect(w.lines.slice(-2)).toEqual([
+      "OS approval is unavailable; no new changes were applied",
+      "to approve in this terminal instead, run: installagents approvals terminal",
+    ]);
+    expect(s.asked).toEqual({ os: 1, tty: 0 });
+  });
+
+  it("escapes control characters in the preview printed above the prompt", async () => {
+    const w = world();
+    await enable(w);
+    const source = join(mkdtempSync(join(tmpdir(), "esc-")), "a\u001b[2Kb");
+    mkdirSync(source);
+    writeFileSync(join(source, "SKILL.md"), "# demo");
+    expect(await runCli(["install", source, "--name", "demo", "--target", "codex", "--confirm"], surface(w, yes, no("cancelled")).deps)).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).not.toContain("\u001b");
+    expect(w.lines.join("\n")).toContain(String.raw`a\u001b[2Kb`);
+  });
+
+  it("shows the weaker channel in doctor, and a damaged setting", async () => {
+    const w = world();
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).not.toContain("approvals:");
+    await enable(w);
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.at(-1)).toBe("approvals: terminal; a write is approved by typing approve, and installagents approvals dialog restores the window");
+    writeFileSync(settings(w), "{");
+    w.lines = [];
+    expect(await runCli(["doctor"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.at(-1)).toBe("approvals: settings.json cannot be read, so the dialog is used; run installagents approvals dialog to rewrite it");
   });
 });

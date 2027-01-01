@@ -7,8 +7,9 @@ import { ManifestError, readArtifact, type Kind, type McpServer } from "../../co
 import { ConfigError } from "../../core/src/config.js";
 import { RecordError, lockPath, projectStateLink, readState, readTrustedState, resolveAuthIdentity, statePath, stateRoot, type UserState } from "../../core/src/state.js";
 import { EXIT, NO_HOME, isNamedError } from "../../core/src/exit.js";
-import { askDoor, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
+import { askDoor, previewSafe, refusalLinesFor, writeAllowed, type Allowed, type PreviewDelete, type Refusal } from "../../core/src/authorise.js";
 import { canonical, launchEntry, launchLines, recordedSource, requestOsApproval, type OsApprovalDecision, type OsApprovalRequest, type OsApprover } from "../../core/src/approval.js";
+import { readApprovalChannel, runTtyApproval, writeApprovalChannel, type ApprovalChannel } from "../../core/src/terminal.js";
 import { appendEvent, appendEventLocked, openJournal } from "../../core/src/journal.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { adapters } from "../../adapters/src/registry.js";
@@ -20,6 +21,8 @@ export interface CliDeps {
   out: (line: string) => void;
   /** Test seam: production asks the native OS dialog through requestOsApproval. */
   approveOs?: OsApprover;
+  /** Test seam: production asks on this process's terminal, when the person turned that on. */
+  approveTerminal?: OsApprover;
 }
 export { EXIT } from "../../core/src/exit.js";
 
@@ -31,7 +34,7 @@ function named(error: unknown): error is Error {
   return isNamedError(error);
 }
 
-const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | export --out <dir> [--confirm] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove and repair take one root, so --scope all is refused there";
+const USAGE = "usage: install <dir> --target <ids> [--confirm] [--name <name>] [--show-env] [--force] [--project|--scope user|project] | update <name> [--confirm] [--force] [--project|--scope user|project] | list [--json] [--scope user|project|all] | verify [--scope ...] | remove <name> [--confirm] [--target <ids>] [--force] [--project|--scope user|project] | doctor [--scope ...] | repair <name> [--confirm] [--force] [--project|--scope user|project] | prune [--confirm] [--scope user|project|all] | unlock [--project|--scope project] | approvals [dialog|terminal] | export --out <dir> [--confirm] [--include-journal] [--scope ...] | serve [--port n] [--scope ...] — install, update, remove and repair take one root, so --scope all is refused there";
 
 type Plan = PlanInfo;
 
@@ -53,27 +56,32 @@ function previewPlan(plan: Plan, update?: Decision["update"], canonicalSource?: 
   }
   lines.push(`  summary: ${plan.verb} ${plan.kind} ${plan.name} in ${plan.scope} for ${plan.targets.join(", ") || "no targets"}`);
   lines.push(`  plan digest ${plan.planDigest}`);
-  return lines;
+  // A path can hold an escape sequence, and this is printed above the prompt a person answers.
+  return lines.map(previewSafe);
 }
 
 /** Warnings core gathered before the plan line, followed by the full preview. */
 function planPreview(answer: Decision, canonicalSource?: string): string[] {
   if (!answer.plan) return answer.lines;
   const at = answer.lines.findIndex((line) => line.startsWith("plan: "));
-  return [...(at > 0 ? answer.lines.slice(0, at) : []), ...previewPlan(answer.plan as Plan, answer.update, canonicalSource, answer.server)];
+  return [...(at > 0 ? answer.lines.slice(0, at).map(previewSafe) : []), ...previewPlan(answer.plan as Plan, answer.update, canonicalSource, answer.server)];
 }
 
-/** The sentence a refused OS dialog prints; every reason fails closed with exit 5. */
-function osDeniedLine(decision: Extract<OsApprovalDecision, { approved: false }>): string {
+/** The sentence a refused approval prints; every reason fails closed with exit 5. */
+function deniedLine(channel: ApprovalChannel, decision: Extract<OsApprovalDecision, { approved: false }>): string {
+  const who = channel === "terminal" ? "terminal" : "OS";
   const sentences: Record<typeof decision.reason, string> = {
-    cancelled: "OS approval was cancelled; no new changes were applied",
-    timeout: "OS approval timed out; no new changes were applied",
-    unavailable: "OS approval is unavailable; no new changes were applied",
-    error: "OS approval failed; no new changes were applied",
+    cancelled: `${who} approval was cancelled; no new changes were applied`,
+    timeout: `${who} approval timed out; no new changes were applied`,
+    unavailable: channel === "terminal"
+      ? "terminal approval needs stdin and stdout to be a terminal; no new changes were applied"
+      : "OS approval is unavailable; no new changes were applied",
+    error: `${who} approval failed; no new changes were applied`,
   };
   // An error names its cause, e.g. a launch that does not fit: the person must see why it was refused.
   return decision.reason === "error" && decision.detail ? `${sentences.error}: ${decision.detail}` : sentences[decision.reason];
 }
+const TERMINAL_HINT = "to approve in this terminal instead, run: installagents approvals terminal";
 
 /**
  * Everything the hub records for a scope lives under one directory: the lock that says what was
@@ -198,17 +206,22 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
   const locks = { user: userLock, project: projectLock };
   /** The tail every refusal shares — core's `refusalLinesFor` with this CLI's nothing sentence. */
   const refusalLines = (answer: Refusal, nothing: string): string[] => refusalLinesFor(answer, nothing);
-  /** Ask the native OS dialog once; any refusal prints its sentence and never falls through to a write. */
   const approveOs = deps.approveOs ?? requestOsApproval;
-  const askOs = async (request: OsApprovalRequest): Promise<boolean> => {
-    let decision: OsApprovalDecision;
+  const approveTerminal = deps.approveTerminal ?? ((request: OsApprovalRequest) => runTtyApproval(request, { input: process.stdin, output: process.stdout }));
+  const ask = async (approver: OsApprover, request: OsApprovalRequest): Promise<OsApprovalDecision> => {
     try {
-      decision = await approveOs(request);
+      return await approver(request);
     } catch {
-      decision = { approved: false, reason: "error" };
+      return { approved: false, reason: "error" };
     }
+  };
+  /** Ask once on the channel the person chose; any refusal prints its sentence and never falls through to a write. */
+  const askOs = async (request: OsApprovalRequest): Promise<boolean> => {
+    const { channel } = readApprovalChannel(deps.home);
+    const decision = await ask(channel === "terminal" ? approveTerminal : approveOs, request);
     if (decision.approved) return true;
-    deps.out(osDeniedLine(decision));
+    deps.out(deniedLine(channel, decision));
+    if (channel === "dialog" && decision.reason === "unavailable") deps.out(TERMINAL_HINT);
     return false;
   };
   /** After OS approval, re-plan before core executes; a fresh root stays pure (no key, state root or journal). */
@@ -259,6 +272,32 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       if (link) { deps.out(projectLinkRefusal(link)); return EXIT.needsHuman; }
       const result = unlockWriterLock(lockPath(deps, scope), { scope });
       deps.out(result.cleared ? `cleared the dead writer lock at ${lockFile}.writer` : `no writer lock to clear at ${lockFile}.writer`);
+      return EXIT.clean;
+    }
+    case "approvals": {
+      const bad = parseGuard(new Set(), 1);
+      if (bad) { deps.out(bad); return EXIT.needsHuman; }
+      const wanted = rest[0];
+      const current = readApprovalChannel(deps.home).channel;
+      if (wanted === undefined) { deps.out(`approvals: ${current}`); return EXIT.clean; }
+      if (wanted !== "dialog" && wanted !== "terminal") {
+        deps.out(`unknown approval channel: ${previewSafe(wanted)}; the channels are dialog and terminal`);
+        return EXIT.needsHuman;
+      }
+      // Turning the terminal on asks the dialog first, and the terminal only where no dialog opens.
+      // It slows an agent down and does not stop one: the file is the user's own to write.
+      if (wanted === "terminal" && current !== "terminal") {
+        const request: OsApprovalRequest = { verb: "approvals", name: wanted, scope: "user", digest: "not applicable", summary: "let writes be approved by typing in a terminal instead of this window" };
+        let channel: ApprovalChannel = "dialog";
+        let decision = await ask(approveOs, request);
+        if (!decision.approved && decision.reason === "unavailable") {
+          channel = "terminal";
+          decision = await ask(approveTerminal, request);
+        }
+        if (!decision.approved) { deps.out(deniedLine(channel, decision)); return EXIT.needsHuman; }
+      }
+      writeApprovalChannel(deps.home, wanted);
+      deps.out(`approvals: ${wanted}`);
       return EXIT.clean;
     }
     case "install": {
@@ -425,6 +464,9 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       try {
         const answer = diagnose(adapters, deps, { locks, states: { user, project } }, readScope);
         for (const line of answer.lines) deps.out(line);
+        const approvals = readApprovalChannel(deps.home);
+        if (approvals.damaged) deps.out("approvals: settings.json cannot be read, so the dialog is used; run installagents approvals dialog to rewrite it");
+        else if (approvals.channel === "terminal") deps.out("approvals: terminal; a write is approved by typing approve, and installagents approvals dialog restores the window");
         return answer.code;
       } catch (error) {
         if (!named(error)) throw error;
@@ -580,7 +622,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const plan = preview.plan;
       if (!confirmed && plan.lines.includes(RECOVERED_NOTE)) deps.out(RECOVERED_NOTE);
       if (confirmed) {
-        for (const line of plan.lines) deps.out(line);
+        for (const line of plan.lines) deps.out(previewSafe(line));
         const bytes = plan.files.reduce((sum, f) => sum + f.size, 0);
         const shown = plan.files.slice(0, 20).map((f) => `${f.path} (${f.size} bytes)`);
         if (plan.files.length > shown.length) shown.push(`... ${plan.files.length - shown.length} more files`);
@@ -649,7 +691,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       const site = { home: deps.home, projectRoot: deps.projectRoot };
       try {
         const preview = await previewExport(site, out, readScope, { includeJournal });
-        for (const line of preview.lines) deps.out(line);
+        for (const line of preview.lines) deps.out(previewSafe(line));
         if (!confirmed) return EXIT.needsHuman;
         const info = preview.info;
         const destinations = info.destinations.slice(0, 20);

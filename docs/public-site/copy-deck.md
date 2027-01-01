@@ -494,6 +494,11 @@ for a hub row, while a row the hub did not install keeps its note `ER-18` (DESIG
 | `EX-21` | CLI write, native OS approval timed out | `OS approval timed out; no new changes were applied` | 80 | 50 | 9 |
 | `EX-22` | CLI write, native OS approval unavailable (no graphical dialog or unsupported platform) | `OS approval is unavailable; no new changes were applied` | 80 | 55 | 9 |
 | `EX-23` | CLI write, native OS approval failed | `OS approval failed; no new changes were applied` | 80 | 47 | 8 |
+| `EX-24` | CLI write, no dialog opened, printed after `EX-22` | `to approve in this terminal instead, run: installagents approvals terminal` | 100 | 74 | 10 |
+| `EX-25` | CLI write, terminal approval cancelled | `terminal approval was cancelled; no new changes were applied` | 80 | 60 | 9 |
+| `EX-26` | CLI write, terminal approval timed out | `terminal approval timed out; no new changes were applied` | 80 | 56 | 9 |
+| `EX-27` | CLI write, terminal approval without a terminal | `terminal approval needs stdin and stdout to be a terminal; no new changes were applied` | 100 | 86 | 15 |
+| `EX-28` | CLI write, terminal approval failed | `terminal approval failed; no new changes were applied` | 80 | 53 | 8 |
 | `DR-01` | Doctor CLI, provable user-scope drift or missing row | `run repair {name} --confirm` | 90 | 27 | 4 |
 | `DR-02` | Doctor CLI, unproven user-scope skill drift or missing row | `run repair {name} --confirm --force` | 90 | 35 | 5 |
 | `DR-03` | Doctor CLI, provable project-scope drift or missing row | `run repair {name} --confirm --project` | 90 | 37 | 5 |
@@ -509,17 +514,19 @@ for a hub row, while a row the hub did not install keeps its note `ER-18` (DESIG
 **Export handoff and recovery notes.**
 
 - `installagents export --out <dir>` prints the preview first and exits `5` until `--confirm` is
-  passed. `--confirm` only requests the native OS approval dialog at action time; it never
+  passed. `--confirm` only requests the approval at action time, in the native OS dialog or the
+  terminal where `approvals terminal` is on; it never
   authorizes a write by itself. The dialog shows a concise action summary and the full plan
   digest, and the hub rechecks the digest under the writer lock before exporting. The preview
   lists the plan digest and every file the export will write; a changed plan between preview and
   approval is refused with `EX-09`.
 - Every CLI write run with `--confirm` and every MCP write tool asks for the native OS approval
-  dialog at action time. Planning is recovery-first: an interrupted transaction already on disk
+  dialog at action time; where `approvals terminal` is on, the CLI asks in the terminal instead. Planning is recovery-first: an interrupted transaction already on disk
   is recovered before the prompt and the preview carries a recovery note. Cancelled, timed out,
   unavailable and failed dialogs fail closed. A denial applies no new changes to installed
   targets, lock, state or store content and appends no journal success event. On the CLI a denial
-  exits `5` and prints `EX-20` to `EX-23`; on MCP a denial
+  exits `5` and prints `EX-20` to `EX-23`, or `EX-25` to `EX-28` where `approvals terminal` is on;
+  on MCP a denial
   records only the refusal journal entry (verb `refusal`, artifact name, targets, scope) and
   returns `needsConfirmation` with the preview, plan and approval reason. If the state root is
   fresh, the refusal creates nothing. Planning an export may create hub-private lock or state

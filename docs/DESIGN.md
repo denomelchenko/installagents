@@ -533,8 +533,8 @@ about it.
      printed command uses those bins. On this tree the CLI implements
      `install <dir> --target <ids> [--confirm]` and has no `add` verb, so the spec's criterion 10
      wording (`npx <name> add <artifact>`) is not printed until that verb ships. Divergence D-9
-     records the measurement. `--confirm` only requests the native OS approval dialog of section
-     8.8 at action time; it never authorizes a write by itself, and a refused dialog exits `5` and
+     records the measurement. `--confirm` only requests the approval of section 8.8 at action
+     time; it never authorizes a write by itself, and a refused dialog exits `5` and
      applies no new changes.
 4. **Trust, as four axes** (`h2`): the component of section 9, four elements, in the fixed order
    format, provenance, scanned, signed.
@@ -685,8 +685,8 @@ per committed write, kept beside `state.json` in each root.
 
 ### 8.8 Write approval model
 
-Writes are approved by a native OS dialog at action time, not by a flag, a terminal prompt or a
-stored grant.
+Writes are approved at action time by a native OS dialog, or by a terminal prompt a person turned
+on, not by a flag or a stored grant.
 
 - **Scope.** Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) run
   with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
@@ -713,8 +713,17 @@ stored grant.
   For a harness config file the digest binds the file path and this server's entry before and
   after, not the whole file, and the write goes into a fresh read taken under the writer lock: an
   unrelated change made while the dialog is open is kept, a change to the entry refuses the plan.
-- **CLI.** `--confirm` only requests the dialog. It never authorizes a write by itself, and there
-  is no stdin or TTY `yes` prompt. Without `--confirm` a write prints its preview and exits `5`.
+- **CLI.** `--confirm` only requests the approval. It never authorizes a write by itself. Without
+  `--confirm` a write prints its preview and exits `5`.
+- **Terminal channel.** Off by default. `approvals terminal` stores the choice in
+  `~/.installagents/settings.json`, read from the user root only; a missing or unreadable file means
+  `dialog`. Turning it on asks the dialog, and the terminal only when the dialog is unavailable;
+  turning it off asks nothing. With it on, a CLI write prints the request with control characters
+  escaped and accepts only the word `approve`, on a stdin and a stdout that are both terminals,
+  within 120 seconds; there is no fallback to the dialog. A dialog that never opened (no display, or
+  `osascript` exit `1`) is reported as unavailable and followed by the command that turns the
+  channel on. It is access for a person with no screen, not a boundary: a process that can open a
+  pseudo-terminal can answer it, and one with a shell can write the settings file.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
   digest. `hub_remove`, `hub_repair` and `hub_update` try to recover both roots before they look the name
@@ -1102,8 +1111,8 @@ Not this document, and not this surface, in this revision:
    command must run.
 5. **JavaScript, in any quantity.** Filters, interactive dialogs and live updates belong to the
    served console only if they can be built as form submits; anything else is out of scope for this
-   revision (spec Q11, criterion 6). Approving a write is never an in-page action: it is the native
-   OS dialog of section 8.8, requested by the CLI or an MCP write tool.
+   revision (spec Q11, criterion 6). Approving a write is never an in-page action: it is the approval
+   of section 8.8, asked by the CLI or an MCP write tool.
 6. **The local console's own pages** that are not part of the six named pages of section 8:
    `settings` and the other console pages (spec section 4). They inherit this document's tokens,
    components and rules, but their page map is not specified here.

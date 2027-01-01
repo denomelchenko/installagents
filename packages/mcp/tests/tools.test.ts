@@ -2675,7 +2675,7 @@ describe("Stage 5 documentation matches the implemented contract", () => {
       if (!m) return [];
       return [{ id: m[1]!, cap: Number(m[3]), statedCh: Number(m[4]), statedWd: Number(m[5]), ch: [...m[2]!].length, wd: m[2]!.split(/\s+/).filter(Boolean).length }];
     });
-    expect(rows).toHaveLength(178);
+    expect(rows).toHaveLength(183);
     for (const row of rows) {
       expect(row.statedCh, row.id).toBe(row.ch);
       expect(row.statedWd, row.id).toBe(row.wd);

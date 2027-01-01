@@ -22,7 +22,7 @@ export type ApprovalReason = "cancelled" | "timeout" | "unavailable" | "error";
 export type LaunchEntry = McpServer & { scope?: Scope };
 
 export interface OsApprovalRequest {
-  verb: "install" | "remove" | "repair" | "update" | "prune" | "export";
+  verb: "install" | "remove" | "repair" | "update" | "prune" | "export" | "approvals";
   name: string;
   scope: "user" | "project" | "all";
   digest: string;

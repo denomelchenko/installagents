@@ -85,12 +85,15 @@ installagents export --out /tmp/site --confirm
 installagents serve
 # clear a writer lock only when its holder is confirmed dead
 installagents unlock [--project]
+# approve writes in the terminal, on a machine with no graphical session
+installagents approvals terminal
 ```
 
-`--confirm` never authorizes a write by itself: it asks for the native OS approval dialog at
-action time. Without it, a write prints its preview and exits `5`. Every CLI write run with
-`--confirm`, and every MCP write tool, shows a concise action summary and the full plan digest
-in that dialog and rechecks the digest before touching any target (see "OS approval" below).
+`--confirm` never authorizes a write by itself: it asks for approval at action time, in the native
+OS dialog or, once you turn that on, in the terminal. Without it, a write prints its preview and
+exits `5`. Every CLI write run with `--confirm`, and every MCP write tool, shows a concise action
+summary and the full plan digest in that request and rechecks the digest before touching any
+target (see "OS approval" below).
 
 `--target` takes a comma-separated list of harness ids, or a single one, and names the harnesses the
 write lands in; without it the command refuses and lists the ids it knows. Repeated ids are
@@ -276,8 +279,8 @@ Ownership is per artifact kind:
 ## OS approval
 
 Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and every MCP
-write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one native OS
-approval at action time. The dialog shows a concise action summary and the full plan digest, plus
+write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one approval at
+action time: the native OS dialog, or on the CLI the terminal when that is turned on. The dialog shows a concise action summary and the full plan digest, plus
 bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
 files and executable files a skill write puts down, replacements (one line per distinct change) and,
 last, the first names of both. The dialog is cut at 1800 characters. When it overflows, a long name
@@ -300,8 +303,8 @@ store content: the CLI exits `5` with its plan-changed sentence; MCP records onl
 journal entry when the state root already exists and returns `needsConfirmation` with the new
 preview, plan digest and plan-changed error.
 
-On the CLI, `--confirm` only requests that OS dialog. It never authorizes a write by itself, and
-there is no stdin or TTY `yes` prompt. Without `--confirm` the command prints its preview and
+On the CLI, `--confirm` only requests the approval. It never authorizes a write by itself, and
+there is a terminal prompt only after you turn it on (see "Approval in the terminal"). Without `--confirm` the command prints its preview and
 exits `5`, as before. On MCP, wire arguments never carry `confirmed` or `force`: a write tool
 plans without writing, asks the OS, rechecks the digest, and executes with the approved plan
 digest. `hub_install` asks once. `hub_remove` plans every affected physical root and asks once
@@ -341,9 +344,34 @@ earlier version is inert: it authorizes nothing, is never read as authority, and
 automatically. The journal still reads legacy `grant` and `revoke` events if an existing journal
 holds them, and writes no new ones.
 
+### Approval in the terminal
+
+A machine with no graphical session, such as a server reached over SSH or a container, has no
+dialog to open. Turn on approval in the terminal there:
+
+```bash
+installagents approvals terminal
+```
+
+With it on, a CLI write run with `--confirm` prints the request and waits up to 120 seconds for the
+word `approve`. Enter, any other answer, Ctrl-C, Ctrl-D and the timeout all cancel. Standard input
+and output must both be a terminal, so a pipe or a redirect is refused.
+`installagents approvals dialog` turns it off, `installagents approvals` prints the current choice,
+and `doctor` names it while it is on. The choice is stored in `~/.installagents/settings.json`; a
+project cannot set it, and a file that cannot be read means `dialog`.
+
+Turning it on asks the dialog first and asks in the terminal only where no dialog opens. On a Mac
+reached over SSH the dialog may open on the remote screen and time out. On Linux a stale `DISPLAY`
+reads as a cancel: unset it and run the command again.
+
+This is a way in, not a protection. Anything that can open a pseudo-terminal can type `approve`
+itself, and anything with a shell can write the settings file or hide the display. Leave it off on
+a machine where an agent must not be able to install on its own.
+
 The threat boundary is explicit. OS approval separates the approve or deny decision from the
 CLI/MCP protocol and from agent-supplied arguments, so an agent cannot confirm a write by passing
-a flag or a tool argument. It is not a boundary against arbitrary code already running as the
+a flag or a tool argument. Approval in the terminal does not give that separation: it is read from
+the terminal the command runs in. Neither is a boundary against arbitrary code already running as the
 same OS user: that code can edit config and state files, invoke the CLI, or call the library
 directly. OS account, container or VM isolation is required to contain adversarial same-user
 code; choosing that isolation remains a deployment decision for the owner.
