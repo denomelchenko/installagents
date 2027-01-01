@@ -302,3 +302,16 @@ describe("D-373: doctor at home with an unreadable stored manifest", () => {
     expect(text(answer)).not.toContain(join(w.home, ".mcp.json"));
   });
 });
+
+describe("D-374: a project server whose stored manifest is unreadable", () => {
+  it("stays a hub row in state unreadable", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await server(surface, w.srv, "project")).code).toBe(EXIT.clean);
+    rmSync(join(w.project, ".installagents", "store", "blobs"), { recursive: true, force: true });
+    const rows = list(adapters, surface, readRoots(surface), "project").data;
+    expect(rows.map((r) => [r.name, r.origin, r.state])).toEqual([["srv", "hub", "unreadable"]]);
+    expect(verify(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.needsHuman);
+    expect(text(diagnose(adapters, surface, readRoots(surface), "project"))).not.toContain("unclaimed:");
+  });
+});

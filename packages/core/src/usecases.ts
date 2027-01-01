@@ -342,6 +342,7 @@ export function verify(
   ];
   // D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
   let skipped = false;
+  let uncovered: string[] = [];
   if (scope !== "project" && !(scope === "all" && resolveAuthIdentity(surface, "user").shared)) {
     const line = userNotVerified(surface);
     if (line !== null) {
@@ -355,13 +356,16 @@ export function verify(
       lines.push(line);
       skipped = true;
     }
-    for (const uncovered of projectUncovered(adapterList, surface, roots.locks.project, onlyName)) {
-      lines.push(uncovered);
+    uncovered = projectUncovered(adapterList, surface, roots.locks.project, onlyName);
+    for (const line of uncovered) {
+      lines.push(line);
       skipped = true;
     }
   }
   if (drift.length) return { code: EXIT.drift, lines: lines.map(previewSafe) };
-  if (missing.length || unreadable.length) return { code: EXIT.missing, lines: lines.map(previewSafe) };
+  // A row a `not verified:` line already names needs a person, not a reinstall of something missing.
+  const named = (r: MatrixRow): boolean => r.scope === "project" && uncovered.some((line) => line.startsWith(`not verified: ${r.name} at `));
+  if (missing.length || unreadable.some((r) => !named(r))) return { code: EXIT.missing, lines: lines.map(previewSafe) };
   if (skipped) return { code: EXIT.needsHuman, lines: lines.map(previewSafe) };
   lines.push(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
   return { code: EXIT.clean, lines: lines.map(previewSafe) };
@@ -734,7 +738,7 @@ export function diagnose(
   };
   for (const r of bad) {
     const entry = roots.locks[r.scope ?? "user"]?.entries.find((e) => e.name === r.name && e.kind === "mcp_server");
-    if (r.kind === "mcp_server" && r.scope === "project" && (!entry || !projectServerProven(adapterList, surface, "project", entry, r.harness))) {
+    if (r.kind === "mcp_server" && r.scope === "project" && !unreplayable.has(`project:${r.name}`) && (!entry || !projectServerProven(adapterList, surface, "project", entry, r.harness))) {
       const guide = entry ? unclaimedGuidance(adapterList, entry, "project", surface) : `the entry is unclaimed; reinstall ${r.name} from the original source with installagents install --force --confirm after removing any unowned manual entry, or manually remove ${r.name} from the config file`;
       lines.push(`${r.state}: ${r.name} @ ${r.harness} - ${guide}`);
       continue;
