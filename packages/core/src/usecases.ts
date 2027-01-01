@@ -114,7 +114,8 @@ export function list(
   scope: Scope | "all",
 ): { code: number; lines: string[]; data: MatrixRow[] } {
   const rows = matrixRows(adapterList, surface, roots, scope);
-  const lines = rows.map((r) => `${r.origin === "hub" ? "\u2022" : " "} ${r.name}\t${r.harness}\t${r.state}`);
+  // A name is a config key or a directory somebody else wrote: it reaches the terminal escaped.
+  const lines = rows.map((r) => `${r.origin === "hub" ? "\u2022" : " "} ${previewSafe(r.name)}\t${r.harness}\t${r.state}`);
   if (scope !== "user" && projectStateLink(surface)) {
     const line = projectNotVerified(surface, roots.locks.project);
     if (line !== null) lines.push(line);
@@ -359,11 +360,11 @@ export function verify(
       skipped = true;
     }
   }
-  if (drift.length) return { code: EXIT.drift, lines };
-  if (missing.length || unreadable.length) return { code: EXIT.missing, lines };
-  if (skipped) return { code: EXIT.needsHuman, lines };
+  if (drift.length) return { code: EXIT.drift, lines: lines.map(previewSafe) };
+  if (missing.length || unreadable.length) return { code: EXIT.missing, lines: lines.map(previewSafe) };
+  if (skipped) return { code: EXIT.needsHuman, lines: lines.map(previewSafe) };
   lines.push(`ok: ${rows.filter((r) => r.origin === "hub").length} hub entries verified`);
-  return { code: EXIT.clean, lines };
+  return { code: EXIT.clean, lines: lines.map(previewSafe) };
 }
 
 /** `which`, in-process: the path itself, then the PATH, so nothing is ever executed to answer. */
@@ -506,7 +507,7 @@ export function diagnose(
       try { record = readTreeRecordAt(store, digest); } catch (error) {
         if (!(error instanceof StoreError)) throw error;
         lines.push(error.message);
-        return { code: EXIT.needsHuman, lines };
+        return { code: EXIT.needsHuman, lines: lines.map(previewSafe) };
       }
       if (!record) {
         for (const entry of lock?.entries ?? []) {
@@ -672,7 +673,7 @@ export function diagnose(
   const interrupted = scopes.flatMap((which) => interruptedTemps(adapterList, surface, [which], liveWriters.has(which) ? 30_000 : 0));
   for (const path of interrupted) lines.push(`interrupted: ${path} - a killed install left this; the next install in this base clears it, or delete the directory`);
   const bad = rows.filter((r) => failingState(r.state));
-  if (!bad.length && !stale.length && !interrupted.length && !findings && !modeNotes) { lines.push("nothing to repair"); return { code: EXIT.clean, lines }; }
+  if (!bad.length && !stale.length && !interrupted.length && !findings && !modeNotes) { lines.push("nothing to repair"); return { code: EXIT.clean, lines: lines.map(previewSafe) }; }
   // D-79 (ticket 03 tail): a bare repair is advised only where bare repair would actually run.
   // Origin and state alone do not prove that: a committed record keeps the row hub/drift even for
   // a directory swapped in after the install, and bare repair refuses bytes somebody else wrote.
@@ -762,7 +763,7 @@ export function diagnose(
   // R3 (D-119): that drift class is stale lock, temp, stale record, interrupted sibling, server
   // command and foreign destination — never a wider mode, which is a note (`modeNote`) and falls
   // through to `missing` when it is the only thing wrong.
-  return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines };
+  return { code: bad.some((r) => r.state === "drift") || stale.length || interrupted.length || findings ? EXIT.drift : EXIT.missing, lines: lines.map(previewSafe) };
 }
 
 /**
@@ -2706,14 +2707,14 @@ export async function updateArtifact(
   } catch (error) {
     if (!(error instanceof StoreError)) throw error;
     const cause = error.message.match(/: ([A-Z][A-Z0-9_]*)$/)?.[1] ?? error.message;
-    return { code: EXIT.needsHuman, lines: [`cannot update ${name}: the source at ${entry.ref} cannot be read (${cause})`] };
+    return { code: EXIT.needsHuman, lines: [`cannot update ${name}: the source at ${previewSafe(entry.ref)} cannot be read (${cause})`] };
   }
   let kind: string;
   let server: McpServer | null;
   try {
     const manifestInfo = lstatSync(join(entry.ref, "manifest.json"), { throwIfNoEntry: false });
-    if (manifestInfo?.isSymbolicLink()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${entry.ref}: it is a link, and a link is never followed`] };
-    if (manifestInfo && !manifestInfo.isFile()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${entry.ref}: it is not a regular file`] };
+    if (manifestInfo?.isSymbolicLink()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${previewSafe(entry.ref)}: it is a link, and a link is never followed`] };
+    if (manifestInfo && !manifestInfo.isFile()) return { code: EXIT.needsHuman, lines: [`cannot read manifest.json in the tree at ${previewSafe(entry.ref)}: it is not a regular file`] };
     const artifact = readArtifact(files);
     kind = artifact.kind;
     server = artifact.server;

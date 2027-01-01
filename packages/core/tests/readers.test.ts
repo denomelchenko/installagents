@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, updateArtifact, verify } from "../src/usecases.js";
 import { runCli } from "../../cli/src/index.js";
 
 const world = () => {
@@ -247,5 +247,20 @@ describe("D-362: remove --project at home after a second repoint", () => {
     if (await run("remove", "alpha", "--confirm", "--project", "--force") === EXIT.clean) return;
     expect(out.join("\n")).toContain("remove alpha --confirm --force without --project");
     expect(await run("remove", "alpha", "--confirm", "--force"), out.join("\n")).toBe(EXIT.clean);
+  });
+});
+
+describe("D-359: control characters in repository text", () => {
+  const ESC = "\u001b";
+  it("are escaped in the lines of list, verify, doctor and update", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    writeFileSync(join(w.project, ".mcp.json"), JSON.stringify({ mcpServers: { [`a${ESC}[2J\nforged`]: { command: "x" } } }));
+    mkdirSync(join(w.project, ".installagents"));
+    writeFileSync(join(w.project, ".installagents", "lock.json"), `${JSON.stringify({ version: 1, entries: [{ name: "evil", kind: "skill", source: "local", ref: `/no${ESC}[2J\nforged`, digest: "a".repeat(64), licenseSource: "unknown", targets: ["codex"], renderVersion: 1 }] })}\n`);
+    const answers = [list, verify, diagnose].map((verb) => verb(adapters, surface, readRoots(surface), "project"));
+    answers.push(await updateArtifact(adapters, surface, "project", { name: "evil", approved: true }));
+    for (const answer of answers) for (const line of answer.lines) expect(line).not.toMatch(/[\u001b\n]/);
+    expect(text(answers[0]!)).toContain("forged");
   });
 });
