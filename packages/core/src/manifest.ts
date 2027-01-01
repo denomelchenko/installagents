@@ -32,8 +32,8 @@ const KINDS: Kind[] = ["skill", "mcp_server"];
 /** Env names that load code into the launched process, which a dialog showing names only cannot reveal (D-38). */
 const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ZDOTDIR|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|DOTNET_STARTUP_HOOKS|GCONV_PATH|LD_.*|DYLD_.*)$/;
 
-// npm reads its config from the environment in any case, so this one is matched that way.
-const NPM_LOADER_ENV = /^npm_config_node_options$/i;
+// npm lowercases its environment config and reads "_" as "-", so both spellings are the one option.
+const NPM_LOADER_ENV = /^npm_config_node[-_]options$/i;
 
 export function loaderEnvRefusal(server: McpServer): string | null {
   // A key holding "=" reaches the child as that name, so only the part before it counts.
