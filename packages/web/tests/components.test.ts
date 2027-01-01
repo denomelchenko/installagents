@@ -279,7 +279,9 @@ describe("components", () => {
     const past = catalogPage([], { mode: "served", total: 1, filters: {} });
     expect(past).not.toContain("match these filters");
     expect(past).toContain("This page holds no artifacts.");
-    expect(catalogPage([], { mode: "served", total: 1, filters: { applied: [{ label: "Name", value: "x" }] } })).toContain("No artifacts match these filters.");
+    const filtered = { applied: [{ label: "Name", value: "x" }] };
+    expect(catalogPage([], { mode: "served", total: 0, filters: filtered })).toContain("No artifacts match these filters.");
+    expect(catalogPage([], { mode: "served", total: 1, filters: filtered })).toContain("This page holds no artifacts.");
   });
 
   it("prints --project in the install command of a project-scope artifact page only", () => {
