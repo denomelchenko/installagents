@@ -551,6 +551,28 @@ describe("site", () => {
     }
   }, 30000);
 
+  // D-369: an untrusted project state skips the project journal on the journal page and the card, with the notice.
+  it("skips an untrusted project journal on the journal page and an artifact card, without a 500", async () => {
+    const deps = await seeded();
+    const dir = join(deps.projectRoot, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "state.json"), '{"version":1,"records":[]}');
+    writeFileSync(join(dir, "journal.jsonl"), JSON.stringify({ v: 1, at: "2026-12-01T00:00:00Z", verb: "install", name: "project-only", scope: "project", by: "cli", result: "ok", targets: ["codex"] }) + "\n");
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const journal = await fetch(new URL("/journal.html", url));
+      expect(journal.status).toBe(200);
+      const journalHtml = await journal.text();
+      expect(journalHtml).toContain("Project state skipped");
+      expect(journalHtml).not.toContain("project-only");
+      const card = await fetch(new URL(`/a/${encodeURIComponent(deps.name)}.html`, url));
+      expect(card.status).toBe(200);
+      expect(await card.text()).toContain("Project state skipped");
+    } finally {
+      await close();
+    }
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);

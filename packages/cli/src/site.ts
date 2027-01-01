@@ -147,6 +147,20 @@ function installScopeOf(lock: Lockfile | null | undefined, entry: LockEntry, sha
   return !shared && lock?.entries.some((e) => e.name === entry.name) ? "project" : "user";
 }
 
+/** The notice every HTML page and the preview carry when the project state is skipped: a link, or a state that cannot be verified. */
+function projectSkipNotice(deps: SiteDeps): string | null {
+  const link = projectStateLink(deps);
+  if (link !== null) return `Project state skipped: ${link} is a link.`;
+  const skipped = `Project state skipped: ${statePath(deps, "project")} is not verified.`;
+  try {
+    return projectNotVerified(deps, readLock(lockPath(deps, "project"))) === null ? null : skipped;
+  } catch (error) {
+    // An unreadable project lock is unverified too; the page must not fail for it (D-369).
+    if (error instanceof LockError) return skipped;
+    throw error;
+  }
+}
+
 /** The four axes of one artifact, as this machine measured them; the reference follows the privacy rule. */
 function trustStub(entry: LockEntry, meta: Metadata | null, opts: { mode: Mode; home?: string; projectRoot?: string }): Trust {
   const reference = printableReference(entry.source, entry.ref);
@@ -729,14 +743,14 @@ export async function previewExport(
 ): Promise<ExportPreview> {
   const includeJournal = options.includeJournal === true;
   const waitMs = options.waitMs ?? 2000;
-  const projectLink = scope === "user" ? null : projectStateLink(deps);
   const project = await captureProject(deps, scope, includeJournal, waitMs);
   let preview: ExportPreview | undefined;
   await withUserLock(deps, scope, includeJournal, waitMs, false, async (userEvents, userSnap, userRecovered) => {
     const built = makePreview(deps, outDir, scope, { includeJournal }, project.events, userEvents, project.snapshot, userSnap).preview;
     preview = project.recovered || userRecovered ? { info: built.info, lines: [RECOVERED_NOTE, ...built.lines] } : built;
   });
-  if (projectLink !== null) preview = { info: preview!.info, lines: [...preview!.lines, `Project state skipped: ${projectLink} is a link.`] };
+  const skipNote = scope === "user" ? null : projectSkipNotice(deps);
+  if (skipNote !== null) preview = { info: preview!.info, lines: [...preview!.lines, skipNote] };
   return preview!;
 }
 
@@ -1255,7 +1269,13 @@ async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number)
   const snapshots: JournalSnapshot[] = [];
   for (const which of roots) {
     if (which === "project" && linked) continue;
-    snapshots.push(await snapshotJournal(deps, which, { limit }));
+    try {
+      snapshots.push(await snapshotJournal(deps, which, { limit }));
+    } catch (error) {
+      // An untrusted project journal is skipped with the page notice, not a 500 (D-369).
+      if (which === "project" && error instanceof UntrustedProjectStateError) continue;
+      throw error;
+    }
   }
   return mergeJournalSnapshots(snapshots, limit);
 }
@@ -1337,9 +1357,9 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
 /** A linked project state is skipped by every route; an HTML page names the link once. */
 async function respond(deps: SiteDeps, url: URL, scope: Scope | "all" = "all"): Promise<Response> {
   const response = await respondRoutes(deps, url, scope);
-  const link = scope === "user" ? null : projectStateLink(deps);
-  if (link === null || response.type !== HTML) return response;
-  return { ...response, body: withNotice(response.body, `Project state skipped: ${link} is a link.`) };
+  const notice = scope === "user" ? null : projectSkipNotice(deps);
+  if (notice === null || response.type !== HTML) return response;
+  return { ...response, body: withNotice(response.body, notice) };
 }
 
 /** The console answers loopback only: a rebound `Host` is refused before any state is read. */
