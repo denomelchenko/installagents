@@ -15,6 +15,8 @@ export interface ConfigTarget {
   key: string;
   entry(server: McpServer): Record<string, unknown>;
   sourceUrl: string;
+  /** The file sits directly in its scope root, such as `~/.claude.json`. */
+  atRoot?: boolean;
 }
 
 /**

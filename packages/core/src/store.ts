@@ -434,10 +434,11 @@ function serviceRoot(path: string): string {
  * where grant, lock, state and the store's own writes call it (S1.3). A parent directory that does
  * not exist yet is not a refusal: the caller's `mkdirSync` makes it a real directory.
  */
-export function assertNoLink(path: string, what = "a service file the hub writes at its own path"): void {
+export function assertNoLink(path: string, what = "a service file the hub writes at its own path", atRoot = false): void {
   const root = serviceRoot(path);
   const chain = [path];
-  for (let at = resolve(dirname(path)); ; at = dirname(at)) {
+  // A file at the scope root itself has no directory below that root to be linked away.
+  for (let at = resolve(dirname(path)); !atRoot; at = dirname(at)) {
     chain.push(at);
     if (at === root || dirname(at) === at) break;
   }

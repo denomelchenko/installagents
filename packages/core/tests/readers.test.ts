@@ -188,3 +188,15 @@ describe("D-350: an existing opencode.jsonc", () => {
     expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => r.name).sort()).toEqual(["own", "srv"]);
   });
 });
+
+describe("D-352: a symlinked HOME", () => {
+  it("does not refuse the claude-code server file at the home root", async () => {
+    const w = world();
+    const home = join(w.root, "linked-home");
+    symlinkSync(w.home, home);
+    const surface = { home, projectRoot: w.project };
+    const answer = await server(surface, w.srv);
+    expect(answer.code, text(answer)).toBe(EXIT.clean);
+    expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
+  });
+});

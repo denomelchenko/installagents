@@ -13,7 +13,7 @@ import * as TOML from "@iarna/toml";
  * file it could not parse holding the old text plus the new entries.
  */
 export type ConfigFormat = "json" | "jsonc" | "toml";
-export interface ConfigSite { file: string; format: ConfigFormat; key: string }
+export interface ConfigSite { file: string; format: ConfigFormat; key: string; /** The file sits directly in its scope root. */ atRoot?: boolean }
 /** What the caller last knew the named entry to be: the recorded value, or absent. */
 export type ConfigExpectation = { expected: unknown } | { absent: true };
 export class ConfigError extends Error {}
@@ -535,7 +535,7 @@ export interface RenderedConfigWrite {
 /** Pure preparation for the transaction engine: never writes, refuses a link, non-file or unreadable config. */
 export function renderConfigWrite(site: ConfigSite, name: string, value: Record<string, unknown>, expectation: ConfigExpectation): RenderedConfigWrite {
   const want = configExpectation(expectation);
-  assertNoLink(site.file, "a config the hub edits at its own path");
+  assertNoLink(site.file, "a config the hub edits at its own path", site.atRoot);
   assertConfigFile(site.file);
   const before = read(site.file);
   const doc = before === null ? {} : parseDocument(before, site);
@@ -562,7 +562,7 @@ export interface RenderedConfigRemoval { removed: boolean; before: string | null
 /** Pure preparation for removing one named entry by atomic rewrite (never unlink) through the transaction engine. */
 export function renderConfigRemoval(site: ConfigSite, name: string, expectation: ConfigExpectation, origin: ConfigOrigin = {}): RenderedConfigRemoval {
   const want = configExpectation(expectation);
-  assertNoLink(site.file, "a config the hub edits at its own path");
+  assertNoLink(site.file, "a config the hub edits at its own path", site.atRoot);
   assertConfigFile(site.file);
   const before = read(site.file);
   if (before === null) {

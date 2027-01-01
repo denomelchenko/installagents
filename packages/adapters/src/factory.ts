@@ -43,7 +43,7 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
       // An existing `.jsonc` is the person's config; a second `.json` beside it would be a rival.
       const plain = join(root, rel);
       const file = spec.config.format === "jsonc" && !existsSync(plain) && existsSync(`${plain}c`) ? `${plain}c` : plain;
-      return { file, format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
+      return { file, ...(rel.includes("/") ? {} : { atRoot: true }), format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
     },
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {
       const dest = join(t.base, a.name);
