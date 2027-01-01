@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, sep } from "node:path";
 import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
@@ -85,6 +85,13 @@ export function buildMatrix(
     if (found === undefined) { found = canonicalPath(path); canon.set(path, found); }
     return found;
   };
+  // A cloned project may link its harness paths anywhere; readers stay inside it, as writes do.
+  const leavesProject = (path: string): boolean => {
+    if (!opts.projectRoot || canonical(opts.projectRoot) === canonical(opts.home)) return false;
+    const top = canonical(opts.projectRoot);
+    const at = canonical(path);
+    return at !== top && !at.startsWith(top.endsWith(sep) ? top : top + sep);
+  };
   // A record names one spelling of a destination; a linked skills root gives it a second one.
   const destKey = (path: string): string => join(canonical(dirname(path)), basename(path));
   // Indexes are built once per request: a shared root or a shared config file is read once, not once
@@ -156,6 +163,14 @@ export function buildMatrix(
     return reason;
   };
   const adaptersById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
+  // Rows carry the lock's names where it has them, so `verify <name>` still sees the refusal.
+  const refuse = (adapter: Adapter, path: string, server: boolean): void => {
+    const held = [...lockByName.get("project")!.values()].filter((e) => e.targets.includes(adapter.id) && (e.kind === "mcp_server") === server).map((e) => e.name);
+    for (const name of held.length ? held : [basename(path)]) {
+      if (wanted && !wanted.has(name)) continue;
+      rows.push({ name, harness: adapter.id, path, state: "unreadable", origin: "foreign", scope: "project", reason: `refused: ${path} leads outside the project root`, conformance: adapter.conformance });
+    }
+  };
   for (const adapter of adapters) {
     for (const scope of scopes) {
       const lock = lockByName.get(scope)!;
@@ -164,6 +179,7 @@ export function buildMatrix(
       const trusted = scope !== "project" || opts.authenticated?.project === true;
       for (const target of adapter.targets(scope, scopeOpts) as InstallTarget[]) {
         if (!existsSync(target.base)) continue;
+        if (scope === "project" && leavesProject(target.base)) { refuse(adapter, target.base, false); continue; }
         const names = listBase(target.base);
         for (const name of names) {
           if (isTxSlotName(name)) continue;
@@ -239,6 +255,7 @@ export function buildMatrix(
       const dated = opts.states?.[scope] ?? null;
       const siteFile = canonical(site.file);
       const configKey = `${siteFile}\u0000${site.format}\u0000${site.key}`;
+      if (scope === "project" && leavesProject(site.file)) { refuse(adapter, site.file, true); continue; }
       let entries = configCache.get(configKey);
       if (entries === undefined) {
         entries = readConfigEntries({ file: site.file, format: site.format, key: site.key });

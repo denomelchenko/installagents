@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, rmdirSync, statSync, unlinkSync, writeFileSync, type Stats } from "node:fs";
-import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Adapter, ConfigTarget, InstallTarget, Scope } from "./adapter.js";
 import { EXIT, exitFor } from "./exit.js";
 import { Store, StoreError, assertNoLink, canReplaceWithoutForce, listStore, privateDir, privateFile, readBlobAt, readTree, readTreeRecordAt, digestWithoutCaches, treeDigest, withoutExecutable, writeAtomic, writePrivateAtomic, TREE_CEILING, type TreeFile, type TreeRecord } from "./store.js";
@@ -161,6 +161,13 @@ export function userNotVerified(surface: Surface): string | null {
  * project state) only a claimed server with an unreadable manifest is named; a state error answers
  * [] because projectNotVerified already names it.
  */
+/** The matrix already names such a path as refused. */
+const leavesRoot = (surface: Surface, path: string): boolean => {
+  const top = canonicalPath(surface.projectRoot);
+  const at = canonicalPath(path);
+  return top !== canonicalPath(surface.home) && at !== top && !at.startsWith(top + sep);
+};
+
 export function projectUncovered(adapterList: readonly Adapter[], surface: Surface, lock: Lockfile | null, onlyName?: string): string[] {
   const shared = resolveAuthIdentity(surface, "project").shared;
   let state: UserState;
@@ -300,7 +307,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     if (onlyName !== undefined && claim.name !== onlyName) continue;
     const adapter = adapterList.find((a) => a.id === claim.adapterId);
     const site = adapter?.config?.("project", opts);
-    if (!site || claim.siteFile !== siteKey(site)) continue;
+    if (!site || claim.siteFile !== siteKey(site) || leavesRoot(surface, site.file)) continue;
     const config = readConfigEntries({ file: site.file, format: site.format, key: site.key });
     if (!Object.hasOwn(config, claim.name)) continue;
     if (entries.some((e) => e.kind === "mcp_server" && e.name === claim.name && e.targets.includes(claim.adapterId))) continue;

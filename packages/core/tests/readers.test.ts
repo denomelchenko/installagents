@@ -59,3 +59,23 @@ describe("D-347: a user-site server entry at home", () => {
     }
   });
 });
+
+describe("D-357: a project harness path linked outside the project", () => {
+  it("is named as refused and nothing behind it is listed", () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    const outside = join(w.root, "outside");
+    mkdirSync(join(outside, "secret-dir"), { recursive: true });
+    writeFileSync(join(outside, "mcp.json"), `${JSON.stringify({ mcpServers: { "secret-key": { command: "x" } } })}\n`);
+    mkdirSync(join(w.project, ".claude"));
+    symlinkSync(outside, join(w.project, ".claude", "skills"));
+    symlinkSync(join(outside, "mcp.json"), join(w.project, ".mcp.json"));
+    for (const verb of [list, verify, diagnose]) {
+      const answer = verb(adapters, surface, readRoots(surface), "project");
+      expect(text(answer)).not.toMatch(/secret-(dir|key)/);
+    }
+    const rows = list(adapters, surface, readRoots(surface), "project").data;
+    expect(rows.filter((r) => r.harness === "claude-code").map((r) => r.state)).toEqual(["unreadable", "unreadable"]);
+    expect(verify(adapters, surface, readRoots(surface), "project").code).not.toBe(EXIT.clean);
+  });
+});
