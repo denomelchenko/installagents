@@ -151,3 +151,40 @@ describe("D-356: a damaged user state", () => {
     expect(text(answer)).not.toContain("inspect installagents doctor");
   });
 });
+
+describe("D-349: OpenCode's mcp.servers shape", () => {
+  const nested = JSON.stringify({ mcp: { timeout: { tool: 5 }, servers: { srv: { type: "local", command: ["mine"] } } } }, null, 2);
+  const file = (w: ReturnType<typeof world>) => join(w.home, ".config", "opencode", "opencode.json");
+  const install = (surface: Surface, dir: string, name: string) =>
+    installServer(adapters, surface, "user", { name, dir, server: { command: "node" }, targets: ["opencode"], approved: true, force: false });
+
+  it("lists the servers inside it, not the settings, and writes nothing into such a file", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    mkdirSync(join(w.home, ".config", "opencode"), { recursive: true });
+    writeFileSync(file(w), nested);
+    expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => r.name)).toEqual(["srv"]);
+    const same = await install(surface, w.srv, "srv");
+    expect(same.code, text(same)).toBe(EXIT.conflict);
+    writeFileSync(join(w.srv, "manifest.json"), readFileSync(join(w.srv, "manifest.json"), "utf8").replace('"name":"srv"', '"name":"other"'));
+    const other = await install(surface, w.srv, "other");
+    expect(other.code, text(other)).not.toBe(EXIT.clean);
+    expect(text(other)).toContain("mcp.servers");
+    expect(readFileSync(file(w), "utf8")).toBe(nested);
+  });
+});
+
+describe("D-350: an existing opencode.jsonc", () => {
+  it("is the file that is read and written", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    const dir = join(w.home, ".config", "opencode");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "opencode.jsonc"), '{\n  // mine\n  "mcp": { "own": { "type": "local", "command": ["x"] } }\n}\n');
+    const answer = await installServer(adapters, surface, "user", { name: "srv", dir: w.srv, server: { command: "node" }, targets: ["opencode"], approved: true, force: false });
+    expect(answer.code, text(answer)).toBe(EXIT.clean);
+    expect(existsSync(join(dir, "opencode.json"))).toBe(false);
+    expect(readFileSync(join(dir, "opencode.jsonc"), "utf8")).toContain("// mine");
+    expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => r.name).sort()).toEqual(["own", "srv"]);
+  });
+});

@@ -207,6 +207,24 @@ function parseDocument(body: string, site: ConfigSite): Record<string, unknown> 
   return value as Record<string, unknown>;
 }
 
+const isTable = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
+/** OpenCode also documents `mcp.servers`, beside settings such as `timeout`: https://opencode.ai/docs/mcp-servers/ */
+function nestedServers(table: Record<string, unknown>, site: ConfigSite): Record<string, unknown> | null {
+  const servers = site.key === "mcp" ? table["servers"] : undefined;
+  return isTable(servers) && !["type", "command", "url", "enabled"].some((field) => Object.hasOwn(servers, field)) ? servers : null;
+}
+
+/** The hub reads that shape and does not edit it. */
+function assertFlat(doc: Record<string, unknown>, site: ConfigSite, name: string): void {
+  const table = doc[site.key];
+  if (!isTable(table)) return;
+  const servers = nestedServers(table, site);
+  if (servers && (Object.hasOwn(servers, name) || !Object.hasOwn(table, name))) {
+    throw new ConfigError(`refused: ${site.file} keeps its servers under mcp.servers, which the hub does not edit; add or remove ${name} there by hand`);
+  }
+}
+
 function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string, unknown> {
   if (!Object.hasOwn(doc, site.key)) return {};
   const table = doc[site.key];
@@ -214,7 +232,10 @@ function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string,
   if (!table || typeof table !== "object" || Array.isArray(table)) {
     throw new ConfigError(`cannot read the config at ${site.file}: ${site.key} is not an object`);
   }
-  return table as Record<string, unknown>;
+  const servers = nestedServers(table as Record<string, unknown>, site);
+  if (!servers) return table as Record<string, unknown>;
+  const { servers: _servers, timeout: _timeout, ...flat } = table as Record<string, unknown>;
+  return { ...flat, ...servers };
 }
 
 /** `follow` is for read verbs only: dotfile managers link a config, and reading through writes nothing. */
@@ -522,6 +543,7 @@ export function renderConfigWrite(site: ConfigSite, name: string, value: Record<
   if (!matches(table, name, want)) {
     throw new ConfigError(Object.hasOwn(want, "absent") ? `refused: ${site.file} already holds ${name}` : `refused: ${site.file} holds a different ${name} than expected`);
   }
+  assertFlat(doc, site, name);
   const mode = before === null ? 0o600 : modeOf(site.file);
   // An entry that already holds this value is not rewritten: its formatting is the person's.
   const next = before !== null && Object.hasOwn(table, name) && sameJson(table[name], value) ? before
@@ -551,6 +573,7 @@ export function renderConfigRemoval(site: ConfigSite, name: string, expectation:
   const table = tableOf(doc, site);
   if (!matches(table, name, want)) throw new ConfigError(`refused: ${site.file} holds a different ${name} than expected`);
   if (!Object.hasOwn(table, name)) return { removed: false, before, next: null, mode: modeOf(site.file), beforeDigest: createHash("sha256").update(before, "utf8").digest("hex"), afterDigest: null };
+  assertFlat(doc, site, name);
   const mode = modeOf(site.file);
   let next: string | null = site.format === "toml" ? tomlBody(before, site, name, null, true) : jsonRemove(before, site, name, origin);
   verified(site, name, before, next, (parsed) => {
