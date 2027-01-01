@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, installServer, list, readRoots, verify } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, verify } from "../src/usecases.js";
 import { runCli } from "../../cli/src/index.js";
 
 const world = () => {
@@ -211,5 +211,21 @@ describe.runIf(folds)("D-365: a case-only rename of an installed directory", () 
     const answer = verify(adapters, surface, readRoots(surface), "user");
     expect(answer.code, text(answer)).toBe(EXIT.clean);
     expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => [r.name, r.origin])).toEqual([["Demo", "hub"]]);
+  });
+});
+
+describe("D-363: drift in one harness", () => {
+  it("does not block removing the server from another", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await installServer(adapters, surface, "user", { name: "srv", dir: w.srv, server: { command: "node" }, targets: ["claude-code", "cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const cursor = join(w.home, ".cursor", "mcp.json");
+    const edited = readFileSync(cursor, "utf8").replace('"node"', '"mine"');
+    writeFileSync(cursor, edited);
+    const answer = await remove(adapters, surface, "user", { name: "srv", targets: ["claude-code"], approved: true, force: false });
+    expect(answer.code, text(answer)).toBe(EXIT.clean);
+    const claude = join(w.home, ".claude.json");
+    expect(existsSync(claude) ? readFileSync(claude, "utf8") : "").not.toContain("srv");
+    expect(readFileSync(cursor, "utf8")).toBe(edited);
   });
 });

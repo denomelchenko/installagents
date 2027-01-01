@@ -2898,14 +2898,15 @@ export function resolveRemoveTargets(
       effective = scopedSites.length ? [...new Set(scopedSites.map(({ id }) => id))] : [...new Set(coveredClaims.map((cl) => cl.adapterId))];
     } else {
       const present = expected.filter(({ site }) => Object.hasOwn(readConfigEntries(site), name));
-      const drifted = present.filter(({ site, value }) => !sameJson(readConfigEntries(site)[name], value));
+      const siteId = (file: string): string | undefined => entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, opts)?.file === file);
+      // Only the sites this call takes are compared: an edit elsewhere stays where it is.
+      const drifted = present.filter(({ site, value }) => { const id = siteId(site.file); return (id === undefined || effective.includes(id)) && !sameJson(readConfigEntries(site)[name], value); });
       if (drifted.length) {
         return { ok: false, lines: [
           "not ours: " + drifted[0]!.site.file + " holds a " + name + " that differs from the recorded entry",
           "run " + forceRepairCommand(name, scope) + " to put the recorded entry back, then remove",
         ] };
       }
-      const siteId = (file: string): string | undefined => entry.targets.find((t) => adapterList.find((x) => x.id === t)?.config?.(scope, opts)?.file === file);
       scopedSites = present.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site, value }) => ({ id: siteId(site.file)!, site, value }));
       if (!scopedSites.length) {
         const files = expected.filter(({ site }) => { const id = siteId(site.file); return id !== undefined && effective.includes(id); }).map(({ site }) => site.file);
