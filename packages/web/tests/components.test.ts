@@ -282,6 +282,13 @@ describe("components", () => {
     expect(catalogPage([], { mode: "served", total: 1, filters: { applied: [{ label: "Name", value: "x" }] } })).toContain("No artifacts match these filters.");
   });
 
+  it("prints --project in the install command of a project-scope artifact page only", () => {
+    const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "demo", digest: "a".repeat(64), targets: ["codex"], renderVersion: 1, licenseSource: "unknown" as const };
+    expect(artifactPage(entry, {}, { mode: "exported", installScope: "project" })).toContain("--target codex --confirm --project");
+    expect(artifactPage(entry, {}, { mode: "exported", installScope: "user" })).not.toContain("--project");
+    expect(artifactPage(entry, {}, { mode: "exported" })).not.toContain("--project");
+  });
+
   it("says the history is unreadable, not that nothing was recorded, when the journal cannot be read", () => {
     const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "demo", digest: "a".repeat(64), targets: ["codex"], renderVersion: 1, licenseSource: "unknown" as const };
     const trust = {};

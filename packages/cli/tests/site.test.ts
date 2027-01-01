@@ -786,6 +786,21 @@ describe("site", () => {
     }
   }, 30000);
 
+  // D-355: a project-scope artifact's exported page prints the install command with --project.
+  it("prints --project on the exported page of an artifact installed in the project", async () => {
+    const deps = await seeded();
+    const skill = mkdtempSync(join(tmpdir(), "proj-demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# projdemo");
+    const lines: string[] = [];
+    const exit = await runCli(["install", skill, "--target", "codex", "--confirm", "--project"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) });
+    expect(exit, lines.join("\n")).toBe(0);
+    const name = basename(skill);
+    const out = mkdtempSync(join(tmpdir(), "dist-"));
+    await confirmExport(deps, out, "all");
+    expect(readFileSync(join(out, "a", `${encodeURIComponent(name)}.html`), "utf8")).toContain("--confirm --project");
+    expect(readFileSync(join(out, "a", `${encodeURIComponent(deps.name)}.html`), "utf8")).not.toContain("--project");
+  }, 30000);
+
   it("omits artifact history from the default export and shows it served or with --include-journal", async () => {
     const deps = await seeded();
     const out = mkdtempSync(join(tmpdir(), "dist-"));

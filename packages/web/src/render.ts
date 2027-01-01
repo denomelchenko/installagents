@@ -347,6 +347,8 @@ export interface ArtifactOptions {
   rows?: readonly MatrixRow[];
   /** The journal events; History shows the ones recorded for this artifact. */
   events?: readonly JournalEvent[];
+  /** The scope the entry was installed under; a project entry's install command carries --project (D-355). */
+  installScope?: "user" | "project";
   /** The journal could not be read: History says so instead of "nothing recorded" (D-370). */
   journalUnreadable?: boolean;
   /** An artifact the hub does not manage renders no handoff block at all (DESIGN section 8.4). */
@@ -388,7 +390,7 @@ export function artifactPage(
   } else if (isPathReference(entry.source, entry.ref)) {
     blocks.push(
       `<div class="wrap">\n${commandBlock({
-        command: installCommand(entry.targets),
+        command: installCommand(entry.targets, opts.installScope),
         instruction: "Run this in a terminal, or hand it to your agent.",
       })}\n</div>`,
     );

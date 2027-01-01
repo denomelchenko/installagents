@@ -110,11 +110,12 @@ export const COMMANDS = {
  * exits 5. A command a page prints must run as printed (docs/DESIGN.md section 8.4): the flag is
  * part of the command, not an instruction beside it.
  */
-export function installCommand(targets: readonly string[]): string {
+export function installCommand(targets: readonly string[], scope: "user" | "project" = "user"): string {
   // D-77: a guessed harness is a command for a harness the reader never chose; the same refusal
   // S1.12 made on the writing verbs. Callers pass "" to commandBlock, which renders MCP alone.
   if (!targets.length) return "";
-  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${targets.join(",")} --confirm`;
+  // D-355: an entry from the project lock installs into the project only with --project.
+  return `${COMMANDS.launcher} ${COMMANDS.installVerb} ${COMMANDS.pathTemplate} --target ${targets.join(",")} --confirm${scope === "project" ? " --project" : ""}`;
 }
 
 /**

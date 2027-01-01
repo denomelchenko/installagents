@@ -125,7 +125,8 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
     }
     return trust;
   };
-  return { rows, entries, trustFor };
+  const installScope = (entry: LockEntry) => installScopeOf(locks.project, entry, resolveAuthIdentity(deps, "user").shared);
+  return { rows, entries, trustFor, installScope };
 }
 
 /** A displayed or exported scope is trusted only after whole-state authentication; untrusted state contributes no claims. */
@@ -139,6 +140,11 @@ function readSiteScope(deps: SiteDeps, which: Scope): { state: UserState | null;
     }
     throw error;
   }
+}
+
+/** An entry from the project lock installs into the project, so its page prints --project; a shared root has one state. */
+function installScopeOf(lock: Lockfile | null | undefined, entry: LockEntry, shared: boolean): "user" | "project" {
+  return !shared && lock?.entries.some((e) => e.name === entry.name) ? "project" : "user";
 }
 
 /** The four axes of one artifact, as this machine measured them; the reference follows the privacy rule. */
@@ -606,6 +612,7 @@ function siteFiles(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, 
       ...exported,
       events,
       includeJournal,
+      installScope: installScopeOf(effectiveProject.lock, entry, shared),
     });
     rendered[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
@@ -1294,7 +1301,7 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
     let events: JournalEvent[] = [];
     let journalUnreadable = false;
     try { events = (await collectJournal(deps, scope, Infinity)).events; } catch (error) { if (!(error instanceof JournalError)) throw error; journalUnreadable = true; }
-    return { status: 200, type: HTML, body: artifactPage(entry, session.trustFor(entry), { mode: "served", rows: own, events, journalUnreadable }) };
+    return { status: 200, type: HTML, body: artifactPage(entry, session.trustFor(entry), { mode: "served", rows: own, events, journalUnreadable, installScope: session.installScope(entry) }) };
   }
 
   switch (path) {
