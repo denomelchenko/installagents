@@ -287,7 +287,7 @@ export function buildMatrix(
           const fragment = server ? createHash("sha256").update(stable(site.entry(server))).digest("hex") : null;
           // A claimed entry whose manifest is gone is still the hub's; its health is what cannot be read.
           if (!claim || (fragment !== null && claim.expectedFragmentDigest !== fragment)) hub = false;
-          else if (fragment === null) reason ??= "the stored manifest cannot be read";
+          else if (fragment === null) reason ??= "its stored manifest is missing";
         }
         const state: RowState = !hub ? "copy" : reason ? "unreadable" : server && sameJson(site.entry(server), value) ? "copy" : "drift";
         rows.push({ name, harness: adapter.id, path: site.file, state, origin: hub ? "hub" : "foreign", scope, conformance: adapter.conformance, kind: hub ? "mcp_server" : undefined, ...(reason ? { reason } : {}) });
