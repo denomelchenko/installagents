@@ -770,6 +770,22 @@ describe("site", () => {
     }
   }, 30000);
 
+  // D-370: an artifact card over a damaged journal says the history cannot be read, not that none was recorded.
+  it("says the artifact history cannot be read when the journal is damaged", async () => {
+    const deps = await seeded();
+    writeFileSync(join(deps.home, ".installagents", "journal.jsonl"), "{ not json\n{ not json\n");
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const res = await fetch(new URL(`/a/${encodeURIComponent(deps.name)}.html`, url));
+      expect(res.status).toBe(200);
+      const html = await res.text();
+      expect(html).toContain("The journal cannot be read");
+      expect(html).not.toContain("Nothing has been recorded for this artifact yet.");
+    } finally {
+      await close();
+    }
+  }, 30000);
+
   it("omits artifact history from the default export and shows it served or with --include-journal", async () => {
     const deps = await seeded();
     const out = mkdtempSync(join(tmpdir(), "dist-"));

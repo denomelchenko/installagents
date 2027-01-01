@@ -1292,8 +1292,9 @@ async function respondRoutes(deps: SiteDeps, url: URL, scope: Scope | "all" = "a
     if (!entry) return { status: 404, type: HTML, body: notFoundPage("served") };
     const own = session.rows(new Set([entry.name]));
     let events: JournalEvent[] = [];
-    try { events = (await collectJournal(deps, scope, Infinity)).events; } catch (error) { if (!(error instanceof JournalError)) throw error; }
-    return { status: 200, type: HTML, body: artifactPage(entry, session.trustFor(entry), { mode: "served", rows: own, events }) };
+    let journalUnreadable = false;
+    try { events = (await collectJournal(deps, scope, Infinity)).events; } catch (error) { if (!(error instanceof JournalError)) throw error; journalUnreadable = true; }
+    return { status: 200, type: HTML, body: artifactPage(entry, session.trustFor(entry), { mode: "served", rows: own, events, journalUnreadable }) };
   }
 
   switch (path) {

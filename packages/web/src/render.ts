@@ -347,6 +347,8 @@ export interface ArtifactOptions {
   rows?: readonly MatrixRow[];
   /** The journal events; History shows the ones recorded for this artifact. */
   events?: readonly JournalEvent[];
+  /** The journal could not be read: History says so instead of "nothing recorded" (D-370). */
+  journalUnreadable?: boolean;
   /** An artifact the hub does not manage renders no handoff block at all (DESIGN section 8.4). */
   foreign?: boolean;
   /** D10: exported pages omit History unless the journal was included in the export. */
@@ -452,7 +454,9 @@ ${table({ labelledBy: "local-state", head: ["Harness", "State", "Path"], rows: b
           )
           .join("\n"),
       })
-      : `<p>Nothing has been recorded for this artifact yet.</p>`;
+      : opts.journalUnreadable
+        ? `<p>The journal cannot be read, so this artifact's history is not shown.</p>`
+        : `<p>Nothing has been recorded for this artifact yet.</p>`;
     const more = history.length > shown.length ? `\n<p class="note">Showing the newest ${shown.length} of ${history.length} events.</p>` : "";
     blocks.push(section("History", historyBody + more));
   }

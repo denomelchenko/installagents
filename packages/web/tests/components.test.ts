@@ -24,7 +24,7 @@ import {
   type Depth,
   type LayoutOptions,
 } from "../src/components.js";
-import { catalogPage } from "../src/render.js";
+import { artifactPage, catalogPage } from "../src/render.js";
 import type { MatrixRow } from "../../core/src/matrix.js";
 
 /** Every internal navigation link of a document, resolved the way a browser resolves it: against
@@ -280,6 +280,15 @@ describe("components", () => {
     expect(past).not.toContain("match these filters");
     expect(past).toContain("This page holds no artifacts.");
     expect(catalogPage([], { mode: "served", total: 1, filters: { applied: [{ label: "Name", value: "x" }] } })).toContain("No artifacts match these filters.");
+  });
+
+  it("says the history is unreadable, not that nothing was recorded, when the journal cannot be read", () => {
+    const entry = { name: "demo", kind: "skill" as const, source: "local", ref: "demo", digest: "a".repeat(64), targets: ["codex"], renderVersion: 1, licenseSource: "unknown" as const };
+    const trust = {};
+    const unreadable = artifactPage(entry, trust, { mode: "served", events: [], journalUnreadable: true });
+    expect(unreadable).toContain("The journal cannot be read");
+    expect(unreadable).not.toContain("Nothing has been recorded");
+    expect(artifactPage(entry, trust, { mode: "served", events: [] })).toContain("Nothing has been recorded");
   });
 
   it("links an artifact's alternate document where asked", () => {
