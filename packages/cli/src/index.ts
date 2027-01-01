@@ -172,7 +172,8 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
    * must be visible to a plain `verify` and a plain `list` (finding 6).
    */
   const readLockOrRefuse = (which: Scope): Lockfile | null => {
-    if (which === "project" && projectStateLink(deps)) return { version: 1, entries: [] };
+    // D-368: unlock clears a dead writer lock and reads no entry, so a damaged lock.json must not stop it.
+    if (cmd === "unlock" || (which === "project" && projectStateLink(deps))) return { version: 1, entries: [] };
     try {
       return readLock(lockPath(deps, which)) ?? { version: 1, entries: [] };
     } catch (error) {

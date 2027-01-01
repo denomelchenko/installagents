@@ -4549,3 +4549,24 @@ describe("install names --name when the directory name is refused (D-375)", () =
     expect(existsSync(join(w.home, ".agents", "skills", "my-skill", "SKILL.md"))).toBe(true);
   });
 });
+
+// D-368: unlock clears a dead writer lock without reading lock.json, so a damaged lock does not block it.
+describe("unlock with a damaged lock.json (D-368)", () => {
+  it("clears a dead writer lock while lock.json is not JSON, and still refuses a live holder", async () => {
+    const w = world();
+    const dir = join(w.home, ".installagents");
+    mkdirSync(dir, { recursive: true });
+    const writer = join(dir, "lock.json.writer");
+    writeFileSync(join(dir, "lock.json"), "{ not json");
+    const gone = spawnSync(process.execPath, ["-e", ""]);
+    writeFileSync(writer, String(gone.pid));
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain(`cleared the dead writer lock at ${writer}`);
+    expect(existsSync(writer)).toBe(false);
+    writeFileSync(writer, String(process.pid));
+    w.lines = [];
+    expect(await runCli(["unlock"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("is still running; it was left intact");
+    expect(readFileSync(writer, "utf8")).toBe(String(process.pid));
+  });
+});
