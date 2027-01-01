@@ -264,6 +264,17 @@ describe("components", () => {
     expect(sanitizeExportText("node:fs and owner: text", ctx)).toBe("node:fs and owner: text");
   });
 
+  it("sanitizes matrix names in an export and leaves them raw in a served page", () => {
+    const row = { name: "demo", harness: "codex", path: "/h/.agents/skills/demo", state: "copy" as const, origin: "hub" as const };
+    const ctx = { home: "/Users/alice", projectRoot: "/work/proj" };
+    for (const name of ["/Users/alice/secret", "https://u:tok@host/x"]) {
+      const exported = matrixTable([{ ...row, name }], { caption: "c", mode: "exported", ...ctx });
+      expect(exported, name).not.toContain("alice/secret");
+      expect(exported, name).not.toContain("tok");
+      expect(matrixTable([{ ...row, name }], { caption: "c", mode: "served", ...ctx })).toContain(name);
+    }
+  });
+
   it("links an artifact's alternate document where asked", () => {
     const html = shell({ depth: "child", alternate: "demo.json" });
     expect(html).toContain('<link rel="alternate" type="application/ld+json" href="demo.json">');

@@ -481,7 +481,7 @@ export function matrixTable(rows: readonly MatrixRow[], o: { caption: string; mo
     .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || a.harness.localeCompare(b.harness))
     .map(
       (r) => `<tr>
-<td class="cell-name">${esc(r.name)}</td>
+<td class="cell-name">${esc(o.mode === "exported" ? sanitizeExportText(r.name, ctx) : r.name)}</td>
 <td>${esc(r.harness)}${conformanceMarker(r.conformance)}</td>
 <td class="cell-state">${stateCell(r.state)}${r.reason ? `<span class="cell-note">${esc(o.mode === "exported" ? sanitizeExportText(r.reason, ctx) : r.reason)}</span>` : ""}</td>
 <td>${originCell(r.origin)}</td>
