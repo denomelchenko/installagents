@@ -309,17 +309,18 @@ export async function runOsApproval(request: OsApprovalRequest, options: OsAppro
   if (commands.length === 0) {
     return { approved: false, reason: "unavailable", detail: `no native approval dialog is available on ${platform}` };
   }
-  const env = options.env ?? process.env;
-  // zenity and kdialog exit 1 with no display, which would read as a person's Cancel.
-  if (platform === "linux" && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"]) {
-    return { approved: false, reason: "unavailable", detail: "no display is visible to this process" };
-  }
   if (launchLines(request.launch ?? []).join("\n").length > MAX_LAUNCH) {
     return { approved: false, reason: "error", detail: "the launch command does not fit in the approval dialog" };
   }
   // A remove runs no new code, and refusing it would leave something the hub cannot take back.
   if (formatted.missingEssential && request.verb !== "remove") {
     return { approved: false, reason: "error", detail: "the source, destinations and executable files do not fit in the approval dialog; run it from the CLI for one scope, or remove some harnesses first" };
+  }
+  const env = options.env ?? process.env;
+  // zenity and kdialog exit 1 with no display, which would read as a person's Cancel.
+  // shortcut: a stale DISPLAY still reads as Cancel; tell it apart by stderr if people hit it.
+  if (platform === "linux" && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"]) {
+    return { approved: false, reason: "unavailable", detail: "no display is visible to this process" };
   }
   let unavailableDetail: string | undefined;
   let failedDetail: string | undefined;

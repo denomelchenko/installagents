@@ -456,6 +456,12 @@ describe("runOsApproval", () => {
     expect(spawned).toBe(1);
   });
 
+  it("keeps a request too large to show an error, with or without a display", async () => {
+    const huge = { ...approval, launch: [{ command: "x".repeat(2000) }] };
+    const decision = await runOsApproval(huge, { platform: "linux", env: {}, run: async () => ({ code: 0 }) });
+    expect(decision).toMatchObject({ approved: false, reason: "error" });
+  });
+
   it("maps an AppleScript gave-up to timeout, half-closed never approves", async () => {
     for (const stdout of ["gaveup", "gave up", "gave  UP\n"]) {
       const { decision } = await darwinResult({ code: 0, stdout });
