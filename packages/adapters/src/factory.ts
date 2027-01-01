@@ -45,9 +45,9 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
       const plain = join(root, rel);
       let file = plain;
       if (spec.config.format === "jsonc" && existsSync(`${plain}c`)) {
-        // With both on disk the hub stays in the one its claim names (D-382).
+        // With both on disk the hub stays with its own entry (D-382).
         const surface = { home: opts.home, projectRoot: opts.projectRoot ?? process.cwd() };
-        file = !existsSync(plain) ? `${plain}c` : claimedSibling(surface, scope, spec.id, [plain, `${plain}c`]) ?? plain;
+        file = !existsSync(plain) ? `${plain}c` : claimedSibling(surface, scope, spec.id, [plain, `${plain}c`], spec.config.key) ?? plain;
       }
       return { file, ...(rel.includes("/") ? {} : { atRoot: true }), format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
     },

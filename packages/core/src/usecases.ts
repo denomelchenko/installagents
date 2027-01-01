@@ -3237,10 +3237,11 @@ async function repairServer(
     ] };
   }
   const todo = plans.filter((p) => p.state !== "equal");
+  const owners = new Map(plans.map(({ site }) => [site.file, entry.targets.find((id) => adapterList.find((a) => a.id === id)?.config?.(scope, opts)?.file === site.file)]));
   const lockFile = lockPath(surface, scope);
   const resolved = [...new Set(entry.targets.filter((id) => adapterList.some((a) => a.id === id && a.config?.(scope, opts))))];
-  const scopedPlans = plans.filter((p) => { const id = entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === p.site.file); return managedExpected ? doorClaimTargets(adapterList, surface, scope, entry.targets, name, p.site).includes(id ?? "") : id !== undefined; });
-  const doorTargets = [...new Set(scopedPlans.map((p) => entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === p.site.file)).filter((id): id is string => !!id))];
+  const scopedPlans = plans.filter((p) => { const id = owners.get(p.site.file); return managedExpected ? doorClaimTargets(adapterList, surface, scope, entry.targets, name, p.site).includes(id ?? "") : id !== undefined; });
+  const doorTargets = [...new Set(scopedPlans.map((p) => owners.get(p.site.file)).filter((id): id is string => !!id))];
   const answer = askDoor({ verb: "repair", name, scope, destinations: (todo.length ? todo : plans).map(({ site }) => site.file), targets: doorTargets }, { approved: approved || planOnly });
   if (!answer.allowed) {
     await appendEventLocked(surface, scope, { verb: "refusal", name, targets: doorTargets });
@@ -3264,15 +3265,14 @@ async function repairServer(
       } else {
         // D-225: a repaired harness keeps only a home project claim that still matches the lock; a harness this repair does not write loses its claim.
         claimsAfter = [...claims.filter((cl) => cl.name !== name || (resolved.includes(cl.adapterId) && homeProjectClaim(adapterList, surface, entry, cl))), ...plans.map(({ site, value }) => {
-          const id = entry.targets.find((t) => adapterList.find((a) => a.id === t)?.config?.(scope, opts)?.file === site.file)!;
-          return makeClaim(name, entry.digest, id, site, value, at);
+          return makeClaim(name, entry.digest, owners.get(site.file)!, site, value, at);
         })];
       }
       const configOrigins: Record<string, ConfigOrigin> = {};
       const entries = todo.map(({ site, value, expectation }) => {
         const rendered = renderConfigWrite(site, name, value, expectation);
         if (rendered.origin) configOrigins[siteKey(site)] = rendered.origin;
-        const adapterId = entry.targets.find((id) => adapterList.find((a) => a.id === id)?.config?.(scope, opts)?.file === site.file) ?? "";
+        const adapterId = owners.get(site.file);
         if (!adapterId) throw new ConfigError(`no harness in the lock owns the config file ${site.file}`);
         return { artifact: { name, kind: "mcp_server" as const }, adapterId, target: site.file, targetKind: "config" as const,
           sides: entrySides(expectation, value), before: configBeforeInput(rendered)!, after: { kind: "file" as const, digest: rendered.afterDigest!, mode: rendered.mode }, bytes: rendered.next };

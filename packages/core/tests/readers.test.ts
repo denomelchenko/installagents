@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
-import { trustedConfigDestination } from "../src/state.js";
+import { lockPath, readTrustedState, trustedConfigDestination } from "../src/state.js";
+import { withWriterLock } from "../src/lock.js";
 import { EXIT } from "../src/exit.js";
-import { diagnose, installArtifact, installServer, list, readRoots, remove, updateArtifact, verify } from "../src/usecases.js";
+import { diagnose, installArtifact, installServer, list, readRoots, remove, repair, updateArtifact, verify } from "../src/usecases.js";
 import { main, runCli } from "../../cli/src/index.js";
 
 const world = () => {
@@ -444,5 +445,66 @@ describe("D-383: a record that spells a directory differently from the disk", ()
     writeFileSync(path, JSON.stringify(state));
     expect(await run("verify"), out.join("\n")).toBe(EXIT.clean);
     expect(await run("remove", kind === "skill" ? "skill" : "srv", "--confirm"), out.join("\n")).toBe(EXIT.clean);
+  });
+});
+
+describe("D-382: a person renames the OpenCode config under the hub", () => {
+  const setup = () => {
+    const w = world();
+    const dir = join(w.home, ".config", "opencode");
+    mkdirSync(dir, { recursive: true });
+    const surface = { home: w.home, projectRoot: w.project };
+    const out: string[] = [];
+    const run = (...argv: string[]) => main(argv, { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    const other = join(w.root, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "manifest.json"), readFileSync(join(w.srv, "manifest.json"), "utf8").replace('"name":"srv"', '"name":"other"'));
+    return { ...w, surface, other, out, run, json: join(dir, "opencode.json"), jsonc: join(dir, "opencode.jsonc") };
+  };
+  const clean = async (w: ReturnType<typeof setup>, ...argv: string[]) => expect(await w.run(...argv), w.out.join("\n")).toBe(EXIT.clean);
+
+  it("follows an entry into the file it was renamed to", async () => {
+    const w = setup();
+    writeFileSync(w.jsonc, "{}\n");
+    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
+    renameSync(w.jsonc, w.json);
+    writeFileSync(w.jsonc, "{}\n");
+    await clean(w, "verify");
+    await clean(w, "repair", "srv", "--confirm");
+    await clean(w, "remove", "srv", "--confirm");
+    expect(readFileSync(w.json, "utf8")).not.toContain("srv");
+    expect(readTrustedState(w.surface, "user").state.serverClaims ?? []).toEqual([]);
+    await clean(w, "verify");
+  });
+
+  it("is not held by an older claim on the file that no longer has the entries", async () => {
+    const w = setup();
+    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
+    renameSync(w.json, w.jsonc);
+    await clean(w, "install", w.other, "--target", "opencode", "--confirm");
+    writeFileSync(w.json, "{}\n");
+    await clean(w, "verify");
+    await clean(w, "remove", "other", "--confirm");
+    expect(readFileSync(w.jsonc, "utf8")).not.toContain('"other"');
+  });
+
+  it("signs no claim without a harness when the claim goes away while repair waits for the lock", async () => {
+    const w = setup();
+    writeFileSync(w.jsonc, "{}\n");
+    await clean(w, "install", w.srv, "--target", "opencode", "--confirm");
+    writeFileSync(w.json, "{}\n");
+    let pending: ReturnType<typeof repair> | undefined;
+    await withWriterLock(lockPath(w.surface, "user"), async () => {
+      pending = repair(adapters, w.surface, "user", { name: "srv", approved: true, force: false });
+      await new Promise((resolve) => setTimeout(resolve, 300)); // the plan is made; the write waits for this lock
+      // What a remove in another process leaves behind: no claim, so config() answers with the other file.
+      const path = join(w.home, ".installagents", "state.json");
+      const state = JSON.parse(readFileSync(path, "utf8")) as { auth?: unknown; serverClaims: unknown[] };
+      delete state.auth;
+      state.serverClaims = [];
+      writeFileSync(path, JSON.stringify(state));
+    });
+    await pending;
+    expect(() => readTrustedState(w.surface, "user")).not.toThrow();
   });
 });
