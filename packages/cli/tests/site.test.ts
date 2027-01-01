@@ -621,6 +621,9 @@ describe("site", () => {
       expect(html).not.toContain("pulled-in");
       expect(html).not.toContain("c".repeat(12));
       expect(html).toContain(skill.split("/").pop()!);
+      // The user's own entry of the reused name is still listed, with its own digest.
+      const own = (JSON.parse(readFileSync(join(deps.home, ".installagents", "lock.json"), "utf8")) as { entries: { name: string; digest: string }[] }).entries.find((e) => e.name === deps.name)!;
+      expect(html).toContain(own.digest.slice(0, 12));
       expect(await (await fetch(new URL("/journal.html", url))).text()).toContain(skill.split("/").pop()!);
     } finally {
       await close();

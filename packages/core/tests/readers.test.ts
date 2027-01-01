@@ -357,3 +357,23 @@ describe("a linked project server config", () => {
     expect(out).not.toContain("unclaimed");
   });
 });
+
+describe("D-357: repair advice and a project config linked outside the project", () => {
+  it("does not say which outside file holds the entry", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await installServer(adapters, surface, "project", { name: "srv", dir: w.srv, server: { command: "node" }, targets: ["claude-code", "cursor"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const lock = join(w.project, ".installagents", "lock.json");
+    writeFileSync(lock, readFileSync(lock, "utf8").replace(/"digest": ?"[0-9a-f]{64}"/, `"digest":"${"b".repeat(64)}"`));
+    const claude = join(w.project, ".mcp.json");
+    const cursor = join(w.project, ".cursor", "mcp.json");
+    for (const [file, body] of [[claude, "{}"], [cursor, JSON.stringify({ mcpServers: { srv: { command: "mine" } } })]] as const) {
+      const outside = join(w.root, `outside-${file === claude ? "claude" : "cursor"}.json`);
+      writeFileSync(outside, body);
+      rmSync(file);
+      symlinkSync(outside, file);
+    }
+    const out = text(verify(adapters, surface, readRoots(surface), "project"));
+    expect(out).toContain(`delete the srv entry from ${claude}, then run`);
+  });
+});
