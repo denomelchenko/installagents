@@ -56,20 +56,25 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
       } else {
         locks[which] = readLockOnce(which);
         // D-358: entries a project state cannot vouch for are not shown, as for a linked project.
-        if (which === "project") {
-          const project = locks.project;
-          locks.project = projectUnverified(deps, project) !== null ? null : project && projectCovered(deps, project);
-        }
+        if (which === "project" && projectUnverified(deps, locks[which]) !== null) locks[which] = null;
       }
       lockRead.add(which);
     }
     return locks[which];
   };
+  let listedCache: Lockfile | null | undefined;
+  // A listing shows only what the state records; the matrix keeps the whole lock, so a version mismatch stays drift.
+  const listedProject = (): Lockfile | null => {
+    if (listedCache === undefined) {
+      const lock = lockFor("project");
+      listedCache = lock && projectCovered(deps, lock);
+    }
+    return listedCache;
+  };
   let entriesCache: LockEntry[] | null = null;
   const entries = (): LockEntry[] => {
     if (entriesCache === null) {
-      for (const which of scope === "all" ? (["user", "project"] as const) : [scope]) lockFor(which);
-      entriesCache = mergeEntries(locks, scope);
+      entriesCache = mergeEntries({ user: scope === "project" ? null : lockFor("user"), project: scope === "user" ? null : listedProject() }, scope);
     }
     return entriesCache;
   };
@@ -134,7 +139,7 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
     }
     return trust;
   };
-  const installScope = (entry: LockEntry) => installScopeOf(locks.project, entry, resolveAuthIdentity(deps, "user").shared);
+  const installScope = (entry: LockEntry) => installScopeOf(scope === "user" ? null : listedProject(), entry, resolveAuthIdentity(deps, "user").shared);
   return { rows, entries, trustFor, installScope, projectLock: () => readLockOnce("project") };
 }
 
@@ -250,7 +255,8 @@ interface Marker {
 }
 
 interface ScopeSnapshot { lock: Lockfile | null; state: UserState | null; authenticated: boolean }
-type ProjectSnapshot = ScopeSnapshot;
+/** `listed` is the lock cut to the entries the state records; `lock` stays whole for the matrix. */
+type ProjectSnapshot = ScopeSnapshot & { listed?: Lockfile | null };
 
 function sha256Hex(data: Buffer | string): string {
   return createHash("sha256").update(data).digest("hex");
@@ -615,7 +621,8 @@ function siteFiles(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, 
     states,
     authenticated: { user: userSnap.authenticated, project: effectiveProject.authenticated },
   }).filter((r) => scope === "all" || r.scope === scope);
-  const entries = mergeEntries(locks, scope);
+  const listed = { user: locks.user, project: shared ? locks.project : projectSnap?.listed ?? null };
+  const entries = mergeEntries(listed, scope);
   const collision = findCaseCollision(entries.map((e) => e.name));
   if (collision) throw new LockError("artifact names must be unique ignoring case: " + collision[0] + " and " + collision[1] + " collide");
   const metaFor = (digest: string): Metadata | null => {
@@ -652,7 +659,7 @@ function siteFiles(deps: SiteDeps, scope: ExportScope, includeJournal: boolean, 
       ...exported,
       events,
       includeJournal,
-      installScope: installScopeOf(effectiveProject.lock, entry, shared),
+      installScope: installScopeOf(listed.project, entry, shared),
     });
     rendered[`a/${encodeURIComponent(entry.name)}.json`] = jsonLd(entry);
   }
@@ -734,7 +741,7 @@ async function captureProject(deps: SiteDeps, scope: ExportScope, includeJournal
     }
     // D-358: a lock or journal the project state cannot vouch for is not exported.
     if (projectUnverified(deps, snapshot.lock) !== null) snapshot = { lock: null, state: null, authenticated: false };
-    else if (snapshot.authenticated && snapshot.lock) snapshot = { ...snapshot, lock: projectCovered(deps, snapshot.lock) };
+    else if (snapshot.authenticated && snapshot.lock) snapshot = { ...snapshot, listed: projectCovered(deps, snapshot.lock) };
     const events = includeJournal && snapshot.authenticated ? readJournalUnlocked(deps, "project").events : undefined;
     return { events, snapshot, recovered };
   }, { waitMs, scope: "project" });

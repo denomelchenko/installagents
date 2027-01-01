@@ -635,6 +635,27 @@ describe("site", () => {
     expect(exported).not.toContain("c".repeat(12));
   }, 30000);
 
+  it("keeps a skill whose pulled lock names another version as drift, not a healthy copy", async () => {
+    const deps = await seeded();
+    const skill = mkdtempSync(join(tmpdir(), "inproj-"));
+    writeFileSync(join(skill, "SKILL.md"), "# in the project");
+    const lines: string[] = [];
+    expect(await runCli(["install", skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) }), lines.join("\n")).toBe(0);
+    const path = join(deps.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(path, "utf8")) as { entries: { digest: string }[] };
+    lock.entries[0]!.digest = "b".repeat(64);
+    writeFileSync(path, JSON.stringify(lock));
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      expect(await (await fetch(new URL("/installed.html", url))).text()).toContain(">drift<");
+    } finally {
+      await close();
+    }
+    const out = join(mkdtempSync(join(tmpdir(), "out-")), "site");
+    await confirmExport(deps, out, "all");
+    expect(readFileSync(join(out, "installed.html"), "utf8")).toContain(">drift<");
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);
