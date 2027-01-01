@@ -2957,7 +2957,9 @@ export function resolveRemoveTargets(
       let unreadableCause: string | null = null;
       if (!committed && pathPresent(dest)) {
         // D8: an unsigned project lock is never skill ownership evidence; rule 25 is user-private only.
-        if (scope === "project") return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`] };
+        // At home both scopes share one record set, so the user-scope command still reaches a repointed copy.
+        const atHome = canonicalPath(surface.projectRoot) === canonicalPath(surface.home);
+        if (scope === "project") return { ok: false, lines: [`not ours: ${dest} is not a destination the hub recorded`, ...(atHome ? [`run installagents remove ${name} --confirm --force without --project`] : [])] };
         try {
           recordDigest = holdsBytes(dest, entry.digest, join(stateRoot(surface, scope), "store")) ? entry.digest : null;
         } catch (error) {

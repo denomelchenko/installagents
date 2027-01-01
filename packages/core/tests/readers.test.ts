@@ -229,3 +229,23 @@ describe("D-363: drift in one harness", () => {
     expect(readFileSync(cursor, "utf8")).toBe(edited);
   });
 });
+
+describe("D-362: remove --project at home after a second repoint", () => {
+  it("names a command that works when it refuses", async () => {
+    const w = world();
+    const out: string[] = [];
+    const run = (...argv: string[]) => { out.length = 0; return runCli(argv, { home: w.home, projectRoot: w.home, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }); };
+    expect(await run("install", w.skill, "--name", "alpha", "--target", "claude-code", "--confirm")).toBe(EXIT.clean);
+    const link = join(w.home, ".claude");
+    renameSync(link, join(w.home, "moved"));
+    symlinkSync(join(w.home, "moved"), link);
+    expect(await run("repair", "alpha", "--confirm", "--project", "--force"), out.join("\n")).toBe(EXIT.clean);
+    renameSync(join(w.home, "moved"), join(w.home, "moved2"));
+    rmSync(link);
+    symlinkSync(join(w.home, "moved2"), link);
+    await run("repair", "alpha", "--confirm", "--project", "--force");
+    if (await run("remove", "alpha", "--confirm", "--project", "--force") === EXIT.clean) return;
+    expect(out.join("\n")).toContain("remove alpha --confirm --force without --project");
+    expect(await run("remove", "alpha", "--confirm", "--force"), out.join("\n")).toBe(EXIT.clean);
+  });
+});
