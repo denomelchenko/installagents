@@ -421,7 +421,7 @@ describe("runOsApproval", () => {
       if (!next) throw new Error(`unexpected extra dialog: ${command}`);
       return next;
     };
-    const decision = await runOsApproval(approval, { platform: "linux", run });
+    const decision = await runOsApproval(approval, { platform: "linux", env: { DISPLAY: ":0" }, run });
     return { decision, calls };
   };
 
@@ -434,13 +434,26 @@ describe("runOsApproval", () => {
     expect(calls[0]!.args).toContain("120");
   });
 
-  it("treats any other macOS answer as cancelled", async () => {
-    for (const result of [{ code: 0, stdout: "Cancel" }, { code: 1, stdout: "" }, { code: 0, stdout: "Approve" }] as OsCommandResult[]) {
-      if (result.code === 0 && result.stdout === "Approve") continue;
-      const { decision } = await darwinResult(result);
-      expect(decision.approved).toBe(false);
-      if (!decision.approved) expect(decision.reason).toBe("cancelled");
+  it("treats any other macOS answer that exits 0 as cancelled", async () => {
+    for (const stdout of ["cancel", "Cancel", ""]) {
+      const { decision } = await darwinResult({ code: 0, stdout });
+      expect(decision).toMatchObject({ approved: false, reason: "cancelled" });
     }
+  });
+
+  it("calls an osascript that exits 1 unavailable: a Cancel click exits 0", async () => {
+    const { decision } = await darwinResult({ code: 1, stdout: "" });
+    expect(decision).toMatchObject({ approved: false, reason: "unavailable" });
+  });
+
+  it("calls Linux with no display unavailable without spawning a dialog", async () => {
+    let spawned = 0;
+    const run: OsCommandRunner = async () => { spawned += 1; return { code: 1 }; };
+    const decision = await runOsApproval(approval, { platform: "linux", env: {}, run });
+    expect(decision).toMatchObject({ approved: false, reason: "unavailable", detail: "no display is visible to this process" });
+    expect(spawned).toBe(0);
+    await runOsApproval(approval, { platform: "linux", env: { WAYLAND_DISPLAY: "wayland-0" }, run });
+    expect(spawned).toBe(1);
   });
 
   it("maps an AppleScript gave-up to timeout, half-closed never approves", async () => {

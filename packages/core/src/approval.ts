@@ -53,6 +53,8 @@ export interface OsApprovalOptions {
   run?: OsCommandRunner;
   timeoutMs?: number;
   signal?: AbortSignal;
+  /** Read only for DISPLAY and WAYLAND_DISPLAY; it can withhold a dialog, never approve. */
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -280,7 +282,9 @@ function interpret(command: OsDialogCommand, result: OsCommandResult): OsApprova
   if (command.kind === "macos") {
     if (/gave\s*up/i.test(stdout)) return { approved: false, reason: "timeout", detail: "the dialog timed out" };
     if (result.code === 0 && stdout === "Approve") return { approved: true };
-    if (result.code === 0 || result.code === 1) return { approved: false, reason: "cancelled" };
+    if (result.code === 0) return { approved: false, reason: "cancelled" };
+    // The script answers a Cancel click with exit 0, so exit 1 is a dialog that never opened.
+    if (result.code === 1) return { approved: false, reason: "unavailable", detail: "osascript could not show the dialog" };
     return { approved: false, reason: "error", detail: `osascript exited with code ${String(result.code)}` };
   }
   if (command.kind === "zenity") {
@@ -304,6 +308,11 @@ export async function runOsApproval(request: OsApprovalRequest, options: OsAppro
   const commands = osDialogCommand(platform, text, timeoutMs);
   if (commands.length === 0) {
     return { approved: false, reason: "unavailable", detail: `no native approval dialog is available on ${platform}` };
+  }
+  const env = options.env ?? process.env;
+  // zenity and kdialog exit 1 with no display, which would read as a person's Cancel.
+  if (platform === "linux" && !env["DISPLAY"] && !env["WAYLAND_DISPLAY"]) {
+    return { approved: false, reason: "unavailable", detail: "no display is visible to this process" };
   }
   if (launchLines(request.launch ?? []).join("\n").length > MAX_LAUNCH) {
     return { approved: false, reason: "error", detail: "the launch command does not fit in the approval dialog" };
