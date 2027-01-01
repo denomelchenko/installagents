@@ -645,6 +645,8 @@ export function diagnose(
       const name = basename(record.target);
       const entry = lock?.entries.find((e) => e.kind === "skill" && e.name === name && e.digest === record.digest);
       if (!entry) continue;
+      // A file in its place is the missing row's finding, not a root nothing lists.
+      if (pathPresent(record.target) && !lstatSync(record.target).isDirectory()) continue;
       staleSeen.add(record.target);
       let provable = false;
       try {
@@ -707,7 +709,8 @@ export function diagnose(
         return !Object.hasOwn(entries, r.name) || sameJson(entries[r.name], site.value);
       } catch { return false; }
     }
-    if (!r.path) return true;
+    // No row path means nothing was listed there; a file in the way is still somebody's bytes.
+    if (!r.path) return !skillDests(adapterList, surface, scope, r.name, [r.harness]).some((dest) => pathPresent(dest));
     if (repointedDestination(trustedStates[scope], r.name, [r.path])?.present) return false;
     const digest = roots.locks[scope]?.entries.find((e) => e.name === r.name)?.digest;
     if (!digest) return true;

@@ -274,3 +274,19 @@ describe("D-379: a second harness at home under --project", () => {
     expect(text(answer)).toContain("srv is already recorded for claude-code");
   });
 });
+
+describe("D-353: a file where an installed skill was", () => {
+  it("doctor prints only a command that runs", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "alpha", targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const dest = join(w.home, ".claude", "skills", "alpha");
+    rmSync(dest, { recursive: true });
+    writeFileSync(dest, "not a directory");
+    const answer = diagnose(adapters, surface, readRoots(surface), "all");
+    expect(text(answer)).toContain("repair alpha --confirm --force");
+    expect(text(answer)).not.toContain("stale:");
+    const out: string[] = [];
+    expect(await runCli(["repair", "alpha", "--confirm", "--force"], { ...surface, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) }), out.join("\n")).toBe(EXIT.clean);
+  });
+});
