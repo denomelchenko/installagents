@@ -112,7 +112,7 @@ describe("readArtifact", () => {
 });
 
 describe("loaderEnvRefusal (D-351)", () => {
-  const CODE_LOADERS = ["RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "PYTHONSTARTUP", "PYTHONHOME", "GCONV_PATH", "ZDOTDIR", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
+  const CODE_LOADERS = ["RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "PYTHONSTARTUP", "PYTHONHOME", "GCONV_PATH", "ZDOTDIR", "npm_config_node_options", "NPM_CONFIG_NODE_OPTIONS", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
   it.each(CODE_LOADERS)("refuses %s", (key) => {
     expect(loaderEnvRefusal({ command: "node", env: { [key]: "x" } })).toContain(`"${key}"`);
   });

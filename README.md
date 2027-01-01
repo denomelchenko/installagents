@@ -493,7 +493,7 @@ code running as the same OS user (see "OS approval").
 `install` and `update` refuse an artifact whose `server.env` sets `PATH`, `BASH_ENV`, `ZDOTDIR`,
 `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`,
 `PERL5OPT`, `PERL5LIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`,
-`DOTNET_STARTUP_HOOKS`, `GCONV_PATH`, `LD_*` or `DYLD_*`:
+`DOTNET_STARTUP_HOOKS`, `GCONV_PATH`, `npm_config_node_options`, `LD_*` or `DYLD_*`:
 those load code that a dialog showing env names cannot reveal.
 `verify`, `remove` and `repair` still work on an entry installed before this rule, and `repair` writes
 it back as recorded. An `update` whose source is unchanged still answers `unchanged`.
