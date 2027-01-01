@@ -425,6 +425,8 @@ describe("components", () => {
     const css = stylesheet();
     expect(css).toMatch(/\n\.cell-note \{\n  display: block;/);
     expect(css).toMatch(/\.empty__support \{[^}]*overflow-wrap: var\(--digest-wrap\);/);
+    // The skipped-project notice names an absolute path; without a wrap it left its box at 375 px.
+    expect(css).toMatch(/\.notice__line \{[^}]*overflow-wrap: var\(--digest-wrap\);/);
   });
 
   it("prints the doctor command in the repair table, with no --force or unproven note (D-79)", () => {

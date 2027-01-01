@@ -1289,6 +1289,8 @@ tbody tr:last-child td {
 .notice__line {
   margin: 0;
   color: var(--text-primary);
+  /* A notice names a path, which has no break point of its own on a narrow screen. */
+  overflow-wrap: var(--digest-wrap);
 }
 
 .notice__state {
