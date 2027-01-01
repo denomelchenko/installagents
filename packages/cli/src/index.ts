@@ -263,7 +263,14 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
     case "install": {
       const bad = parseGuard(new Set(['--project', '--scope', '--confirm', '--name', '--target', '--show-env', '--force']), 1);
       if (bad) { deps.out(bad); return EXIT.needsHuman; }
-      const dir = rest[0];
+      // D-366: the first token that is not a flag or a flag's value is the path, wherever it sits.
+      const dir = (() => {
+        for (let i = 0; i < rest.length; i++) {
+          if (!rest[i]!.startsWith("--")) return rest[i];
+          if (valueFlags.has(rest[i]!)) i++;
+        }
+        return undefined;
+      })();
       if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) { deps.out("install requires an existing directory"); return EXIT.needsHuman; }
       // A3.6/A3.6a: both use cases validate the same three things for a caller that reaches them with
       // no argv. These stay because this case is the surface a person types into, and it reads the

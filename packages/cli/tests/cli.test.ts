@@ -4520,3 +4520,18 @@ describe("entry points resolve a relative HOME (D-364)", () => {
     expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
   });
 });
+
+// D-366: the path is the one positional the parse guard counts, wherever a flag sits around it.
+describe("install takes the path after a flag (D-366)", () => {
+  it("installs when the flag comes before the path", async () => {
+    const w = world();
+    expect(await runCli(["install", "--target", "codex", w.skill, "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", w.name, "SKILL.md"))).toBe(true);
+  });
+
+  it("does not take a flag as the directory", async () => {
+    const w = world();
+    expect(await runCli(["install", "--confirm", "--target", "codex"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toBe("install requires an existing directory");
+  });
+});
