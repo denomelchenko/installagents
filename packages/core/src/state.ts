@@ -138,7 +138,11 @@ export function trustedConfigDestination(
   if (!isArtifactName(name) || !isNormalizedAbsolutePath(target)) return false;
   const adapter = adapterList.find((a) => a.id === adapterId);
   const site = adapter?.config?.(scope, { home: surface.home, projectRoot: surface.projectRoot });
-  if (!site || canonicalDestination(target) !== canonicalDestination(site.file)) return false;
+  if (!site) return false;
+  // Which sibling a pending write used depends on files that may have appeared or gone since (D-382).
+  const plain = site.file.replace(/c$/, "");
+  const owned = site.format === "jsonc" ? [plain, `${plain}c`] : [site.file];
+  if (!owned.some((file) => canonicalDestination(target) === canonicalDestination(file))) return false;
   return [...(lockBefore?.entries ?? []), ...(lockAfter?.entries ?? [])].some((e) => e.kind === "mcp_server" && e.name === name && e.targets.includes(adapterId));
 }
 
@@ -434,6 +438,19 @@ export function canonicalPath(path: string): string {
 /** For readers: a claim names the config's own path, whether or not that path was linked afterwards. */
 export function claimedAt(siteFile: string, file: string): boolean {
   return siteFile === canonicalPath(file) || siteFile === join(canonicalPath(dirname(file)), basename(file));
+}
+
+/**
+ * Which of two sibling config files this scope's claim names. Read without authentication on purpose:
+ * it only chooses between two files of one scope, and every write still verifies the state.
+ */
+export function claimedSibling(surface: Surface, scope: Scope, adapterId: string, files: readonly string[]): string | null {
+  try {
+    const identity = resolveAuthIdentity(surface, scope);
+    if (identity.authScope === "project" && projectStateLink(surface)) return null;
+    const claims = readState(join(identity.stateRoot, "state.json"))?.serverClaims ?? [];
+    return files.find((file) => claims.some((c) => c.adapterId === adapterId && claimedAt(c.siteFile, file))) ?? null;
+  } catch { return null; }
 }
 
 /** A destination keeps its exact leaf name; only its containing directory follows symlinks. */

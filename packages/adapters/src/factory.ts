@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import type { Adapter, Artifact, Conformance, InstallTarget, Materialization, Moved, Scope } from "../../core/src/adapter.js";
 import type { ConfigFormat } from "../../core/src/config.js";
 import type { McpServer } from "../../core/src/manifest.js";
+import { claimedSibling } from "../../core/src/state.js";
 
 export interface ConfigSpec {
   user: string;
@@ -42,7 +43,12 @@ export function makeDirAdapter(spec: DirAdapterSpec): Adapter {
       const root = scope === "user" ? opts.home : (opts.projectRoot ?? process.cwd());
       // An existing `.jsonc` is the person's config; a second `.json` beside it would be a rival.
       const plain = join(root, rel);
-      const file = spec.config.format === "jsonc" && !existsSync(plain) && existsSync(`${plain}c`) ? `${plain}c` : plain;
+      let file = plain;
+      if (spec.config.format === "jsonc" && existsSync(`${plain}c`)) {
+        // With both on disk the hub stays in the one its claim names (D-382).
+        const surface = { home: opts.home, projectRoot: opts.projectRoot ?? process.cwd() };
+        file = !existsSync(plain) ? `${plain}c` : claimedSibling(surface, scope, spec.id, [plain, `${plain}c`]) ?? plain;
+      }
       return { file, ...(rel.includes("/") ? {} : { atRoot: true }), format: spec.config.format, key: spec.config.key, entry: spec.config.entry, sourceUrl: spec.config.sourceUrl };
     },
     async materialize(a: Artifact, t: InstallTarget): Promise<Materialization> {

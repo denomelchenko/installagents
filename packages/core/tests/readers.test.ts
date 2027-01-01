@@ -3,6 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adapters } from "../../adapters/src/registry.js";
+import { trustedConfigDestination } from "../src/state.js";
 import { EXIT } from "../src/exit.js";
 import { diagnose, installArtifact, installServer, list, readRoots, remove, updateArtifact, verify } from "../src/usecases.js";
 import { main, runCli } from "../../cli/src/index.js";
@@ -384,13 +385,45 @@ describe("OpenCode reads opencode.json and opencode.jsonc together", () => {
     const dir = join(w.home, ".config", "opencode");
     mkdirSync(dir, { recursive: true });
     const [json, jsonc] = [join(dir, "opencode.json"), join(dir, "opencode.jsonc")];
-    writeFileSync(jsonc, "{}\n");
-    const out: string[] = [];
-    const run = (...argv: string[]) => main(argv, { home: w.home, projectRoot: w.project, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
-    expect(await run("install", w.srv, "--target", "opencode", "--confirm"), out.join("\n")).toBe(EXIT.clean);
+    writeFileSync(jsonc, '{ "mcp": { "srv": { "type": "local", "command": ["mine"] } } }\n');
     writeFileSync(json, "{}\n");
-    expect(await run("repair", "srv", "--confirm"), out.join("\n")).toBe(EXIT.needsHuman);
+    const out: string[] = [];
+    const code = await main(["install", w.srv, "--target", "opencode", "--confirm"], { home: w.home, projectRoot: w.project, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    expect(code, out.join("\n")).toBe(EXIT.needsHuman);
     expect(out.join("\n")).toContain(`${jsonc} already holds a server named srv`);
     expect(readFileSync(json, "utf8")).toBe("{}\n");
+  });
+});
+
+describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
+  const setup = () => {
+    const w = world();
+    const dir = join(w.home, ".config", "opencode");
+    mkdirSync(dir, { recursive: true });
+    const out: string[] = [];
+    const run = (...argv: string[]) => main(argv, { home: w.home, projectRoot: w.project, out: (line) => out.push(line), approveOs: async () => ({ approved: true }) });
+    return { ...w, out, run, json: join(dir, "opencode.json"), jsonc: join(dir, "opencode.jsonc") };
+  };
+
+  it.each(["jsonc", "json"] as const)("verifies and removes the entry written to the .%s after the other file appears", async (first) => {
+    const w = setup();
+    const [mine, theirs] = first === "jsonc" ? [w.jsonc, w.json] : [w.json, w.jsonc];
+    if (first === "jsonc") writeFileSync(mine, "{}\n");
+    expect(await w.run("install", w.srv, "--target", "opencode", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
+    writeFileSync(theirs, "{}\n");
+    for (const verb of ["verify", "doctor"]) expect(await w.run(verb), w.out.join("\n")).toBe(EXIT.clean);
+    expect(await w.run("repair", "srv", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
+    expect(await w.run("remove", "srv", "--confirm"), w.out.join("\n")).toBe(EXIT.clean);
+    expect(existsSync(mine) ? readFileSync(mine, "utf8") : "").not.toContain("srv");
+    expect(readFileSync(theirs, "utf8")).toBe("{}\n");
+  });
+
+  it("lets recovery restore either sibling, and no other file", () => {
+    const w = setup();
+    writeFileSync(w.json, "{}\n");
+    writeFileSync(w.jsonc, "{}\n");
+    const lock = { version: 1, entries: [{ name: "srv", kind: "mcp_server", targets: ["opencode"] }] } as never;
+    const trusted = (target: string) => trustedConfigDestination(adapters, { home: w.home, projectRoot: w.project }, "user", "srv", "opencode", target, lock);
+    expect([trusted(w.json), trusted(w.jsonc), trusted(join(w.home, ".config", "opencode", "config.json"))]).toEqual([true, true, false]);
   });
 });
