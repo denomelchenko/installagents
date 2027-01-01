@@ -279,7 +279,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
       // `hub_update`, reinstalling from a ref whose basename is not the entry's — names it here
       // instead of letting the directory decide. `assertArtifactName` judges the value either way.
       const name = flag("--name") ?? (basename(resolve(dir)) || "artifact");
-      if (refused(() => assertArtifactName(name, "install"))) return EXIT.needsHuman;
+      if (refused(() => assertArtifactName(name, flag("--name") === undefined ? "install (the name comes from the directory: pass --name)" : "install"))) return EXIT.needsHuman;
       // S1.12: a write names the harness it lands in. A default would write into one nobody named.
       const targets = (flag("--target") ?? "").split(",").map((s) => s.trim()).filter(Boolean);
       if (!targets.length) {

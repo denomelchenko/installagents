@@ -4535,3 +4535,17 @@ describe("install takes the path after a flag (D-366)", () => {
     expect(w.lines.join("\n")).toBe("install requires an existing directory");
   });
 });
+
+// D-375: a name taken from the directory is refused with the flag that fixes it.
+describe("install names --name when the directory name is refused (D-375)", () => {
+  it("names --name for a directory with a space and accepts it with --name", async () => {
+    const w = world();
+    const spaced = join(dirname(w.skill), "my skill");
+    cpSync(w.skill, spaced, { recursive: true });
+    expect(await runCli(["install", spaced, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+    expect(w.lines.join("\n")).toContain("--name");
+    w.lines = [];
+    expect(await runCli(["install", spaced, "--name", "my-skill", "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(join(w.home, ".agents", "skills", "my-skill", "SKILL.md"))).toBe(true);
+  });
+});
