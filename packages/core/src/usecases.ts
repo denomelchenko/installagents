@@ -567,12 +567,17 @@ export function diagnose(
   // Reachability mirrors prune: records named by either lock/trusted state, their blobs; a missing
   // record keeps every blob because the store cannot tell which ones it uses.
   {
-    const namedDigests = new Set<string>();
-    for (const which of ["user", "project"] as const) {
-      for (const entry of roots.locks[which]?.entries ?? []) namedDigests.add(entry.digest);
-      for (const record of trustedStates[which]?.records ?? []) namedDigests.add(record.digest);
-      for (const claim of trustedStates[which]?.serverClaims ?? []) namedDigests.add(claim.artifactDigest);
-    }
+    // A digest keeps files alive only in the store of the scope that names it; a shared root holds both scopes.
+    const namedFor = (which: Scope): Set<string> => {
+      const named = new Set<string>();
+      const sharedRoot = canonicalPath(stateRoot(surface, "user")) === canonicalPath(stateRoot(surface, "project"));
+      for (const scope of sharedRoot ? (["user", "project"] as const) : [which]) {
+        for (const entry of roots.locks[scope]?.entries ?? []) named.add(entry.digest);
+        for (const record of trustedStates[scope]?.records ?? []) named.add(record.digest);
+        for (const claim of trustedStates[scope]?.serverClaims ?? []) named.add(claim.artifactDigest);
+      }
+      return named;
+    };
     const seenStores = new Set<string>();
     for (const which of scopes) {
       if (linkedProject && which === "project") continue;
@@ -590,6 +595,7 @@ export function diagnose(
             try { size += statSync(join(store, sub, name)).size; } catch { /* raced or vanished while measuring */ }
           }
         }
+        const namedDigests = namedFor(which);
         const readable = new Set<string>();
         const reachable = new Set<string>();
         for (const digest of namedDigests) {

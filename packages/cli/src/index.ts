@@ -508,13 +508,16 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
         const user = readLockOrRefuse("user");
         const project = readLockOrRefuse("project");
         if (!user || !project) return { failed: true };
-        const namedDigests = new Set([...user.entries, ...project.entries].map((e) => e.digest));
+        // D-354: a digest keeps files alive only in the store of the scope that names it; a shared root holds both scopes.
+        const namedBy: Record<Scope, Set<string>> = { user: new Set(), project: new Set() };
         for (const which of ["user", "project"] as const) {
+          for (const entry of (which === "user" ? user : project).entries) namedBy[which].add(entry.digest);
           if (which === "project" && projectStateLink(deps)) continue;
           const trusted = readTrustedState(deps, which);
-          for (const record of trusted.state.records) namedDigests.add(record.digest);
-          for (const claim of trusted.state.serverClaims ?? []) namedDigests.add(claim.artifactDigest);
+          for (const record of trusted.state.records) namedBy[which].add(record.digest);
+          for (const claim of trusted.state.serverClaims ?? []) namedBy[which].add(claim.artifactDigest);
         }
+        const namedIn = (which: Scope): Set<string> => shared ? new Set([...namedBy.user, ...namedBy.project]) : namedBy[which];
         const doomedByScope = new Map<Scope, PreviewDelete[]>();
         let unreadable: string | null = null;
         for (const which of visited) {
@@ -522,6 +525,7 @@ export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
           const root = join(stateRootAt, "store");
           if (!existsSync(root)) continue;
           const held = listStore(root);
+          const namedDigests = namedIn(which);
           const own = (which === "user" ? user : project).entries.map((e) => e.digest);
           const readable = new Set<string>();
           const reachable = new Set<string>();

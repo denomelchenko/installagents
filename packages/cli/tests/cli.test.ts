@@ -2060,35 +2060,35 @@ describe("prune", () => {
     expect(existsSync(storeFile(w.home, "trees", superseded))).toBe(false); // the dead records still went
   });
 
-  it("keeps a digest only the other scope's lock names", async () => {
+  it("prunes a user store version that only the project lock names, and keeps the project store", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
     expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
-    const user = storeFiles(w.home);
     const project = storeFiles(w.projectRoot);
     w.lines = [];
-    // The user lock no longer names the first version, the project lock still does: the reference
-    // set is both locks, so that version's user-store records survive.
+    // The user lock no longer names the first version; the project lock naming it does not keep it in the user store (D-354).
     expect(await runCli(["prune", "--confirm", "--scope", "user"], deps(w))).toBe(EXIT.clean);
-    expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
-    expect(storeFiles(w.home)).toEqual(user);
+    expect(w.lines.join("\n")).toMatch(/^pruned 3 files \(\d+ bytes\)$/m);
+    expect(storeFiles(w.home).size).toBe(4);
     expect(storeFiles(w.projectRoot)).toEqual(project);
   });
 
-  it("keeps a user store tree a project state record names when pruning the user scope", async () => {
+  it("prunes a user store tree that only a project state record names, and keeps the project copy", async () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", "claude-code", "--confirm"], deps(w))).toBe(EXIT.clean);
     const digest = lockedDigest(w.home);
     expect(await runCli(["install", w.skill, "--target", "codex", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
     w.lines = [];
     expect(await runCli(["remove", w.name, "--confirm"], deps(w))).toBe(EXIT.clean);
-    // The project lock no longer names the digest; the project state record is the only reference left.
+    // The project lock no longer names the digest; the project state record names it, but only in the project store (D-354).
     writeFileSync(join(w.projectRoot, ".installagents", "lock.json"), JSON.stringify({ version: 1, entries: [] }));
+    expect(existsSync(storeFile(w.projectRoot, "trees", digest))).toBe(true);
     w.lines = [];
     expect(await runCli(["prune", "--scope", "user", "--confirm"], deps(w))).toBe(EXIT.clean);
-    expect(existsSync(storeFile(w.home, "trees", digest))).toBe(true);
+    expect(existsSync(storeFile(w.home, "trees", digest))).toBe(false);
+    expect(existsSync(storeFile(w.projectRoot, "trees", digest))).toBe(true);
   });
 
   it("touches nothing outside the store", async () => {
@@ -4601,5 +4601,63 @@ describe("a read-only state directory (D-367)", () => {
     } finally {
       chmodSync(state, 0o700);
     }
+  });
+});
+
+// D-354: a digest named by one scope keeps no file alive in the other scope's store.
+describe("prune reachability is per store (D-354)", () => {
+  it("prunes a project store file that only the user lock names", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(storeFiles(w.projectRoot).size).toBeGreaterThan(0);
+    const userBefore = storeFiles(w.home);
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(storeFiles(w.projectRoot).size).toBe(0);
+    expect(storeFiles(w.home)).toEqual(userBefore);
+  });
+
+  it("reports the same project store files as pruneable that prune deletes", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["remove", w.name, "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    w.lines = [];
+    expect(await runCli(["doctor", "--scope", "project"], deps(w))).toBe(EXIT.clean);
+    const reported = /^store \(project\): \d+ bytes, (\d+) pruneable files/m.exec(w.lines.join("\n"))?.[1];
+    w.lines = [];
+    expect(await runCli(["prune", "--scope", "project"], deps(w))).toBe(EXIT.needsHuman);
+    const wouldDelete = /^would delete (\d+) files/m.exec(w.lines.join("\n"))?.[1];
+    expect(Number(reported)).toBeGreaterThan(0);
+    expect(reported).toBe(wouldDelete);
+  });
+
+  it("keeps the live project version that the project lock still names", async () => {
+    const w = world();
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    writeFileSync(join(w.skill, "SKILL.md"), "# demo v2");
+    expect(await runCli(["install", w.skill, "--target", "claude-code", "--project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    const live = lockedDigest(w.projectRoot);
+    expect(await runCli(["prune", "--scope", "project", "--confirm"], deps(w))).toBe(EXIT.clean);
+    expect(existsSync(storeFile(w.projectRoot, "trees", live))).toBe(true);
+    expect(existsSync(storeFile(w.projectRoot, "meta", `${live}.json`))).toBe(true);
+  });
+  // When home is the project root both scopes share one state root, so each scope's names count for both.
+  it("keeps a file either scope names when home is the project root", async () => {
+    const w = world();
+    const shared = { ...deps(w), projectRoot: w.home };
+    expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], shared)).toBe(EXIT.clean);
+    const other = join(dirname(w.skill), "other-skill");
+    cpSync(w.skill, other, { recursive: true });
+    writeFileSync(join(other, "SKILL.md"), "# other");
+    expect(await runCli(["install", other, "--target", "claude-code", "--project", "--confirm"], shared)).toBe(EXIT.clean);
+    const before = storeFiles(w.home);
+    w.lines = [];
+    expect(await runCli(["prune", "--confirm"], shared)).toBe(EXIT.clean);
+    expect(w.lines.join("\n")).toContain("pruned 0 files (0 bytes)");
+    expect(storeFiles(w.home)).toEqual(before);
   });
 });
