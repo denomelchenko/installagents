@@ -508,3 +508,20 @@ describe("D-382: a person renames the OpenCode config under the hub", () => {
     expect(() => readTrustedState(w.surface, "user")).not.toThrow();
   });
 });
+
+describe("D-383: respelling a state keeps it writable and complete", () => {
+  it("leaves no two claims with one key, and moves the origin of a config with it", () => {
+    const w = world();
+    const file = join(realpathSync.native(w.home), ".claude.json");
+    const upper = file.replace(/home\/\.claude\.json$/, "HOME/.claude.json");
+    if (!existsSync(w.home.replace(/home$/, "HOME"))) return;
+    writeFileSync(file, "{}\n");
+    mkdirSync(join(w.home, ".installagents"), { recursive: true });
+    const claim = (siteFile: string) => ({ kind: "mcp_server", name: "srv", artifactDigest: "a".repeat(64), adapterId: "claude-code", siteFile, expectedFragmentDigest: "b".repeat(64), state: "committed", at: "2026-12-01T00:00:00.000Z" });
+    const claims = [claim(upper), claim(upper.replace("/HOME/", "/Home/"))];
+    writeFileSync(join(w.home, ".installagents", "state.json"), JSON.stringify({ version: 1, records: [], serverClaims: claims, configOrigins: { [upper]: { file: null } } }));
+    const { state } = readTrustedState({ home: w.home, projectRoot: w.project }, "user");
+    expect(new Set(state.serverClaims!.map((c) => c.siteFile)).size).toBe(2);
+    expect(Object.keys(state.configOrigins!)).toEqual([file]);
+  });
+});

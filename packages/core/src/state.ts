@@ -475,14 +475,26 @@ function respelled(stored: string): string {
 
 function withDiskSpelling(state: UserState): UserState {
   const claims = state.serverClaims;
+  const key = (c: ServerClaim, siteFile: string): string => JSON.stringify([c.name, c.adapterId, siteFile]);
+  // Two claims respelled into one would make the state invalid on the next write, so the later one keeps its spelling.
+  const taken = new Set((claims ?? []).filter((c) => respelled(c.siteFile) === c.siteFile).map((c) => key(c, c.siteFile)));
+  const origins = state.configOrigins && { ...state.configOrigins };
+  for (const file of Object.keys(origins ?? {})) {
+    const now = respelled(file);
+    if (now === file || Object.hasOwn(origins!, now)) continue;
+    origins![now] = origins![file]!;
+    delete origins![file];
+  }
   return {
     ...state,
     records: state.records.map((r) => r.real === undefined ? r : { ...r, real: respelled(r.real) }),
     ...(claims ? { serverClaims: claims.map((c) => {
       const siteFile = respelled(c.siteFile);
-      // Two claims respelled into one would make the state invalid on the next write.
-      return claims.some((o) => o !== c && o.name === c.name && o.adapterId === c.adapterId && o.siteFile === siteFile) ? c : { ...c, siteFile };
+      if (siteFile === c.siteFile || taken.has(key(c, siteFile))) return c;
+      taken.add(key(c, siteFile));
+      return { ...c, siteFile };
     }) } : {}),
+    ...(origins ? { configOrigins: origins } : {}),
   };
 }
 
