@@ -200,3 +200,16 @@ describe("D-352: a symlinked HOME", () => {
     expect(readFileSync(join(w.home, ".claude.json"), "utf8")).toContain("srv");
   });
 });
+
+describe.runIf(folds)("D-365: a case-only rename of an installed directory", () => {
+  it("keeps the row matched", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await installArtifact(adapters, surface, "user", { dir: w.skill, name: "Demo", targets: ["claude-code"], approved: true, force: false })).code).toBe(EXIT.clean);
+    const base = join(w.home, ".claude", "skills");
+    renameSync(join(base, "Demo"), join(base, "demo"));
+    const answer = verify(adapters, surface, readRoots(surface), "user");
+    expect(answer.code, text(answer)).toBe(EXIT.clean);
+    expect(list(adapters, surface, readRoots(surface), "user").data.map((r) => [r.name, r.origin])).toEqual([["Demo", "hub"]]);
+  });
+});

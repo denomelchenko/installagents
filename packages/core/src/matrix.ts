@@ -93,7 +93,12 @@ export function buildMatrix(
     return at !== top && !at.startsWith(top.endsWith(sep) ? top : top + sep);
   };
   // A record names one spelling of a destination; a linked skills root gives it a second one.
-  const destKey = (path: string): string => join(canonical(dirname(path)), basename(path));
+  // A link keeps its own leaf; anything else takes the spelling on disk, so a case-only rename still matches.
+  const destKey = (path: string): string => {
+    let link = true;
+    try { link = lstatSync(path).isSymbolicLink(); } catch { /* absent: keep the given leaf */ }
+    return link ? join(canonical(dirname(path)), basename(path)) : canonical(path);
+  };
   // Indexes are built once per request: a shared root or a shared config file is read once, not once
   // per adapter, and lock lookups no longer scan every entry for every name.
   const lockByName = new Map<Scope, Map<string, LockLike["entries"][number]>>();
@@ -181,10 +186,12 @@ export function buildMatrix(
         if (!existsSync(target.base)) continue;
         if (scope === "project" && leavesProject(target.base)) { refuse(adapter, target.base, false); continue; }
         const names = listBase(target.base);
-        for (const name of names) {
-          if (isTxSlotName(name)) continue;
+        for (const found of names) {
+          if (isTxSlotName(found)) continue;
+          const path = join(target.base, found);
+          // The lock's spelling wins where the volume says both names are this one directory.
+          const name = lock.has(found) ? found : [...lock.keys()].find((key) => key.toLowerCase() === found.toLowerCase() && canonical(join(target.base, key)) === canonical(path)) ?? found;
           if (wanted && !wanted.has(name)) continue;
-          const path = join(target.base, name);
           const stat = lstatSync(path);
           const isLink = stat.isSymbolicLink();
           if (!isLink && !stat.isDirectory()) {
