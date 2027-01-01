@@ -650,14 +650,14 @@ export function readTrustedState(surface: Surface, scope: Scope): TrustedState {
     if (error instanceof RecordError) {
       let pending = false;
       try { const doc = readJsonFile<Record<string, unknown>>(path); pending = !!doc && typeof doc === "object" && !Array.isArray(doc) && Object.hasOwn(doc, "pending") && doc.pending !== undefined; } catch { /* unreadable stays a record error */ }
-      if (pending) throw new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; inspect installagents doctor and remove the project .installagents/state.json metadata manually before retrying`);
+      if (pending) throw new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; remove that file manually before retrying`);
     }
     throw error;
   }
   if (!raw) return { identity, exists: false, state: { version: 1, records: [] }, legacy: false, path };
   const hasPending = raw.pending !== undefined;
-  const badPending = (): Error => new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; inspect installagents doctor and remove the project .installagents/state.json metadata manually before retrying`);
-  const badState = (): Error => new UntrustedProjectStateError(`the project state at ${path} is untrusted (unsigned, wrong key, or bad MAC); inspect installagents doctor, then remove the project .installagents/state.json metadata before retrying any write`);
+  const badPending = (): Error => new UntrustedPendingError(`the pending transaction in ${path} is untrusted or malformed; remove that file manually before retrying`);
+  const badState = (): Error => new UntrustedProjectStateError(`the ${identity.authScope} state at ${path} is untrusted (unsigned, wrong key, or bad MAC); remove that file before retrying any write`);
   const auth = raw.auth;
   if (auth === undefined) {
     if (hasPending) throw badPending();

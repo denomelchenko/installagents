@@ -137,3 +137,17 @@ describe.runIf(folds)("D-380: two spellings of HOME", () => {
     expect(existsSync(join(home, ".mcp.json"))).toBe(false);
   });
 });
+
+describe("D-356: a damaged user state", () => {
+  it("is called the user state and does not send the person to the command they ran", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    const file = join(w.home, ".installagents", "state.json");
+    writeFileSync(file, readFileSync(file, "utf8").replace(/("mac"\s*:\s*")[0-9a-f]+/, `$1${"0".repeat(64)}`));
+    const answer = diagnose(adapters, surface, readRoots(surface), "user");
+    expect(text(answer)).toContain(`the user state at ${file} is untrusted`);
+    expect(text(answer)).not.toContain("project state");
+    expect(text(answer)).not.toContain("inspect installagents doctor");
+  });
+});
