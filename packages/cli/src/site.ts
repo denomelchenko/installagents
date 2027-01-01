@@ -8,7 +8,7 @@ import { findCaseCollision, LockError, mergeEntries, readLock, withWriterLock, t
 import { AuthKeyUnavailableError, InvalidAuthKeyError, lockPath, projectStateLink, readTrustedState, resolveAuthIdentity, statePath, stateRoot, UntrustedPendingError, UntrustedProjectStateError, type UserState } from "../../core/src/state.js";
 import { readMeta, StoreError } from "../../core/src/store.js";
 import { JournalError, mergeJournalSnapshots, readJournalUnlocked, snapshotJournal, type JournalEvent, type JournalSnapshot } from "../../core/src/journal.js";
-import { RECOVERED_NOTE, planDigest, projectNotVerified, projectUncovered, recoverPendingUnderLock, userNotVerified } from "../../core/src/usecases.js";
+import { RECOVERED_NOTE, planDigest, projectCovered, projectNotVerified, projectUncovered, recoverPendingUnderLock, userNotVerified } from "../../core/src/usecases.js";
 import { axesFor, type Metadata } from "../../core/src/manifest.js";
 import type { Scope } from "../../core/src/adapter.js";
 import { AXES, KINDS, axisState, axisWord, displayPath, printableReference, sanitizeExportText, withNotice, type Mode, type Trust } from "../../web/src/components.js";
@@ -56,7 +56,10 @@ function siteSession(deps: SiteDeps, scope: Scope | "all") {
       } else {
         locks[which] = readLockOnce(which);
         // D-358: entries a project state cannot vouch for are not shown, as for a linked project.
-        if (which === "project" && projectUnverified(deps, locks[which]) !== null) locks[which] = null;
+        if (which === "project") {
+          const project = locks.project;
+          locks.project = projectUnverified(deps, project) !== null ? null : project && projectCovered(deps, project);
+        }
       }
       lockRead.add(which);
     }
@@ -163,6 +166,15 @@ function projectUnverified(deps: SiteDeps, lock: Lockfile | null): string | null
 
 /** The notice every HTML page and the preview carry when the project state is skipped: a link, or a state that cannot be verified. */
 function projectSkipNotice(deps: SiteDeps, readProjectLock: () => Lockfile | null): string | null {
+  const skipped = projectSkipped(deps, readProjectLock);
+  if (skipped !== null) return skipped;
+  // A verified state may still not cover every line of a lock that came with the repository.
+  const lock = readProjectLock();
+  return lock && projectCovered(deps, lock).entries.length < lock.entries.length ? `Project lock entries with no record in ${statePath(deps, "project")} are not shown.` : null;
+}
+
+/** The sentence for a project whose state, lock and journal are all left out. */
+function projectSkipped(deps: SiteDeps, readProjectLock: () => Lockfile | null): string | null {
   const link = projectStateLink(deps);
   if (link !== null) return `Project state skipped: ${link} is a link.`;
   const unverified = (): string => `Project state skipped: ${statePath(deps, "project")} is not verified.`;
@@ -722,6 +734,7 @@ async function captureProject(deps: SiteDeps, scope: ExportScope, includeJournal
     }
     // D-358: a lock or journal the project state cannot vouch for is not exported.
     if (projectUnverified(deps, snapshot.lock) !== null) snapshot = { lock: null, state: null, authenticated: false };
+    else if (snapshot.authenticated && snapshot.lock) snapshot = { ...snapshot, lock: projectCovered(deps, snapshot.lock) };
     const events = includeJournal && snapshot.authenticated ? readJournalUnlocked(deps, "project").events : undefined;
     return { events, snapshot, recovered };
   }, { waitMs, scope: "project" });
@@ -1283,7 +1296,7 @@ async function collectJournal(deps: SiteDeps, scope: ExportScope, limit: number,
   const roots: Scope[] = shared ? ["user"] : scope === "all" ? ["user", "project"] : [scope];
   const snapshots: JournalSnapshot[] = [];
   for (const which of roots) {
-    if (which === "project" && projectSkipNotice(deps, readProjectLock) !== null) continue;
+    if (which === "project" && projectSkipped(deps, readProjectLock) !== null) continue;
     try {
       snapshots.push(await snapshotJournal(deps, which, { limit }));
     } catch (error) {

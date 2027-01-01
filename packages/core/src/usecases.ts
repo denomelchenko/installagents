@@ -123,6 +123,18 @@ export function list(
   return { code: EXIT.clean, lines, data: rows };
 }
 
+/** The project lock entries a verified project state holds a record or claim for; a pulled lock can name more. */
+export function projectCovered(surface: Surface, lock: Lockfile): Lockfile {
+  if (resolveAuthIdentity(surface, "project").shared) return lock;
+  const { state } = readTrustedState(surface, "project");
+  return {
+    ...lock,
+    entries: lock.entries.filter((e) => e.kind === "mcp_server"
+      ? state.serverClaims?.some((c) => c.name === e.name && c.artifactDigest === e.digest)
+      : state.records.some((r) => r.state === "committed" && r.digest === e.digest && basename(r.target) === e.name)),
+  };
+}
+
 /**
  * D-249: an untrusted project state contributes no project rows, so "ok" would vouch for nothing.
  * Returns the `not verified:` line, or null when the project state answers for the lock.

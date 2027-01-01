@@ -603,6 +603,35 @@ describe("site", () => {
     }
   }, 30000);
 
+  it("does not show a project lock entry the signed project state has no record for", async () => {
+    const deps = await seeded();
+    const skill = mkdtempSync(join(tmpdir(), "inproj-"));
+    writeFileSync(join(skill, "SKILL.md"), "# in the project");
+    const lines: string[] = [];
+    expect(await runCli(["install", skill, "--target", "codex", "--project", "--confirm"], { home: deps.home, projectRoot: deps.projectRoot, out: (l) => lines.push(l), approveOs: async () => ({ approved: true as const }) }), lines.join("\n")).toBe(0);
+    const path = join(deps.projectRoot, ".installagents", "lock.json");
+    const lock = JSON.parse(readFileSync(path, "utf8")) as { entries: { name: string; digest: string }[] };
+    // What a pull can add: a new name, and the name of an artifact the user installed for themselves.
+    lock.entries.push({ ...lock.entries[0]!, name: "pulled-in", digest: "b".repeat(64) }, { ...lock.entries[0]!, name: deps.name, digest: "c".repeat(64) });
+    writeFileSync(path, JSON.stringify(lock));
+    const { url, close } = await serveSite(deps, 0);
+    try {
+      const html = await (await fetch(new URL("/catalog.html", url))).text();
+      expect(html).toContain("Project lock entries with no record");
+      expect(html).not.toContain("pulled-in");
+      expect(html).not.toContain("c".repeat(12));
+      expect(html).toContain(skill.split("/").pop()!);
+      expect(await (await fetch(new URL("/journal.html", url))).text()).toContain(skill.split("/").pop()!);
+    } finally {
+      await close();
+    }
+    const out = join(mkdtempSync(join(tmpdir(), "out-")), "site");
+    await confirmExport(deps, out, "all");
+    const exported = readFileSync(join(out, "catalog.html"), "utf8");
+    expect(exported).not.toContain("pulled-in");
+    expect(exported).not.toContain("c".repeat(12));
+  }, 30000);
+
   it("serves the catalog, the doctor page and an artifact's JSON data", async () => {
     const deps = await seeded();
     const { url, close } = await serveSite(deps, 0);
