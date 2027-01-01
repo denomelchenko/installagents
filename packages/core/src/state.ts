@@ -412,7 +412,8 @@ export interface AuthIdentity {
 }
 
 function tryRealpath(path: string): string | null {
-  try { return realpathSync(path); } catch { return null; }
+  // native: the spelling on disk, so NFC, NFD and case variants of one directory compare equal.
+  try { return realpathSync.native(path); } catch { return null; }
 }
 
 /** Resolve the nearest existing ancestor, then reattach a missing suffix: one spelling for an existing or future path. */

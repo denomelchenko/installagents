@@ -118,3 +118,22 @@ describe("D-348: a symlinked config", () => {
     for (const verb of [list, verify, diagnose]) expect(verb(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
   });
 });
+
+// Only a volume that folds Unicode normalisation has two spellings of one directory.
+const folds = (() => {
+  const dir = mkdtempSync(join(tmpdir(), "nf-"));
+  mkdirSync(join(dir, "Caf\u00e9"));
+  return existsSync(join(dir, "Cafe\u0301"));
+})();
+
+describe.runIf(folds)("D-380: two spellings of HOME", () => {
+  it("are one home, so a project server install is refused before it writes", async () => {
+    const w = world();
+    const home = join(w.root, "Caf\u00e9");
+    mkdirSync(home);
+    const surface = { home: join(w.root, "Cafe\u0301"), projectRoot: home };
+    const answer = await server(surface, w.srv, "project");
+    expect(answer.code, text(answer)).toBe(EXIT.needsHuman);
+    expect(existsSync(join(home, ".mcp.json"))).toBe(false);
+  });
+});

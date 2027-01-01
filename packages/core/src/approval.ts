@@ -7,7 +7,7 @@ import type { McpServer } from "./manifest.js";
 /** Resolve a path the way comparisons resolve it: realpath when it exists, resolve otherwise. */
 export function canonical(path: string): string {
   try {
-    return realpathSync(path);
+    return realpathSync.native(path);
   } catch {
     return resolve(path);
   }
