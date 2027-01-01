@@ -2175,7 +2175,7 @@ export async function installArtifact(
       if (code === null) throw error;
       return { code, lines: [(error as Error).message] };
     }
-    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "skill");
+    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "skill", name, targets);
     if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
   }
   // Two harnesses can share one skills root (codex and openhands both use .agents/skills).
@@ -2339,7 +2339,7 @@ function movedRefusal(adapterList: readonly Adapter[], surface: Surface, scope: 
 }
 
 /** Refusal when a project-scope write at home would leave a harness with a second server file or skills directory. */
-function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], scope: Scope, ids: readonly string[], kind: "skill" | "mcp_server"): string | null {
+function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], scope: Scope, ids: readonly string[], kind: "skill" | "mcp_server", name = "", asked: readonly string[] = ids): string | null {
   if (scope !== "project" || canonicalPath(surface.projectRoot) !== canonicalPath(surface.home)) return null;
   const opts = { home: surface.home, projectRoot: surface.projectRoot };
   const split = ids.filter((id) => {
@@ -2355,7 +2355,9 @@ function homeProjectRefusal(surface: Surface, adapterList: readonly Adapter[], s
   });
   if (!split.length) return null;
   const what = kind === "skill" ? "skills directory" : "server file";
-  return `refused: the project root is your home directory, and ${split.join(", ")} would keep a second ${what} there; drop --project (MCP: project: true)`;
+  // A harness the call did not name is in it because the name is already installed there.
+  const why = split.some((id) => asked.includes(id)) ? "" : `${name} is already recorded for ${split.join(", ")}, which this write covers too: `;
+  return `refused: ${why}the project root is your home directory, and ${split.join(", ")} would keep a second ${what} there; drop --project (MCP: project: true)`;
 }
 
 /** Refusal when a project remove or repair at home would drop or duplicate a user install kept at another destination. */
@@ -2485,7 +2487,7 @@ export async function installServer(
       if (code === null) throw error;
       return { code, lines: [(error as Error).message] };
     }
-    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "mcp_server");
+    const atHome = homeProjectRefusal(surface, adapterList, scope, [...new Set([...recorded, ...targets])], "mcp_server", name, targets);
     if (atHome) return { code: EXIT.needsHuman, lines: [...lines, atHome] };
   }
   const destinations = sites.map((s) => s.site.file);

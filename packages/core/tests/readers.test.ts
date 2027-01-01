@@ -264,3 +264,13 @@ describe("D-359: control characters in repository text", () => {
     expect(text(answers[0]!)).toContain("forged");
   });
 });
+
+describe("D-379: a second harness at home under --project", () => {
+  it("says which recorded harness makes the refusal", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    const answer = await installServer(adapters, surface, "project", { name: "srv", dir: w.srv, server: { command: "node" }, targets: ["codex"], approved: true, force: false });
+    expect(text(answer)).toContain("srv is already recorded for claude-code");
+  });
+});
