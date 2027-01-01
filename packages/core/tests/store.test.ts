@@ -309,6 +309,19 @@ it("keeps the mode of the file it replaces", () => {
     expect(() => readMeta(root, digest)).toThrow(path);
   });
 
+  it("refuses a meta record whose shape is not metadata, and reads a valid one", () => {
+    const root = mkdtempSync(join(tmpdir(), "meta-shape-"));
+    mkdirSync(join(root, "meta"), { recursive: true });
+    const digest = "f".repeat(64);
+    const path = join(root, "meta", `${digest}.json`);
+    for (const bad of ['{"format":"parsed","evidence":7}', '{"evidence":"x"}', '{"format":"nope","evidence":"x"}', "null", "[]"]) {
+      writeFileSync(path, bad);
+      expect(() => readMeta(root, digest), bad).toThrow(StoreError);
+    }
+    writeFileSync(path, '{"format":"parsed","name":"demo","evidence":"manifest.json parsed"}');
+    expect(readMeta(root, digest)?.name).toBe("demo");
+  });
+
   it("writes through a file-level symlink and leaves the link in place", () => {
     const dir = mkdtempSync(join(tmpdir(), "link-"));
     const target = join(dir, "dotfiles-state.json");

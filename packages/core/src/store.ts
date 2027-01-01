@@ -319,13 +319,19 @@ function streamDigest(fd: number): Digest {
 export function readMeta(root: string, digest: Digest): Metadata | null {
   assertDigest(digest, "metadata digest");
   const path = storePath(root, "meta", `${digest}.json`);
+  let raw: unknown;
   try {
-    return JSON.parse(readFileSync(path, "utf8")) as Metadata;
+    raw = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;   // EACCES, EISDIR: not a parse failure
     if (cause === "ENOENT") return null;
     throw new StoreError(`cannot read the metadata record at ${path}: ${cause ?? "it is not valid JSON"}`);
   }
+  // Only the two fields the pages read unguarded: a wrong `evidence` type threw TypeError on every page (D-371).
+  const shaped = raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    && ["parsed", "absent", "failed"].includes((raw as Metadata).format) && typeof (raw as Metadata).evidence === "string";
+  if (!shaped) throw new StoreError(`cannot read the metadata record at ${path}: it does not have the metadata shape`);
+  return raw as Metadata;
 }
 
 /** One segment of a record's path: a name, never `.` or `..`, never a separator. */
