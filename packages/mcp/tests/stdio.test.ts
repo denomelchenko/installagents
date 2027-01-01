@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, relative } from "node:path";
 import { PassThrough } from "node:stream";
@@ -490,5 +490,32 @@ describe("mcp hub_install refuses a blank token in target (D-377)", () => {
     expect(JSON.stringify(install)).toContain("unknown harness: ");
     expect(requests).toHaveLength(0);
     expect(existsSync(join(home, ".agents", "skills", basename(skill)))).toBe(false);
+  });
+});
+
+// D-367: a read-only state directory answers one sentence through the tool, with no raw EACCES prefix.
+describe("mcp hub_install with a read-only state directory (D-367)", () => {
+  it("answers one sentence and names no EACCES", async () => {
+    const home = mkdtempSync(join(tmpdir(), "home-"));
+    const projectRoot = mkdtempSync(join(tmpdir(), "proj-"));
+    const skill = mkdtempSync(join(tmpdir(), "demo-"));
+    writeFileSync(join(skill, "SKILL.md"), "# demo");
+    const state = join(home, ".installagents");
+    mkdirSync(state, { recursive: true });
+    chmodSync(state, 0o500);
+    try {
+      const { approveOs } = approvals();
+      const server = createMcpServer({ home, projectRoot, approveOs });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await server.connect(serverTransport);
+      const client = new Client({ name: "test-client", version: "0.0.0" });
+      await client.connect(clientTransport);
+      const install = await client.callTool({ name: "hub_install", arguments: { path: skill, target: "codex" } });
+      await client.close();
+      expect(JSON.stringify(install)).toContain(`cannot write the state directory ${state}: permission denied`);
+      expect(JSON.stringify(install)).not.toContain("EACCES");
+    } finally {
+      chmodSync(state, 0o700);
+    }
   });
 });

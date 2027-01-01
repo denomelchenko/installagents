@@ -416,7 +416,16 @@ export function publishExclusiveOwner(path: string, owner: WriterOwner): boolean
   const data = `${JSON.stringify(owner)}\n`;
   let fd = -1;
   try {
-    fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    } catch (error) {
+      // D-367: a directory the user cannot write is one sentence through the named error, not a raw EACCES.
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "EACCES" || code === "EPERM" || code === "EROFS") {
+        throw new LockError(`cannot write the state directory ${dir}: ${code === "EROFS" ? "read-only file system" : "permission denied"}`);
+      }
+      throw error;
+    }
     writeFileSync(fd, data);
     fchmodSync(fd, 0o600);
     fsyncSync(fd);

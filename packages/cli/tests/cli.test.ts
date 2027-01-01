@@ -356,7 +356,7 @@ const deps = (w: World) => ({ home: w.home, projectRoot: w.projectRoot, out: (l:
     const stateDir = join(w.home, ".installagents");
     chmodSync(stateDir, 0o500);
     try {
-      await expect(runCli(["remove", name, "--confirm"], deps(w))).rejects.toThrow();
+      expect(await runCli(["remove", name, "--confirm"], deps(w))).toBe(EXIT.needsHuman);   // D-367: one sentence, not a raw EACCES
     } finally {
       chmodSync(stateDir, 0o700);
     }
@@ -4585,5 +4585,21 @@ describe("install refuses a blank token in --target (D-377)", () => {
     const w = world();
     expect(await runCli(["install", w.skill, "--target", ",", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
     expect(w.lines.join("\n")).toContain("install requires --target");
+  });
+});
+
+// D-367: a state directory the user cannot write answers one sentence and exit 5, never a raw EACCES.
+describe("a read-only state directory (D-367)", () => {
+  it("refuses install with one sentence and exit 5", async () => {
+    const w = world();
+    const state = join(w.home, ".installagents");
+    mkdirSync(state, { recursive: true });
+    chmodSync(state, 0o500);
+    try {
+      expect(await runCli(["install", w.skill, "--target", "codex", "--confirm"], deps(w))).toBe(EXIT.needsHuman);
+      expect(w.lines).toEqual([`cannot write the state directory ${state}: permission denied`]);
+    } finally {
+      chmodSync(state, 0o700);
+    }
   });
 });
