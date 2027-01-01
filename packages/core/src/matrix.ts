@@ -5,7 +5,7 @@ import type { Adapter, Conformance, InstallTarget, Scope } from "./adapter.js";
 import { readConfigEntries, sameJson } from "./config.js";
 import type { LockEntry } from "./lock.js";
 import { readStoredServer, stable, UnreadableBlobError } from "./manifest.js";
-import { canonicalPath, isTxSlotName, ownership, type UserState } from "./state.js";
+import { canonicalPath, isTxSlotName, ownership, type UserState, claimedAt } from "./state.js";
 import { assertTreeReadable, StoreError, specialKind, readTree, TREE_CEILING, treeDigest } from "./store.js";
 
 /**
@@ -258,7 +258,7 @@ export function buildMatrix(
       if (scope === "project" && leavesProject(site.file)) { refuse(adapter, site.file, true); continue; }
       let entries = configCache.get(configKey);
       if (entries === undefined) {
-        entries = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+        entries = readConfigEntries({ file: site.file, format: site.format, key: site.key }, true);
         configCache.set(configKey, entries);
       }
       for (const [name, value] of Object.entries(entries)) {
@@ -275,7 +275,7 @@ export function buildMatrix(
         }
         if (hub && scope === "project") {
           const claim = owned && opts.authenticated?.project === true
-            ? dated?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === name && c.adapterId === adapter.id && c.artifactDigest === owned.digest && c.siteFile === siteFile)
+            ? dated?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === name && c.adapterId === adapter.id && c.artifactDigest === owned.digest && claimedAt(c.siteFile, site.file))
             : undefined;
           const fragment = server ? createHash("sha256").update(stable(site.entry(server))).digest("hex") : null;
           if (!claim || fragment === null || claim.expectedFragmentDigest !== fragment) hub = false;
@@ -294,7 +294,7 @@ export function buildMatrix(
       if (!trusted || entry.kind !== "mcp_server") return false;
       const site = adapter.config?.("project", scopeOpts);
       if (!site) return false;
-      const claim = recordIndex && opts.states?.project?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === entry.name && c.adapterId === adapter.id && c.artifactDigest === entry.digest && c.siteFile === canonical(site.file));
+      const claim = recordIndex && opts.states?.project?.serverClaims?.find((c) => c.kind === "mcp_server" && c.name === entry.name && c.adapterId === adapter.id && c.artifactDigest === entry.digest && claimedAt(c.siteFile, site.file));
       if (!claim) return false;
       try {
         const stored = readServer("project", entry.digest);

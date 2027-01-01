@@ -11,7 +11,7 @@ import { LockError, WRITER, assertArtifactName, assertDirectChild, assertNoDates
 import { canonical, launchEntry, type OsApprovalRequest } from "./approval.js";
 import { appendEvent, appendEventLocked, journalTxIds, openJournal, settleJournal } from "./journal.js";
 import { ROW_STATES, buildMatrix, failingState, type MatrixRow } from "./matrix.js";
-import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, projectStateLink, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState } from "./state.js";
+import { RecordError, canonicalPath, AuthKeyUnavailableError, assertAuthKeyAccessible, InvalidAuthKeyError, SharedRootClaimConflictError, UntrustedPendingError, UntrustedProjectStateError, ensureAuthKey, forgetTarget, isRegisteredSkillTarget, isTxSlotName, lockPath, parentDirsToRemove, readState, readTrustedState, recordIntent, projectStateLink, resolveAuthIdentity, statePath, stateRoot, trustedDestination, validateParentDirs, writeState, writeTrustedState, type AuthIdentity, type PendingEntry, type ServerClaim, type StatePending, type StateRecord, type Surface, type UserState, claimedAt } from "./state.js";
 /**
  * The verbs as use cases, so the CLI and the MCP tools answer from one implementation instead of the
  * MCP server assembling argv for the CLI (`D-9`, 2026-12-09: a core API at this file, no new tree).
@@ -198,9 +198,9 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     const files: string[] = [];
     for (const site of targets.flatMap(sitesOf)) {
       // On a shared root only a claimed entry is the hub's; the same name in another file may be the person's own.
-      if (shared && !state.serverClaims?.some((c) => c.name === name && c.siteFile === siteKey(site))) continue;
+      if (shared && !state.serverClaims?.some((c) => c.name === name && claimedAt(c.siteFile, site.file))) continue;
       let config: Record<string, unknown>;
-      try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }); } catch { continue; }
+      try { config = readConfigEntries({ file: site.file, format: site.format, key: site.key }, true); } catch { continue; }
       if (Object.hasOwn(config, name) && !files.includes(site.file)) files.push(site.file);
     }
     return files;
@@ -241,15 +241,15 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         const sites = sitesOf(id);
         if (!sites.length) continue;
         resolved = true;
-        const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && sites.some((s) => siteKey(s) === c.siteFile));
-        const site = sites.find((s) => siteKey(s) === claim?.siteFile) ?? sites[sites.length - 1]!;
+        const claim = state.serverClaims?.find((c) => c.name === entry.name && c.adapterId === id && sites.some((s) => claimedAt(c.siteFile, s.file)));
+        const site = sites.find((s) => !!claim && claimedAt(claim.siteFile, s.file)) ?? sites[sites.length - 1]!;
         if (shared && claim?.artifactDigest !== entry.digest) continue;
         const from = fixFrom || site.file;
         if (!claim) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock lists it and no record on this machine covers it; delete the ${entry.name} entry from ${from} if it is there, then run ${reinstall}`);
         else if (claim.artifactDigest !== entry.digest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the project lock names a different version than this machine installed; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
         else if (unreadableManifest(entry.digest)) {
           let live: Record<string, unknown> | null = null;
-          try { live = readConfigEntries(site); } catch { live = null; }
+          try { live = readConfigEntries(site, true); } catch { live = null; }
           const present = !!live && Object.hasOwn(live, entry.name);
           // At home the lock is the user's own and another harness may hold the entry, so it is not offered for editing.
           if (live && !present && !shared) {
@@ -262,7 +262,7 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
         }
         else if (shared && !adapter.config?.("project", opts)?.file.endsWith(basename(site.file))) {
           // At home this claim sits in a user-site file the project rows never read (D-347).
-          const live = readConfigEntries(site);
+          const live = readConfigEntries(site, true);
           if (!Object.hasOwn(live, entry.name)) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the config entry is missing; run ${reinstall}`);
           else if (valueDigest(live[entry.name]) !== claim.expectedFragmentDigest) add(`${entry.name}\u0000${id}`, `not verified: ${entry.name} at ${site.file} - the config entry does not match the recorded claim; delete the ${entry.name} entry from ${from}, then run ${reinstall}`);
         }
@@ -307,8 +307,8 @@ export function projectUncovered(adapterList: readonly Adapter[], surface: Surfa
     if (onlyName !== undefined && claim.name !== onlyName) continue;
     const adapter = adapterList.find((a) => a.id === claim.adapterId);
     const site = adapter?.config?.("project", opts);
-    if (!site || claim.siteFile !== siteKey(site) || leavesRoot(surface, site.file)) continue;
-    const config = readConfigEntries({ file: site.file, format: site.format, key: site.key });
+    if (!site || !claimedAt(claim.siteFile, site.file) || leavesRoot(surface, site.file)) continue;
+    const config = readConfigEntries({ file: site.file, format: site.format, key: site.key }, true);
     if (!Object.hasOwn(config, claim.name)) continue;
     if (entries.some((e) => e.kind === "mcp_server" && e.name === claim.name && e.targets.includes(claim.adapterId))) continue;
     const targets = serverTargets(claim.name);
@@ -702,7 +702,7 @@ export function diagnose(
       const site = expected?.find(({ site: s }) => s.file === r.path);
       if (!expected || !site) return false;
       try {
-        const entries = readConfigEntries(site.site);
+        const entries = readConfigEntries(site.site, true);
         return !Object.hasOwn(entries, r.name) || sameJson(entries[r.name], site.value);
       } catch { return false; }
     }

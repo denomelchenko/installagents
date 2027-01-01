@@ -217,10 +217,14 @@ function tableOf(doc: Record<string, unknown>, site: ConfigSite): Record<string,
   return table as Record<string, unknown>;
 }
 
-export function readConfigEntries(site: ConfigSite): Record<string, unknown> {
+/** `follow` is for read verbs only: dotfile managers link a config, and reading through writes nothing. */
+export function readConfigEntries(site: ConfigSite, follow = false): Record<string, unknown> {
   // Reading follows the config path itself, and a FIFO would block before any parser ran: judge the leaf first.
   let found;
-  try { found = lstatSync(site.file, { throwIfNoEntry: false }); }
+  try {
+    found = lstatSync(site.file, { throwIfNoEntry: false });
+    if (follow && found?.isSymbolicLink()) found = statSync(site.file, { throwIfNoEntry: false });
+  }
   catch (error) {
     const cause = (error as NodeJS.ErrnoException).code;
     throw new ConfigError(`cannot read the config at ${site.file}: ${cause ?? "the read failed"}`);

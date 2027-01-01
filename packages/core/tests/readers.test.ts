@@ -79,3 +79,42 @@ describe("D-357: a project harness path linked outside the project", () => {
     expect(verify(adapters, surface, readRoots(surface), "project").code).not.toBe(EXIT.clean);
   });
 });
+
+describe("D-348: a symlinked config", () => {
+  const linked = (file: string, dir: string) => {
+    mkdirSync(dir, { recursive: true });
+    renameSync(file, join(dir, "linked.json"));
+    symlinkSync(join(dir, "linked.json"), file);
+  };
+
+  it("is read by list, verify and doctor at user scope, and writes still refuse it", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    linked(join(w.home, ".claude.json"), join(w.root, "dotfiles"));
+    for (const verb of [list, verify, diagnose]) expect(verb(adapters, surface, readRoots(surface), "all").code).toBe(EXIT.clean);
+    expect(text(list(adapters, surface, readRoots(surface), "all"))).toContain("srv");
+    const before = readFileSync(join(w.root, "dotfiles", "linked.json"), "utf8");
+    await server(surface, w.srv).catch(() => undefined);
+    expect(readFileSync(join(w.root, "dotfiles", "linked.json"), "utf8")).toBe(before);
+  });
+
+  it("still shows a lost entry at home", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.home };
+    expect((await server(surface, w.srv)).code).toBe(EXIT.clean);
+    const claude = join(w.home, ".claude.json");
+    linked(claude, join(w.root, "dotfiles"));
+    writeFileSync(claude, "{}\n");
+    const answer = verify(adapters, surface, readRoots(surface), "project");
+    expect(text(answer)).toContain(`srv at ${claude} - the config entry is missing`);
+  });
+
+  it("is read inside a project", async () => {
+    const w = world();
+    const surface = { home: w.home, projectRoot: w.project };
+    expect((await server(surface, w.srv, "project")).code).toBe(EXIT.clean);
+    linked(join(w.project, ".mcp.json"), join(w.project, "config"));
+    for (const verb of [list, verify, diagnose]) expect(verb(adapters, surface, readRoots(surface), "project").code).toBe(EXIT.clean);
+  });
+});

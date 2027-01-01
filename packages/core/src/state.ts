@@ -430,6 +430,11 @@ export function canonicalPath(path: string): string {
   }
 }
 
+/** For readers: a claim names the config's own path, whether or not that path was linked afterwards. */
+export function claimedAt(siteFile: string, file: string): boolean {
+  return siteFile === canonicalPath(file) || siteFile === join(canonicalPath(dirname(file)), basename(file));
+}
+
 /** A destination keeps its exact leaf name; only its containing directory follows symlinks. */
 function canonicalDestination(path: string): string {
   return join(canonicalPath(dirname(path)), basename(path));
