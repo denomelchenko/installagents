@@ -160,6 +160,13 @@ Seven harnesses are supported today:
 | `windsurf-devin` | `~/.config/devin/skills` | `.devin/skills` | `~/.config/devin/mcp_config.json`, `.devin/mcp_config.json` |
 | `openhands` | `~/.agents/skills` | `.agents/skills` | none |
 
+OpenCode reads `opencode.jsonc` too: the hub uses it when no `opencode.json` is beside it. It also
+documents an `mcp.servers` shape; `list` reads the servers there, and no verb edits such a file.
+
+A config that is a symlink, as a dotfile manager makes it, is read by `list`, `verify` and `doctor`.
+A write to it is refused. A project path that links outside the project is reported as refused and
+nothing behind it is listed.
+
 `dsh` and `openhands` have no documented MCP entry file, so an MCP server install for them refuses
 and writes nothing. A cloud or container harness (one whose "home directory" is a remote service
 rather than a directory this process can write) is out of scope until an adapter names one; the
