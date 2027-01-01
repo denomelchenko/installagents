@@ -453,6 +453,42 @@ describe("D-382: the OpenCode file a claim names stays the hub's file", () => {
     }
   });
 
+  /** `srv` recorded in the .jsonc, and another server's record left on a .json that now sits beside it. */
+  const leftover = async (w: World) => {
+    writeFileSync(w.jsonc, "{}\n");
+    await install(w);
+    renameSync(w.jsonc, `${w.jsonc}.bak`);
+    const other = join(w.root, "other");
+    mkdirSync(other);
+    writeFileSync(join(other, "manifest.json"), readFileSync(join(w.srv, "manifest.json"), "utf8").replace('"name":"srv"', '"name":"other"'));
+    await clean(w, "install", other, "--target", "opencode", "--confirm");
+    renameSync(`${w.jsonc}.bak`, w.jsonc);
+  };
+
+  it("removes nothing from a file it never recorded the server in while the recorded file is there", async () => {
+    const w = setup();
+    await leftover(w);
+    const copy = readFileSync(w.jsonc, "utf8");
+    writeFileSync(w.json, copy);
+    expect(await w.run("remove", "srv", "--confirm"), w.out.join("\n")).not.toBe(EXIT.clean);
+    expect([readFileSync(w.json, "utf8"), readFileSync(w.jsonc, "utf8")]).toEqual([copy, copy]);
+    renameSync(w.json, `${w.json}.bak`); // what the refusal asks for
+    await clean(w, "remove", "srv", "--confirm");
+    expect(readFileSync(w.jsonc, "utf8")).not.toContain('"srv"');
+  });
+
+  it("writes over nothing there either, even with --force", async () => {
+    const w = setup();
+    await leftover(w);
+    const own = '{ "mcp": { "srv": { "type": "local", "command": ["mine"] } } }\n';
+    writeFileSync(w.json, own);
+    writeFileSync(w.jsonc, "{}\n");
+    for (const argv of [["repair", "srv"], ["install", w.srv, "--target", "opencode"]]) {
+      expect(await w.run(...argv, "--force", "--confirm"), w.out.join("\n")).not.toBe(EXIT.clean);
+      expect(readFileSync(w.json, "utf8")).toBe(own);
+    }
+  });
+
   it("writes the .jsonc when the config home variable names the default directory", async () => {
     const w = setup();
     w.moveConfigHome();

@@ -2583,6 +2583,7 @@ export async function installServer(
             }
             const recorded = previous ? expectedEntries(adapterList, previous, scope, surface) : null;
             for (const { id, site, entries } of existing) {
+              assertRecordedFile(claims, name, id, site);
               if (Object.hasOwn(entries, name) && !previous?.targets.includes(id)) {
                 throw new DecisionError({ code: EXIT.conflict, lines: [...lines, `conflict: ${site.file} already holds a server named ${name} that the hub did not write`, `conflict: refusing to install ${name} over it; move it aside or remove it yourself`] });
               }
@@ -3142,6 +3143,7 @@ export async function removeServer(
       const current = readLock(lockFile) ?? { version: 1, entries: [] };
       const claims = state.serverClaims ?? [];
       const lockTargets = current.entries.find((e) => e.name === name)?.targets ?? [];
+      for (const { id, site } of scoped) assertRecordedFile(claims, name, id!, site);
       // D-225: a shared root drops only the claims this call takes back. An unmanaged call drops every claim of a harness it takes,
       // except a home project claim that still matches the lock; a harness it leaves keeps its claim while the lock names it and it has a config.
       const removedClaim = (cl: ServerClaim): boolean => cl.name === name && (plan.managed
@@ -3257,6 +3259,7 @@ async function repairServer(
       const current = readLock(lockFile) ?? { version: 1 as const, entries: [] };
       const at = new Date().toISOString();
       const claims = state.serverClaims ?? [];
+      for (const { site } of plans) assertRecordedFile(claims, name, owners.get(site.file)!, site);
       let claimsAfter = claims;
       if (managedCovered) {
         claimsAfter = claims.map((cl) => {
@@ -3289,6 +3292,18 @@ async function repairServer(
     return { code, lines: [...lines, (error as Error).message] };
   }
   return { code: EXIT.clean, lines: [...lines, `repaired ${name}`] };
+}
+
+/**
+ * Another server's claim can pick the file (D-382). Refuse to act on a file this server was never recorded in
+ * while the one it was recorded in is still there: the hub's entry would be left behind.
+ */
+function assertRecordedFile(claims: readonly ServerClaim[], name: string, adapterId: string, site: ConfigTarget): void {
+  if (site.format !== "jsonc") return;
+  const mine = claims.filter((c) => c.name === name && c.adapterId === adapterId);
+  const other = site.file.endsWith("c") ? site.file.slice(0, -1) : `${site.file}c`;
+  if (mine.some((c) => claimedAt(c.siteFile, site.file)) || !existsSync(other) || !mine.some((c) => claimedAt(c.siteFile, other))) return;
+  throw new ConfigError(`refused: the hub recorded ${name} in ${other}, but would now act on ${site.file}; nothing was written. Move ${site.file} aside and rerun`);
 }
 
 function doorClaimTargets(adapterList: readonly Adapter[], surface: Surface, scope: Scope, targets: readonly string[], name: string, site: ConfigTarget): string[] {
