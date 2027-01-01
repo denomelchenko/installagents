@@ -482,8 +482,11 @@ harness runs the command with its own privileges. The OS approval dialog names t
 arguments and its env key names, with the source root; that approval is not a boundary against other
 code running as the same OS user (see "OS approval").
 
-`install` and `update` refuse an artifact whose `server.env` sets `NODE_OPTIONS`, `PATH`, `BASH_ENV`,
-`PYTHONPATH`, `LD_*` or `DYLD_*`: those load code that a dialog showing env names cannot reveal.
+`install` and `update` refuse an artifact whose `server.env` sets `PATH`, `BASH_ENV`, `ZDOTDIR`,
+`NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`,
+`PERL5OPT`, `PERL5LIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`,
+`DOTNET_STARTUP_HOOKS`, `GCONV_PATH`, `LD_*` or `DYLD_*`:
+those load code that a dialog showing env names cannot reveal.
 `verify`, `remove` and `repair` still work on an entry installed before this rule, and `repair` writes
 it back as recorded. An `update` whose source is unchanged still answers `unchanged`.
 

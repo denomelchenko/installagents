@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseManifest, readArtifact, readMetadata, stable } from "../src/manifest.js";
+import { loaderEnvRefusal, parseManifest, readArtifact, readMetadata, stable } from "../src/manifest.js";
 
 const base = {
   kind: "skill", name: "demo", source: { kind: "local", ref: "/tmp/demo" },
@@ -108,5 +108,15 @@ describe("readArtifact", () => {
 
   it("drops an undefined property, so the canonical form is the one the config side compares too", () => {
     expect(stable({ a: 1, b: undefined })).toBe(stable({ a: 1 }));
+  });
+});
+
+describe("loaderEnvRefusal (D-351)", () => {
+  const CODE_LOADERS = ["RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "NODE_PATH", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "PYTHONSTARTUP", "PYTHONHOME", "GCONV_PATH", "ZDOTDIR", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"];
+  it.each(CODE_LOADERS)("refuses %s", (key) => {
+    expect(loaderEnvRefusal({ command: "node", env: { [key]: "x" } })).toContain(`"${key}"`);
+  });
+  it("leaves an ordinary variable alone", () => {
+    expect(loaderEnvRefusal({ command: "node", env: { API_KEY: "k", NODE_ENV: "production" } })).toBeNull();
   });
 });

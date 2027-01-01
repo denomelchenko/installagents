@@ -30,7 +30,7 @@ export class UnreplayableManifestError extends ManifestError {}
 const KINDS: Kind[] = ["skill", "mcp_server"];
 
 /** Env names that load code into the launched process, which a dialog showing names only cannot reveal (D-38). */
-const LOADER_ENV = /^(NODE_OPTIONS|PATH|BASH_ENV|PYTHONPATH|LD_.*|DYLD_.*)$/;
+const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|PATH|BASH_ENV|ZDOTDIR|PYTHONPATH|PYTHONSTARTUP|PYTHONHOME|RUBYOPT|RUBYLIB|PERL5OPT|PERL5LIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|DOTNET_STARTUP_HOOKS|GCONV_PATH|LD_.*|DYLD_.*)$/;
 
 export function loaderEnvRefusal(server: McpServer): string | null {
   // A key holding "=" reaches the child as that name, so only the part before it counts.

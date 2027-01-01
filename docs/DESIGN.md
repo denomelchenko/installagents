@@ -755,7 +755,9 @@ stored grant.
   destination is touched, where the file system does not keep the bit. `remove` accepts a copy whose
   only change is execute added to a tree recorded without it.
 - **Loader variables.** `install` and `update` refuse an `mcp_server` whose env sets
-  `NODE_OPTIONS`, `PATH`, `BASH_ENV`, `PYTHONPATH`, `LD_*` or `DYLD_*`, because the dialog names env
+  `PATH`, `BASH_ENV`, `ZDOTDIR`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`,
+  `PYTHONHOME`, `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB`, `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`,
+  `JDK_JAVA_OPTIONS`, `DOTNET_STARTUP_HOOKS`, `GCONV_PATH`, `LD_*` or `DYLD_*`, because the dialog names env
   keys only. The check is at intake: `repair` replays a stored record as it is.
 - **Denied cases fail closed.** Cancelled, timed out, unavailable (no graphical dialog or
   unsupported platform) and failed dialogs all fail closed: the CLI prints one sentence and exits
