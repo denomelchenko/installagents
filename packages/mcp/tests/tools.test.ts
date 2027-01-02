@@ -3075,20 +3075,16 @@ describe("a write the server cannot ask about", () => {
     expect(await last("hub_remove", { targets: ["codex"] })).toBe(run(w, "remove", w.name, "--confirm", "--target", "codex"));
     expect(await last("hub_repair", {})).toBe(run(w, "repair", w.name, "--confirm"));
     expect(await last("hub_update", {})).toBe(run(w, "update", w.name, "--confirm"));
-    // A harness added by an update is an install from the recorded source, after the update.
-    const wider = run(w, "install", w.skill, "--name", w.name, "--target", "claude-code", "--confirm");
-    expect(await last("hub_update", { targets: ["claude-code"] })).toBe(`${run(w, "update", w.name, "--confirm")} && ${wider}`);
+    // Adding a harness is one install over every recorded one: it restores what an update would.
+    const wider = run(w, "install", w.skill, "--name", w.name, "--target", "codex,claude-code", "--confirm");
+    expect(await last("hub_update", { targets: ["claude-code"] })).toBe(wider);
+    rmSync(join(w.home, ".agents", "skills", w.name), { recursive: true });
     const said: string[] = [];
     const person = { home: w.home, projectRoot: w.projectRoot, out: (line: string) => said.push(line), approveOs: async () => ({ approved: true as const }) };
     // With the terminal on the CLI would ask there, so the person's run is taken on the dialog here.
     writeApprovalChannel(w.home, "dialog");
-    expect(await runCli(["update", w.name, "--confirm"], person), said.join(" / ")).toBe(EXIT.clean);
-    expect(await runCli(["install", w.skill, "--name", w.name, "--target", "claude-code", "--confirm"], person), said.join(" / ")).toBe(EXIT.clean);
-    writeApprovalChannel(w.home, "terminal");
+    expect(await runCli(["install", w.skill, "--name", w.name, "--target", "codex,claude-code", "--confirm"], person), said.join(" / ")).toBe(EXIT.clean);
     for (const dir of [".agents", ".claude"]) expect(readFileSync(join(w.home, dir, "skills", w.name, "SKILL.md"), "utf8"), dir).toBe("# v2");
-    // Nothing moved, so adding a harness is the install alone.
-    const cursor = await last("hub_update", { targets: ["cursor"] });
-    expect(cursor).toBe(run(w, "install", w.skill, "--name", w.name, "--target", "cursor", "--confirm"));
   });
 
   it("prints no command that a control character could disguise, and none after a Cancel", async () => {

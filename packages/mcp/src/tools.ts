@@ -600,14 +600,14 @@ export function createHubTools(deps: HubDeps) {
         }, signal);
         if (!verdict.approved) {
           for (const m of moving) await journalRefusal(m.scope, name, m.plan.targets);
-          const manual = refused(verdict, moving.flatMap((m) => {
-            // An update adds no harness on the CLI: that is an install from the recorded source.
+          const manual = refused(verdict, moving.map((m) => {
+            // Update adds no harness on the CLI, so that is one install from the recorded source, over
+            // every recorded harness too: the refused call would have restored them.
             const entry = found.find((f) => f.scope === m.scope)!.entry;
             const added = (requested ?? []).filter((id) => !entry.targets.includes(id));
-            return [
-              ...(m.update.from !== m.update.to || !added.length ? [["update", name, "--confirm", ...inRoot(m.scope)]] : []),
-              ...(added.length ? [["install", entry.ref, "--name", name, "--target", added.join(","), "--confirm", ...inRoot(m.scope)]] : []),
-            ];
+            return added.length
+              ? ["install", entry.ref, "--name", name, "--target", [...entry.targets, ...added].join(","), "--confirm", ...inRoot(m.scope)]
+              : ["update", name, "--confirm", ...inRoot(m.scope)];
           }));
           return {
             ok: false, exit: EXIT.needsHuman,

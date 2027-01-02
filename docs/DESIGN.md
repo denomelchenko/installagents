@@ -730,8 +730,8 @@ on, not by a flag or a stored grant.
   dialog is unavailable, or the terminal channel is on, the refusal carries the command for the
   person to run as one line, and never turns the channel on: their terminal may open the dialog,
   and the CLI names the switch where it cannot. It sets the server's `HOME`, changes to the project
-  root, passes the source path as the caller gave it, and adds harnesses in an update with an
-  `install` from the recorded source. It is withheld when a value holds a control or bidi
+  root, passes the source path as the caller gave it, and turns an update that adds harnesses into
+  one `install` from the recorded source over the recorded and the added ones. It is withheld when a value holds a control or bidi
   character. No command follows a cancel, a timeout or an error.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan
