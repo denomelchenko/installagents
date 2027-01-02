@@ -3035,20 +3035,17 @@ describe("a project whose .installagents links to ~/.installagents takes no proj
 // A server has no terminal of its own, so a refusal it cannot get around names what the person runs.
 describe("a write the server cannot ask about", () => {
   const noDialog = async () => ({ approved: false as const, reason: "unavailable" as const });
-  const command = (projectRoot: string, ...args: string[]) =>
-    `cd '${projectRoot}' && node '${fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url))}' ${args.map((a) => `'${a}'`).join(" ")}`;
+  const run = (w: { home: string; projectRoot: string }, ...args: string[]) =>
+    `cd '${w.projectRoot}' && HOME='${w.home}' node '${fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.meta.url))}' ${args.map((a) => `'${a}'`).join(" ")}`;
   const terminalOn = (home: string) => writeApprovalChannel(home, "terminal");
 
-  it("names the switch to the terminal and then the write, for install", async () => {
+  it("names the write and leaves the channel alone, since the person's terminal may open the window", async () => {
     const w = world();
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: noDialog });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex", project: true });
-    const commands = [
-      command(w.projectRoot, "approvals", "terminal"),
-      command(w.projectRoot, "install", canonical(w.skill), "--name", w.name, "--target", "codex", "--confirm", "--project"),
-    ];
-    expect(answer.data).toMatchObject({ approval: "unavailable", commands });
-    expect(answer.lines.slice(-4)).toEqual(["OS approval is unavailable; no new changes were applied", "ask the person to run this in their own terminal:", ...commands]);
+    const command = run(w, "install", w.skill, "--name", w.name, "--target", "codex", "--confirm", "--project");
+    expect(answer.data).toMatchObject({ approval: "unavailable", command });
+    expect(answer.lines.slice(-3)).toEqual(["OS approval is unavailable; no new changes were applied", "ask the person to run this in their own terminal:", command]);
   });
 
   it("asks no dialog once the terminal is on, and names only the write", async () => {
@@ -3057,11 +3054,12 @@ describe("a write the server cannot ask about", () => {
     let asked = 0;
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: async () => { asked++; return { approved: true }; } });
     const answer = await hub.call("hub_install", { path: w.skill, target: "codex" });
-    const commands = [command(w.projectRoot, "install", canonical(w.skill), "--name", w.name, "--target", "codex", "--confirm")];
+    // The path as the caller gave it: the lock records it, and `update` reads it again after a link moves.
+    const command = run(w, "install", w.skill, "--name", w.name, "--target", "codex", "--confirm");
     expect(asked).toBe(0);
     expect(answer.ok).toBe(false);
-    expect(answer.data).toMatchObject({ commands });
-    expect(answer.lines.slice(-3)).toEqual(["approval in the terminal is on, so no dialog was asked; no new changes were applied", "ask the person to run this in their own terminal:", ...commands]);
+    expect(answer.data).toMatchObject({ command });
+    expect(answer.lines.slice(-3)).toEqual(["approval in the terminal is on, so no dialog was asked; no new changes were applied", "ask the person to run this in their own terminal:", command]);
     expect(existsSync(join(w.home, ".agents", "skills", w.name))).toBe(false);
   });
 
@@ -3073,12 +3071,24 @@ describe("a write the server cannot ask about", () => {
     terminalOn(w.home);
     // A stub, never the default: a test must not open the real dialog.
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: async () => { throw new Error("a dialog was asked"); } });
-    const run = async (name: "hub_remove" | "hub_repair" | "hub_update", args: Record<string, unknown>) => (await hub.call(name, { name: w.name, ...args })).lines.at(-1);
-    expect(await run("hub_remove", { targets: ["codex"] })).toBe(command(w.projectRoot, "remove", w.name, "--confirm", "--target", "codex"));
-    expect(await run("hub_repair", {})).toBe(command(w.projectRoot, "repair", w.name, "--confirm"));
-    expect(await run("hub_update", {})).toBe(command(w.projectRoot, "update", w.name, "--confirm"));
-    const wider = await hub.call("hub_update", { name: w.name, targets: ["claude-code"] });
-    expect(wider.lines.slice(-2)).toEqual([command(w.projectRoot, "update", w.name, "--confirm"), "the command adds no harness; call hub_install with the source and the new target for its command"]);
+    const last = async (name: "hub_remove" | "hub_repair" | "hub_update", args: Record<string, unknown>) => (await hub.call(name, { name: w.name, ...args })).lines.at(-1);
+    expect(await last("hub_remove", { targets: ["codex"] })).toBe(run(w, "remove", w.name, "--confirm", "--target", "codex"));
+    expect(await last("hub_repair", {})).toBe(run(w, "repair", w.name, "--confirm"));
+    expect(await last("hub_update", {})).toBe(run(w, "update", w.name, "--confirm"));
+    // A harness added by an update is an install from the recorded source, after the update.
+    const wider = run(w, "install", w.skill, "--name", w.name, "--target", "claude-code", "--confirm");
+    expect(await last("hub_update", { targets: ["claude-code"] })).toBe(`${run(w, "update", w.name, "--confirm")} && ${wider}`);
+    const said: string[] = [];
+    const person = { home: w.home, projectRoot: w.projectRoot, out: (line: string) => said.push(line), approveOs: async () => ({ approved: true as const }) };
+    // With the terminal on the CLI would ask there, so the person's run is taken on the dialog here.
+    writeApprovalChannel(w.home, "dialog");
+    expect(await runCli(["update", w.name, "--confirm"], person), said.join(" / ")).toBe(EXIT.clean);
+    expect(await runCli(["install", w.skill, "--name", w.name, "--target", "claude-code", "--confirm"], person), said.join(" / ")).toBe(EXIT.clean);
+    writeApprovalChannel(w.home, "terminal");
+    for (const dir of [".agents", ".claude"]) expect(readFileSync(join(w.home, dir, "skills", w.name, "SKILL.md"), "utf8"), dir).toBe("# v2");
+    // Nothing moved, so adding a harness is the install alone.
+    const cursor = await last("hub_update", { targets: ["cursor"] });
+    expect(cursor).toBe(run(w, "install", w.skill, "--name", w.name, "--target", "cursor", "--confirm"));
   });
 
   it("prints no command that a control character could disguise, and none after a Cancel", async () => {
@@ -3088,11 +3098,11 @@ describe("a write the server cannot ask about", () => {
     writeFileSync(join(source, "SKILL.md"), "# demo");
     const hub = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: noDialog });
     const answer = await hub.call("hub_install", { path: source, target: "codex" });
-    expect(answer.data).not.toHaveProperty("commands");
+    expect(answer.data).not.toHaveProperty("command");
     expect(answer.lines.at(-1)).toBe("no command is printed because a value holds a control character; ask the person to run the write from their own terminal");
     const cancelled = createHubTools({ home: w.home, projectRoot: w.projectRoot, approveOs: async () => ({ approved: false, reason: "cancelled" }) });
     const refused = await cancelled.call("hub_install", { path: w.skill, target: "codex" });
-    expect(refused.data).not.toHaveProperty("commands");
+    expect(refused.data).not.toHaveProperty("command");
     expect(refused.lines.at(-1)).toBe("OS approval was cancelled; no new changes were applied");
   });
 });

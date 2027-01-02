@@ -521,7 +521,8 @@ for a hub row, while a row the hub did not install keeps its note `ER-18` (DESIG
   lists the plan digest and every file the export will write; a changed plan between preview and
   approval is refused with `EX-09`.
 - Every CLI write run with `--confirm` and every MCP write tool asks for the native OS approval
-  dialog at action time; where `approvals terminal` is on, the CLI asks in the terminal instead. Planning is recovery-first: an interrupted transaction already on disk
+  dialog at action time; where `approvals terminal` is on, the CLI asks in the terminal instead and
+  an MCP tool writes nothing and names the command to run. Planning is recovery-first: an interrupted transaction already on disk
   is recovered before the prompt and the preview carries a recovery note. Cancelled, timed out,
   unavailable and failed dialogs fail closed. A denial applies no new changes to installed
   targets, lock, state or store content and appends no journal success event. On the CLI a denial

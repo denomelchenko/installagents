@@ -40,7 +40,8 @@ Add the server to your MCP config. It advertises nine tools: `hub_search`, `hub_
   `hub_repair` and `hub_update` try both roots and name any root they could not check, and a
   project root whose state is a link is left out), asks the native OS approval dialog at
   call time with a concise action summary and the full plan digest, rechecks the digest, and only
-  then executes. A refused dialog or changed plan applies no new changes to installed targets or
+  then executes. Where approval in the terminal is on, no dialog is asked: nothing is written and
+  the answer carries the command for the person to run. A refused dialog or changed plan applies no new changes to installed targets or
   lock, state or store content: MCP records only a refusal journal entry when the state root
   already exists, and a fresh state root gets none.
   `hub_remove` asks once with an aggregate digest bound to every planned affected root.
@@ -280,7 +281,8 @@ Ownership is per artifact kind:
 
 Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) and every MCP
 write tool (`hub_install`, `hub_remove`, `hub_update`, `hub_repair`) requests one approval at
-action time: the native OS dialog, or on the CLI the terminal when that is turned on. The dialog shows a concise action summary and the full plan digest, plus
+action time: the native OS dialog, or on the CLI the terminal when that is turned on (an MCP tool
+then writes nothing and names the command). The dialog shows a concise action summary and the full plan digest, plus
 bounded detail lines for targets, destinations, source, `from`/`to`, `force`, the number of
 files and executable files a skill write puts down, replacements (one line per distinct change) and,
 last, the first names of both. The dialog is cut at 1800 characters. When it overflows, a long name
@@ -354,7 +356,8 @@ installagents approvals terminal
 ```
 
 Over MCP the server never reads an answer: where no dialog opens, or this is on, the refusal
-carries the command for the person to run in their own terminal. With it on, a CLI write run with `--confirm` prints the request and waits up to 120 seconds for the
+carries the command for the person to run in their own terminal. It does not turn this channel on:
+where their terminal can open the dialog it does, and where it cannot the CLI says how to switch. With it on, a CLI write run with `--confirm` prints the request and waits up to 120 seconds for the
 word `approve`. Enter, any other answer, Ctrl-C, Ctrl-D and the timeout all cancel. Standard input
 and output must both be a terminal, so a pipe or a redirect is refused.
 `installagents approvals dialog` turns it off, `installagents approvals` prints the current choice,

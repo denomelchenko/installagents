@@ -690,7 +690,8 @@ on, not by a flag or a stored grant.
 
 - **Scope.** Every CLI write (`install`, `remove`, `repair`, `update`, `prune`, `export`) run
   with `--confirm`, and every MCP write tool (`hub_install`, `hub_remove`, `hub_update`,
-  `hub_repair`), requests one approval at action time. The dialog shows a concise action
+  `hub_repair`), requests one approval at action time; with the terminal channel on an MCP tool
+  asks nothing and names the command instead. The dialog shows a concise action
   summary and the full plan digest, plus bounded detail lines for targets, destinations, source,
   `from`/`to`, `force`, the number of files and executable files a skill write
   puts down, replacements (one line per distinct change, naming every adapter it applies to) and, last,
@@ -727,8 +728,10 @@ on, not by a flag or a stored grant.
   than the dialog's limit is refused there too.
 - **MCP with no one to ask.** The server never reads an answer from its own streams. Where the
   dialog is unavailable, or the terminal channel is on, the refusal carries the command for the
-  person to run, preceded by `approvals terminal` when the channel is off. It is built from the
-  canonical source path and the project root, and is withheld when a value holds a control or bidi
+  person to run as one line, and never turns the channel on: their terminal may open the dialog,
+  and the CLI names the switch where it cannot. It sets the server's `HOME`, changes to the project
+  root, passes the source path as the caller gave it, and adds harnesses in an update with an
+  `install` from the recorded source. It is withheld when a value holds a control or bidi
   character. No command follows a cancel, a timeout or an error.
 - **MCP.** Wire arguments never carry `confirmed` or `force`. A write tool plans first
   (recovery-first as above), asks the OS, rechecks the digest, and executes with the approved plan

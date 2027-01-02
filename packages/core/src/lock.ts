@@ -229,9 +229,10 @@ const CLI_BIN = fileURLToPath(new URL("../../../dist/cli/src/bin.js", import.met
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
 /** A CLI call for a person to paste, or null when a value would not survive the screen it is read on. */
-export function cliCommand(args: readonly string[], cwd: string): string | null {
-  if ([cwd, ...args].some((value) => previewSafe(value) !== value)) return null;
-  return `cd ${shellQuote(cwd)} && node ${shellQuote(CLI_BIN)} ${args.map(shellQuote).join(" ")}`;
+export function cliCommand(args: readonly string[], cwd: string, home: string): string | null {
+  if ([cwd, home, ...args].some((value) => previewSafe(value) !== value)) return null;
+  // The caller's own HOME: a server started with another one must not write the shell's user root.
+  return `cd ${shellQuote(cwd)} && HOME=${shellQuote(home)} node ${shellQuote(CLI_BIN)} ${args.map(shellQuote).join(" ")}`;
 }
 
 /** The command a person pastes into a shell to clear a dead owner of this scope's lock. */
